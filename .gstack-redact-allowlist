@@ -1,0 +1,10 @@
+# Made-up samples in plugins/purge-useless-tests/tests, reviewed as benign on 2026-11-30.
+# Each line is one exact span the pre-push credential guard matched; nothing else is suppressed.
+# A full private key is still refused: only a header line with no key under it matches the last entry.
+#
+# tests/config.test.mjs: an address with a user name and password, to test that it is shown by origin only
+https://user:pass@collector.example
+# tests/judge.test.mjs: a local address with a password, to test that the error text never repeats it
+http://user:hidden-word@127.0.0.1:9
+# tests/detect.test.mjs: the first line of a key file, to test that a key file is never sent as code under test
+-----BEGIN PRIVATE KEY-----
