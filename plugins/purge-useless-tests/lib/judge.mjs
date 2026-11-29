@@ -87,6 +87,21 @@ async function readCapped(response, limit) {
 }
 
 /**
+ * Names why a request failed, without repeating anything the request was built from.
+ *
+ * Exists because the runtime's own error text can quote the request: for a key or an
+ * address it cannot use, that text holds the key or the address in full. Only a short
+ * error code is ever taken from the error. Called by {@link judge}.
+ *
+ * @param error - What `fetch` threw.
+ * @returns A code such as `ECONNREFUSED`, or null when the error carries none.
+ */
+function failureCode(error) {
+  const candidates = [error?.cause?.code, error?.cause?.errors?.[0]?.code, error?.code];
+  return candidates.find((value) => typeof value === "string" && /^[A-Z][A-Z0-9_]{1,40}$/.test(value)) ?? null;
+}
+
+/**
  * Asks the decision model the purge questions about one test file.
  *
  * Exists as the plugin's only network call. Every failure is returned, never thrown, so the
@@ -105,6 +120,20 @@ async function readCapped(response, limit) {
  * ```
  */
 export async function judge({ url, token, model, input, timeoutMs, signal }) {
+  // A key with a line break cannot be sent as a header; say so here, in words that do not repeat it
+  if (/[\u0000-\u001f\u007f]/.test(token)) {
+    return { error: { code: "PUT-GATEWAY", detail: "the gateway key holds a line break or another control character; set it again" } };
+  }
+  let address;
+  try {
+    address = new URL(url);
+  } catch {
+    return { error: { code: "PUT-GATEWAY", detail: "the gateway address is not a URL" } };
+  }
+  // The same for an address with a user name or password, which the runtime refuses by quoting it
+  if (address.username !== "" || address.password !== "") {
+    return { error: { code: "PUT-GATEWAY", detail: "the gateway address must not carry a user name or password" } };
+  }
   const signals = [AbortSignal.timeout(timeoutMs)];
   if (signal) signals.push(signal);
   let response;
@@ -130,7 +159,9 @@ export async function judge({ url, token, model, input, timeoutMs, signal }) {
     if (error.name === "TimeoutError" || error.name === "AbortError") {
       return { error: { code: "PUT-TIMEOUT", detail: `no answer within ${timeoutMs} ms` } };
     }
-    return { error: { code: "PUT-GATEWAY", detail: `request failed (${error.cause?.code ?? error.message})` } };
+    // Never the error's own message: it can quote the key or the address
+    const code = failureCode(error);
+    return { error: { code: "PUT-GATEWAY", detail: code ? `request failed (${code})` : "request failed before an answer arrived" } };
   }
   let parsed = null;
   try {

@@ -117,15 +117,18 @@ test("a gateway that does not answer in time is reported as a timeout", async (t
   assert.deepEqual(result, { error: { code: "PUT-TIMEOUT", detail: "no answer within 100 ms" } });
 });
 
-test("an unreachable gateway is reported, not thrown", async () => {
-  // Arrange: nothing listens on this port
-  const url = "http://127.0.0.1:1/v1/decisions";
+test("an unreachable gateway is reported by its error code, not thrown", async () => {
+  // Arrange: a local port that has just stopped listening
+  const server = createServer();
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const url = `http://127.0.0.1:${server.address().port}/v1/decisions`;
+  await new Promise((resolve) => server.close(resolve));
 
   // Act
   const result = await judge({ url, token: "tok", model: "m", input: "x", timeoutMs: 2000 });
 
-  // Assert
-  assert.equal(result.error.code, "PUT-GATEWAY");
+  // Assert: the error code alone, never the runtime's own wording
+  assert.deepEqual(result, { error: { code: "PUT-GATEWAY", detail: "request failed (ECONNREFUSED)" } });
 });
 
 test("a redirect is refused, so the files are not forwarded to another address", async (t) => {
@@ -192,4 +195,31 @@ test("stored scores count only when both questions have a probability", () => {
 
   // Assert
   assert.deepEqual(results, [true, false, false, false]);
+});
+
+test("a gateway error never repeats the key or a password in the gateway address", async () => {
+  // Arrange: a key pasted with a line break inside, and a local address that carries a password
+  const brokenKey = ["keyhead", "keytail"].join("\n");
+  const addressWithPassword = "http://user:hidden-word@127.0.0.1:9/v1/decisions";
+
+  // Act
+  const badKey = await judge({ url: "http://127.0.0.1:9/v1/decisions", token: brokenKey, model: "m", input: "x", timeoutMs: 2000 });
+  const badAddress = await judge({ url: addressWithPassword, token: "plain", model: "m", input: "x", timeoutMs: 2000 });
+  const notAnAddress = await judge({ url: "not a url", token: "plain", model: "m", input: "x", timeoutMs: 2000 });
+
+  // Assert
+  assert.deepEqual(badKey, { error: { code: "PUT-GATEWAY", detail: "the gateway key holds a line break or another control character; set it again" } });
+  assert.deepEqual(badAddress, { error: { code: "PUT-GATEWAY", detail: "the gateway address must not carry a user name or password" } });
+  assert.deepEqual(notAnAddress, { error: { code: "PUT-GATEWAY", detail: "the gateway address is not a URL" } });
+});
+
+test("a key the runtime cannot put in a header is reported without its text", async () => {
+  // Arrange: a character outside the range a header may hold, which fetch refuses with its own message
+  const token = "key-with-\u{1F511}-inside";
+
+  // Act
+  const result = await judge({ url: "http://127.0.0.1:9/v1/decisions", token, model: "m", input: "x", timeoutMs: 2000 });
+
+  // Assert
+  assert.deepEqual(result, { error: { code: "PUT-GATEWAY", detail: "request failed before an answer arrived" } });
 });
