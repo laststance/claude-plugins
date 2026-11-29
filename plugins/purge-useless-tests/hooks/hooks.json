@@ -1,0 +1,22 @@
+{
+  "description": "purge-useless-tests: records which test files Claude creates, and at the end of the turn asks Claude once to delete those a decision model finds low-value as a whole",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Write|Edit|MultiEdit|NotebookEdit",
+        "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/cli.mjs\" hook", "timeout": 10 }]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Write|Edit|MultiEdit|NotebookEdit",
+        "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/cli.mjs\" hook", "timeout": 10 }]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/cli.mjs\" hook", "timeout": 60 }]
+      }
+    ]
+  }
+}

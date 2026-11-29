@@ -1,0 +1,129 @@
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { test } from "node:test";
+import { judge } from "../lib/judge.mjs";
+
+/** Starts a local gateway that answers every request with `respond(request body, response)`. */
+async function gateway(respond) {
+  const requests = [];
+  const server = createServer((request, response) => {
+    let body = "";
+    request.on("data", (chunk) => (body += chunk));
+    request.on("end", () => {
+      requests.push({ authorization: request.headers.authorization, body: JSON.parse(body) });
+      respond(response);
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return { url: `http://127.0.0.1:${server.address().port}/v1/decisions`, requests, close: () => server.close() };
+}
+
+const json = (status, value) => (response) => {
+  response.writeHead(status, { "content-type": "application/json" });
+  response.end(JSON.stringify(value));
+};
+
+test("sends the model, the input and both named questions with the bearer token", async (t) => {
+  // Arrange
+  const fake = await gateway(json(200, { answers: [{ type: "predicate", name: "trivial_subject", probability: 0.97 }, { type: "predicate", name: "restates_or_echoes", probability: 0.2 }] }));
+  t.after(fake.close);
+
+  // Act
+  await judge({ url: fake.url, token: "tok", model: "typesafe-ai/jev-1.14.0", input: "TEST FILE: a.test.ts", timeoutMs: 2000 });
+
+  // Assert
+  assert.equal(fake.requests[0].authorization, "Bearer tok");
+  assert.equal(fake.requests[0].body.model, "typesafe-ai/jev-1.14.0");
+  assert.equal(fake.requests[0].body.input, "TEST FILE: a.test.ts");
+  assert.deepEqual(fake.requests[0].body.questions.map((question) => [question.type, question.name]), [["predicate", "trivial_subject"], ["predicate", "restates_or_echoes"]]);
+});
+
+test("reads each score by the answer's name, whatever order the gateway returns them in", async (t) => {
+  // Arrange
+  const fake = await gateway(json(200, { answers: [{ type: "predicate", name: "restates_or_echoes", probability: 0.12 }, { type: "predicate", name: "trivial_subject", probability: 0.97 }] }));
+  t.after(fake.close);
+
+  // Act
+  const result = await judge({ url: fake.url, token: "tok", model: "m", input: "x", timeoutMs: 2000 });
+
+  // Assert
+  assert.deepEqual(result, { scores: { trivial_subject: 0.97, restates_or_echoes: 0.12 } });
+});
+
+test("a refused or missing answer decides nothing", async (t) => {
+  // Arrange
+  const refused = await gateway(json(200, { answers: [{ type: "refusal", name: "trivial_subject" }, { type: "predicate", name: "restates_or_echoes", probability: 0.99 }] }));
+  const missing = await gateway(json(200, { answers: [{ type: "predicate", name: "trivial_subject", probability: 0.99 }] }));
+  t.after(refused.close);
+  t.after(missing.close);
+
+  // Act
+  const refusedResult = await judge({ url: refused.url, token: "tok", model: "m", input: "x", timeoutMs: 2000 });
+  const missingResult = await judge({ url: missing.url, token: "tok", model: "m", input: "x", timeoutMs: 2000 });
+
+  // Assert
+  assert.deepEqual(refusedResult, { error: { code: "PUT-GATEWAY", detail: 'no usable answer for "trivial_subject"' } });
+  assert.deepEqual(missingResult, { error: { code: "PUT-GATEWAY", detail: 'no usable answer for "restates_or_echoes"' } });
+});
+
+test("a probability outside 0 to 1 decides nothing", async (t) => {
+  // Arrange
+  const fake = await gateway(json(200, { answers: [{ type: "predicate", name: "trivial_subject", probability: 97 }, { type: "predicate", name: "restates_or_echoes", probability: 0.1 }] }));
+  t.after(fake.close);
+
+  // Act
+  const result = await judge({ url: fake.url, token: "tok", model: "m", input: "x", timeoutMs: 2000 });
+
+  // Assert
+  assert.deepEqual(result, { error: { code: "PUT-GATEWAY", detail: 'no usable answer for "trivial_subject"' } });
+});
+
+test("a rejected key is reported with the gateway's status and message", async (t) => {
+  // Arrange
+  const fake = await gateway(json(401, { error: { message: "Invalid API key", type: "authentication_error" } }));
+  t.after(fake.close);
+
+  // Act
+  const result = await judge({ url: fake.url, token: "bad", model: "m", input: "x", timeoutMs: 2000 });
+
+  // Assert
+  assert.deepEqual(result, { error: { code: "PUT-GATEWAY", detail: "HTTP 401: Invalid API key" } });
+});
+
+test("a server error with a body that is not JSON is reported by its status", async (t) => {
+  // Arrange
+  const fake = await gateway((response) => {
+    response.writeHead(500);
+    response.end("upstream exploded");
+  });
+  t.after(fake.close);
+
+  // Act
+  const result = await judge({ url: fake.url, token: "tok", model: "m", input: "x", timeoutMs: 2000 });
+
+  // Assert
+  assert.deepEqual(result, { error: { code: "PUT-GATEWAY", detail: "HTTP 500" } });
+});
+
+test("a gateway that does not answer in time is reported as a timeout", async (t) => {
+  // Arrange: the gateway accepts the request and never responds
+  const fake = await gateway(() => {});
+  t.after(() => fake.close());
+
+  // Act
+  const result = await judge({ url: fake.url, token: "tok", model: "m", input: "x", timeoutMs: 100 });
+
+  // Assert
+  assert.deepEqual(result, { error: { code: "PUT-TIMEOUT", detail: "no answer within 100 ms" } });
+});
+
+test("an unreachable gateway is reported, not thrown", async () => {
+  // Arrange: nothing listens on this port
+  const url = "http://127.0.0.1:1/v1/decisions";
+
+  // Act
+  const result = await judge({ url, token: "tok", model: "m", input: "x", timeoutMs: 2000 });
+
+  // Assert
+  assert.equal(result.error.code, "PUT-GATEWAY");
+});

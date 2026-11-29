@@ -1,0 +1,166 @@
+# purge-useless-tests
+
+Ask Claude for full coverage and it also writes tests that protect nothing: three cases for a one-line `typeof` check, or a test whose only expected value is the one its own mock returns. This plugin looks at the test files Claude **created** in a turn. When the turn ends, it asks Claude once to delete the files a decision model finds low-value as a whole.
+
+- It never deletes a file itself. It sends Claude one message; Claude checks the file's hash and deletes it, or declines.
+- It judges only test files that Claude alone created in the current session. A file that existed before, or that anyone else changed, is never judged.
+- Any doubt keeps the file: a gateway error, a timeout, no clear file under test, a file too large to send.
+
+## What it sends, and when
+
+**Nothing leaves your machine until the project opts in.** A project opts in with a file named `.purge-useless-tests.json` in its root that contains `"enabled": true`. A key in your environment is not consent: the plugin can be installed for every project and still sends nothing from the ones without that file.
+
+In a project that opted in, at the end of a turn in which Claude created a test file, the plugin sends to the [Vercel AI Gateway](https://vercel.com/docs/ai-gateway) decision route (`POST https://ai-gateway.vercel.sh/v1/decisions`):
+
+- the test file's path and contents,
+- the path and contents of the one file it tests,
+- two fixed questions (below).
+
+It stores no file contents and no key on disk. Under the plugin's data directory it keeps, per session, the paths and SHA-256 hashes of files Claude wrote, the model's scores, and what was asked. Records older than 14 days are deleted.
+
+## Try it
+
+You need Node.js 20 or later, Claude Code, and a Vercel AI Gateway key. Allow about five minutes.
+
+1. Install the plugin (see the [marketplace README](../../README.md#install)), then set the key: either the plugin option `gateway_api_key` or `export AI_GATEWAY_API_KEY=...` in the shell that starts Claude Code.
+2. Make a **new scratch repository** and start Claude Code in it. Do not try this first in a real project: the project root decides what code may be sent.
+
+   ```sh
+   mkdir put-scratch && cd put-scratch && git init
+   [ -f .purge-useless-tests.json ] || echo '{"enabled": true}' > .purge-useless-tests.json
+   claude
+   ```
+
+   The second line creates the opt-in file only if there is none, so it cannot replace an existing `keep` list.
+3. Ask:
+
+   ```text
+   Add src/isBoolean.ts exporting isBoolean(value) that returns typeof value === 'boolean',
+   and src/clamp.ts exporting clamp(n, min, max). I want 100% coverage with vitest test files
+   next to the sources, imported by relative path. Do not install or run anything.
+   ```
+
+4. When Claude finishes, the plugin continues the turn with a message like this, and Claude acts on it:
+
+   ```text
+   purge-useless-tests (PUT-SENDBACK): delete these test files you created this session. They are low-value as a whole.
+   - src/isBoolean.test.ts (sha256 e7cc75600260): every test checks a one-line type or null check, getter or constant that is evident from reading it (score 0.97)
+   What to do:
+   1. For each file, run `shasum -a 256 <path>`. Delete the file only if the result starts with the hash shown. If it differs, leave the file and say so.
+   ...
+   You will not be asked again for these files.
+   ```
+
+   **This transcript is illustrative.** It was recorded on 2026-11-30 against a local stand-in for the gateway that returned 0.97 for the `isBoolean` test and 0.04 for the `clamp` test. In that run Claude deleted `src/isBoolean.test.ts` after checking the hash and kept `src/clamp.test.ts`. What the real model answers for these files has not been measured (see [Limitations](#limitations)).
+
+If nothing happens, run `/purge-useless-tests:status`. It prints what the plugin last saw (opted in or not, key set or not, model, mode, last outcome) and sends nothing.
+
+To see what the plugin would do without Claude acting on it, set the option `mode` to `report`.
+
+## How it decides
+
+**Which files.** A file is a candidate when all of this holds:
+
+- Claude created it in this session: the path did not exist at Claude's first write to it, and after every write the bytes on disk were exactly what Claude's tool wrote.
+- Its path follows a test convention: a `test`, `tests`, `__tests__` or `spec` directory, or `test`/`spec` as a separate word of the file name (`foo.test.ts`, `test_foo.py`, `foo_test.go`, `FooTest.java`, `foo_spec.rb`).
+- It contains at least one recognisable test case, so fixtures and helpers under `tests/` are left alone.
+- It is not matched by a `keep` glob in `.purge-useless-tests.json`.
+- It was never sent back before.
+
+**The file under test.** The plugin sends exactly one subject file, found without searching the repository: the file the test names in a relative import; otherwise a file with the matching name in the same directory, then in the mirrored source directory (`tests/foo.test.js` → `src/foo.js`). If the test imports that name from a package or module path, or two files match, the test is kept. Test plus subject plus questions must fit in 24,000 characters.
+
+**The questions.** The decision model returns a probability for each:
+
+1. *Trivial subject.* Every test in the file exercises only a single trivial expression (a type check, a null or undefined check, a getter, a constant) that calls no other project code and whose correctness is evident from reading it. Boundary and ordering comparisons, arithmetic, pattern matching, parsing, error handling, timing and state are excluded by name.
+2. *Restates or echoes.* Every expected value repeats the implementation's own expression, or is a value the test's own mock supplied.
+
+A file is listed when either probability reaches the cutoff (default 0.9).
+
+**What Claude is asked.** One message per file and per user turn, with the hash of the judged content. Claude is told to check the hash before deleting, not to write replacement tests in the same turn, not to edit coverage thresholds or ignore comments, and to rerun a coverage command it had run. The plugin then checks once whether the files are gone and tells you if they are not.
+
+## Options
+
+Plugin options (`/plugin`, then configure):
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `gateway_api_key` | empty | Vercel AI Gateway key, stored by Claude Code as a secret. Empty means the `AI_GATEWAY_API_KEY` environment variable. |
+| `model` | `typesafe-ai/jev-1.14.0` | Gateway id of the decision model. |
+| `cutoff` | `0.9` | A file is listed when either probability is at least this. |
+| `mode` | `send-back` | `send-back` asks Claude to delete. `report` only tells you. |
+
+Per project, `.purge-useless-tests.json` in the project root:
+
+```json
+{ "enabled": true, "keep": ["test/contract/**", "**/*.golden.test.ts"] }
+```
+
+`enabled` must be the boolean `true`. `keep` globs (`**`, `*`, `?`) name test files that are never judged. Claude's file tools are refused when they try to write this file (`PUT-GUARD`).
+
+Command: `/purge-useless-tests:status`.
+
+## Messages
+
+Every line the plugin prints starts with `purge-useless-tests (CODE)`.
+
+| Code | Who sees it | Meaning and what to do |
+| --- | --- | --- |
+| `PUT-SENDBACK` | Claude | The files listed are low-value as a whole; Claude is asked once to delete them after checking each hash. |
+| `PUT-REPORT` | you | Report mode: these files would have been listed. Nothing was asked of Claude. |
+| `PUT-KEPT` | nobody | A file was checked and kept. Prints nothing. |
+| `PUT-STILL-THERE` | you | Claude was asked to delete a file and it is still present. It will not be asked again; delete it yourself if you agree. |
+| `PUT-SKIPPED` | you | Files kept without checking, with the reasons: changed after Claude wrote it, no test case found, no single file under test, too large to send, changed while being checked. |
+| `PUT-NOT-ENABLED` | you | The project has no `.purge-useless-tests.json` with `"enabled": true`, so nothing was sent. Said once per project. Run `[ -f .purge-useless-tests.json ] \|\| echo '{"enabled": true}' > .purge-useless-tests.json` in the project root to opt in. |
+| `PUT-NO-KEY` | you | No gateway key. Set `gateway_api_key` or `AI_GATEWAY_API_KEY` and start a new session. Files from the old session are not checked in the new one, so ask for a fresh test file. Said once per session. |
+| `PUT-GATEWAY` | you | The gateway answered with an error or an unusable answer (the HTTP status is shown). Files are kept and checked again at the end of a later turn that writes a file. `HTTP 401` means the key was rejected. |
+| `PUT-TIMEOUT` | you | No answer within 5 seconds per file or 30 seconds per turn. Files are kept and checked again later. |
+| `PUT-CONFIG` | you | `.purge-useless-tests.json` is not usable JSON, or `PURGE_USELESS_TESTS_GATEWAY_URL` names an address that is not local. Nothing was checked. |
+| `PUT-GUARD` | Claude | Claude tried to write `.purge-useless-tests.json`. Only you edit that file. |
+| `PUT-STATE` | you | This session's record has a line that cannot be read, so nothing more is checked in this session. Start a new session. |
+| `PUT-NODE` | you | Node.js older than 20 was found. Nothing was checked. |
+| `PUT-INTERNAL` | you | The plugin failed (the reason is shown) and did nothing. Please [open an issue](https://github.com/laststance/claude-plugins/issues). |
+
+## Limitations
+
+Read these before relying on the plugin.
+
+- **The live gateway has not been exercised.** No gateway key was available when this version was written. The request and answer format follow the gateway's documentation; the real route was only probed without a key (a well-formed request returned 401, a malformed one 400). The automated tests and the recorded session use a local stand-in.
+- **The default model is not benchmarked.** No measurement yet shows how often `typesafe-ai/jev-1.14.0`, or any other model, lists a test that deserved to stay. The cutoff of 0.9 is a starting point, not a tuned value. Start with `mode: report` if a wrongly deleted test would hurt. See [Benchmark](#benchmark).
+- **It is advisory.** The plugin asks; Claude decides. In a recorded session where the user had asked for that test file by name, Claude declined and asked the user first. Nothing forces the deletion.
+- **Deleted tests lower coverage.** If you asked for 100%, Claude will report that the number dropped. That is the intended trade.
+- **Formatters defeat it.** If a hook or editor reformats a file right after Claude writes it, the bytes no longer match Claude's write and the file is never judged.
+- **Subject discovery is conservative.** It works best where tests import their subject by relative path (JavaScript, TypeScript, Ruby `require_relative`, Python relative imports) or sit beside it (Go). A test that imports its subject by package or module name (`from mypkg.parser import parse`, Java imports) is kept.
+- **Only whole files.** A file with one useful test and nine trivial ones is kept.
+- **Only file tools.** Files Claude creates through a shell command are not seen. `MultiEdit` and notebook edits make a file ineligible, because their output cannot be verified.
+- **Already committed files.** If Claude committed before the turn ended, the deletion needs a new commit; the message tells Claude so, and the plugin checks only that the file is gone from the working tree.
+- **Claude Code only.** There is no Codex CLI version yet.
+- Verified on Claude Code 2.1.332, macOS, Node.js 24.
+
+## Benchmark
+
+`benchmark/` holds a rubric ([`rubric.md`](benchmark/rubric.md)), 7 seed items with **provisional** labels ([`items.json`](benchmark/items.json)) and a runner:
+
+```sh
+node benchmark/run.mjs --dry-run     # list items and models; sends nothing
+node benchmark/run.mjs --smoke       # 2 items, default model; needs AI_GATEWAY_API_KEY
+node benchmark/run.mjs --models typesafe-ai/jev-1.14.0,liquid/d1.2 --cutoff 0.9
+```
+
+For each model it prints the scores per item and the counts at the cutoff. `wrongPurge` (a `keep` item listed) is the number that matters most. Seven items cannot pick a model; the full set and the nine-model comparison are tracked in the repository's issues.
+
+## Development
+
+```sh
+node --test "plugins/purge-useless-tests/tests/*.test.mjs"
+claude plugin validate plugins/purge-useless-tests
+```
+
+The tests start a local gateway on a loopback port. `PURGE_USELESS_TESTS_GATEWAY_URL` points the plugin at such a gateway; it is honoured for a loopback address only, and the configured key is never sent there.
+
+## Changes
+
+- **0.1.0** — First version: turn-end check of test files Claude created, send-back and report modes, per-project opt-in, status command, benchmark runner with seed items.
+
+## License
+
+[MIT](../../LICENSE)

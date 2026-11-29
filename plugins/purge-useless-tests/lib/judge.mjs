@@ -1,0 +1,104 @@
+import { sha256 } from "./state.mjs";
+
+/**
+ * The questions put to the decision model about a whole test file.
+ *
+ * A file is listed for removal when any answer reaches the cutoff. The wording excludes
+ * boundaries, arithmetic and pattern matching on purpose: a single comparison can encode a
+ * public contract (`now >= expiresAt`), and a test of it is worth keeping.
+ */
+export const QUESTIONS = Object.freeze([
+  Object.freeze({
+    type: "predicate",
+    name: "trivial_subject",
+    instructions:
+      "Answer yes only if every test in the test file exercises only code that is a single trivial expression (a type check, a null or undefined check, a getter, a constant) which calls no other function of the project and whose correctness is evident from reading it. Answer no if any test checks an ordering or boundary comparison, arithmetic, pattern matching, parsing, error handling, timing, state or a call to other project code.",
+  }),
+  Object.freeze({
+    type: "predicate",
+    name: "restates_or_echoes",
+    instructions:
+      "Answer yes only if every expected value in the test file is produced by repeating the implementation's own expression, or is a value that the test's own mock or stub supplied and that comes back unchanged. Answer no if any expected value is written out independently of the implementation.",
+  }),
+]);
+
+/** Identifies the question wording a stored verdict was given for. */
+export const QUESTION_SET_HASH = sha256(JSON.stringify(QUESTIONS)).slice(0, 16);
+
+/** Characters the question text adds to every request, counted against the input budget. */
+export const QUESTION_CHARS = QUESTIONS.reduce((sum, question) => sum + question.instructions.length, 0);
+
+/**
+ * Builds the text the decision model reads.
+ *
+ * @param testPath - Project-relative path of the test file.
+ * @param testText - Its contents.
+ * @param subjectPath - Project-relative path of the code under test.
+ * @param subjectText - Its contents.
+ * @returns One string naming and delimiting both files.
+ */
+export function buildInput(testPath, testText, subjectPath, subjectText) {
+  return `TEST FILE: ${testPath}\n<test_file>\n${testText}\n</test_file>\n\nCODE UNDER TEST: ${subjectPath}\n<code_under_test>\n${subjectText}\n</code_under_test>\n`;
+}
+
+/**
+ * Asks the decision model the purge questions about one test file.
+ *
+ * Exists as the plugin's only network call. Every failure is returned, never thrown, so the
+ * caller keeps the file: a missing, refused or out-of-range answer counts as a failure.
+ * Runs at turn end per candidate (and from the benchmark); called by `onStop`.
+ *
+ * @param request - `url`, `token`, `model`, `input` (from {@link buildInput}), `timeoutMs`
+ *   for this request and an optional `signal` carrying the turn's overall deadline.
+ * @returns `{scores}` (probability of yes per question name) or `{error: {code, detail}}`
+ *   with code `PUT-GATEWAY` or `PUT-TIMEOUT`.
+ *
+ * @example
+ * ```js
+ * const result = await judge({ url, token, model, input, timeoutMs: 5000 });
+ * if (result.scores) console.log(result.scores.trivial_subject); // 0.97
+ * ```
+ */
+export async function judge({ url, token, model, input, timeoutMs, signal }) {
+  const signals = [AbortSignal.timeout(timeoutMs)];
+  if (signal) signals.push(signal);
+  let response;
+  let body;
+  try {
+    response = await fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({ model, input, questions: QUESTIONS }),
+      signal: AbortSignal.any(signals),
+    });
+    body = await response.text();
+  } catch (error) {
+    // Aborted by this request's timer or by the turn's deadline
+    if (error.name === "TimeoutError" || error.name === "AbortError") {
+      return { error: { code: "PUT-TIMEOUT", detail: `no answer within ${timeoutMs} ms` } };
+    }
+    return { error: { code: "PUT-GATEWAY", detail: `request failed (${error.cause?.code ?? error.message})` } };
+  }
+  let parsed = null;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    parsed = null;
+  }
+  if (!response.ok) {
+    const reason = typeof parsed?.error?.message === "string" ? `: ${parsed.error.message.slice(0, 200)}` : "";
+    return { error: { code: "PUT-GATEWAY", detail: `HTTP ${response.status}${reason}` } };
+  }
+  const scores = {};
+  for (const question of QUESTIONS) {
+    // Answers are matched by name, not by position
+    const answer = Array.isArray(parsed?.answers) ? parsed.answers.find((item) => item?.name === question.name) : null;
+    const probability = answer?.probability;
+    // A refusal, a missing answer or a value outside [0, 1] decides nothing
+    if (answer?.type !== "predicate" || typeof probability !== "number" || !(probability >= 0 && probability <= 1)) {
+      return { error: { code: "PUT-GATEWAY", detail: `no usable answer for "${question.name}"` } };
+    }
+    scores[question.name] = probability;
+  }
+  return { scores };
+}

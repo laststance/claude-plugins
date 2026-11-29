@@ -11,6 +11,7 @@ Claude Code plugins and mods by [Laststance.io](https://github.com/laststance). 
 | [desktop-notification](plugins/desktop-notification) | macOS notification when Claude Code needs you; a click brings your terminal forward | (hook) |
 | [move-project](plugins/move-project) | Opens another project in the same terminal with the conversation and tool results. Requires the bundled launcher. | `/move-project <directory>` |
 | [open-in-editor](plugins/open-in-editor) | Opens the session's project root in your editor of choice (macOS) | `/vscode` `/cursor` `/devin-desktop` `/webstorm` `/phpstorm` `/zed` |
+| [purge-useless-tests](plugins/purge-useless-tests) | At the end of a turn, asks Claude once to delete the test files it just created that a decision model finds low-value as a whole. Opt-in per project; sends code to the Vercel AI Gateway. | `/purge-useless-tests:status` |
 | [secret-guard](plugins/secret-guard) | Refuses shell commands that spell out a key or token, and masks secrets in tool results before Claude and the transcript get them | (mod) |
 | [serena-activate](plugins/serena-activate) | Briefs Claude on Serena in the system prompt and puts its tools in front, so it is used without being asked | (mod) |
 | [syntax-highlight](plugins/syntax-highlight) | Colours Claude's Bash commands and what they print (Markdown, JSON, diffs, `ls -l`, `grep -n`, `plutil -p`) with your editor's theme | (mod) |

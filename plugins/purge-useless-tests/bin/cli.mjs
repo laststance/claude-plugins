@@ -1,0 +1,50 @@
+#!/usr/bin/env node
+/**
+ * Entry script of the purge-useless-tests plugin.
+ *
+ * `cli.mjs hook` is run by Claude Code for PreToolUse, PostToolUse and Stop with the event
+ * as JSON on stdin; `cli.mjs status [--data <dir>]` is run by the status command. A hook
+ * never fails the session: every error becomes one PUT-INTERNAL line and exit code 0.
+ */
+const [major] = process.versions.node.split(".").map(Number);
+const [command, ...rest] = process.argv.slice(2);
+
+/** Prints hook output as the JSON object Claude Code reads from stdout. */
+const emit = (output) => {
+  if (output !== null && output !== undefined) process.stdout.write(`${JSON.stringify(output)}\n`);
+};
+
+try {
+  const { message } = await import("../lib/messages.mjs");
+  if (major < 20) {
+    // The judge needs fetch and AbortSignal.any; say so instead of failing obscurely
+    const text = message("PUT-NODE", { version: process.versions.node });
+    if (command === "hook") emit({ systemMessage: text });
+    else console.log(text);
+  } else if (command === "status") {
+    const { status } = await import("../lib/hooks.mjs");
+    const env = { ...process.env };
+    const dataFlag = rest.indexOf("--data");
+    // The status command passes the data directory, which a Bash call does not inherit
+    if (dataFlag !== -1 && rest[dataFlag + 1]) env.CLAUDE_PLUGIN_DATA = rest[dataFlag + 1];
+    console.log(status(env, process.cwd()));
+  } else if (command === "hook") {
+    const { onPreToolUse, onPostToolUse, onStop } = await import("../lib/hooks.mjs");
+    let input = "";
+    for await (const chunk of process.stdin) input += chunk;
+    const event = JSON.parse(input);
+    const handlers = { PreToolUse: onPreToolUse, PostToolUse: onPostToolUse, Stop: onStop };
+    const handler = handlers[event.hook_event_name];
+    // An event this plugin did not ask for is ignored
+    if (handler) emit(await handler(event, process.env));
+  } else {
+    console.log("usage: cli.mjs hook | cli.mjs status [--data <dir>]");
+  }
+} catch (error) {
+  const detail = String(error?.message ?? error).slice(0, 300);
+  const text = `purge-useless-tests (PUT-INTERNAL): the plugin failed and did nothing (${detail}). No file was checked or listed. https://github.com/laststance/claude-plugins/tree/main/plugins/purge-useless-tests#messages`;
+  if (command === "hook") emit({ systemMessage: text });
+  else console.log(text);
+}
+// Let pending sockets close on their own; a hook must not hang on them
+process.exitCode = 0;

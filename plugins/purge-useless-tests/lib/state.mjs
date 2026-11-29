@@ -1,0 +1,304 @@
+import { createHash } from "node:crypto";
+import {
+  appendFileSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+/** Version stamped on every event line; a log holding another version is not replayed. */
+export const LOG_VERSION = 1;
+
+/** Session logs older than this are deleted at turn end. */
+const MAX_LOG_AGE_MS = 14 * 24 * 60 * 60 * 1000;
+
+/**
+ * Hashes text or bytes with SHA-256.
+ *
+ * Exists so file identity is compared the same way everywhere (the send-back shows the
+ * same hash `shasum -a 256` prints). Called by the hook handlers and the judge.
+ *
+ * @param data - Text or bytes.
+ * @returns Lowercase hex digest.
+ */
+export function sha256(data) {
+  return createHash("sha256").update(data).digest("hex");
+}
+
+/**
+ * Returns the directory the plugin may write to.
+ *
+ * @param env - The hook's environment; `CLAUDE_PLUGIN_DATA` is set by Claude Code.
+ * @returns Absolute directory path.
+ */
+export function dataDir(env) {
+  return env.CLAUDE_PLUGIN_DATA || join(homedir(), ".claude", "plugins", "data", "purge-useless-tests");
+}
+
+/**
+ * Short stable name for a project root, used in state file names.
+ *
+ * @param root - Absolute project root.
+ * @returns Twelve hex characters.
+ */
+export function projectHash(root) {
+  return sha256(root).slice(0, 12);
+}
+
+/**
+ * Path of one session's event log.
+ *
+ * @param dir - Data directory from {@link dataDir}.
+ * @param root - Absolute project root.
+ * @param sessionId - Claude Code session id.
+ * @returns Absolute path of the `.jsonl` file.
+ */
+export function sessionLogPath(dir, root, sessionId) {
+  const safeSession = String(sessionId).replace(/[^A-Za-z0-9_-]/g, "_");
+  return join(dir, "sessions", `${projectHash(root)}-${safeSession}.jsonl`);
+}
+
+/**
+ * Appends one fact to a session log.
+ *
+ * Exists because hooks for parallel tool calls run as separate processes: each only
+ * appends one small line, so no lock is needed. The line starts and ends with a newline so
+ * a truncated earlier line cannot swallow it. Called by every hook handler.
+ *
+ * @param file - Log path from {@link sessionLogPath}.
+ * @param event - The fact; never file contents and never the gateway key.
+ */
+export function appendEvent(file, event) {
+  mkdirSync(join(file, ".."), { recursive: true });
+  appendFileSync(file, `\n${JSON.stringify({ v: LOG_VERSION, ...event })}\n`);
+}
+
+/**
+ * Reads a session log back.
+ *
+ * @param file - Log path from {@link sessionLogPath}.
+ * @returns `events` in append order and `complete`, false when any line could not be read
+ *   or carries another version (then nothing may be judged from this log).
+ */
+export function readEvents(file) {
+  let text;
+  try {
+    text = readFileSync(file, "utf8");
+  } catch {
+    return { events: [], complete: true };
+  }
+  const events = [];
+  let complete = true;
+  for (const line of text.split("\n")) {
+    // Blank lines come from the newline written before every record
+    if (line.trim() === "") continue;
+    try {
+      const event = JSON.parse(line);
+      // A line from another version may carry a fact this code cannot interpret
+      if (event.v !== LOG_VERSION) complete = false;
+      else events.push(event);
+    } catch {
+      complete = false;
+    }
+  }
+  return { events, complete };
+}
+
+/**
+ * Derives what the session knows about each written file from its event log.
+ *
+ * Exists so ownership is decided in one place: a file may be judged only when the agent
+ * alone created it and every later change to it was the agent's own verified write.
+ * Runs at turn end; called by `onStop`.
+ *
+ * @param events - Events from {@link readEvents}.
+ * @returns `files` (by project-relative path), `writePrompts` (prompt ids that wrote a
+ *   file) and `sentBackPrompts` (prompt id to the items sent back in that turn).
+ *
+ * @example
+ * ```js
+ * const view = replay(readEvents(file).events);
+ * view.files.get("src/a.test.ts").created; // true when the agent alone created it
+ * ```
+ */
+export function replay(events) {
+  const files = new Map();
+  const writePrompts = new Set();
+  const sentBackPrompts = new Map();
+  const fileFor = (path) => {
+    let file = files.get(path);
+    if (!file) {
+      file = {
+        path,
+        seen: false,
+        firstExisted: null,
+        open: null,
+        lastSha: null,
+        foreign: false,
+        ineligible: false,
+        tried: false,
+        sentBack: false,
+        verdicts: [],
+        created: false,
+      };
+      files.set(path, file);
+    }
+    return file;
+  };
+  for (const event of events) {
+    if (event.t === "pre") {
+      const file = fileFor(event.path);
+      if (!file.seen) {
+        // The first observed write decides ownership for the whole session
+        file.seen = true;
+        file.firstExisted = event.existed === true;
+      } else if (file.open !== null) {
+        // A second write started before the first one finished: order is ambiguous
+        file.ineligible = true;
+      }
+      // Content differs from what the agent last wrote: someone else changed the file
+      if (file.lastSha !== null && event.sha !== file.lastSha) file.foreign = true;
+      file.open = event.id;
+    } else if (event.t === "post") {
+      const file = fileFor(event.path);
+      // A result without its own start cannot confirm who created the file
+      if (file.open !== event.id) file.ineligible = true;
+      file.open = null;
+      // The bytes on disk were not what the tool wrote
+      if (event.ok !== true) file.foreign = true;
+      file.lastSha = event.sha ?? null;
+      writePrompts.add(event.prompt);
+    } else if (event.t === "tried") {
+      fileFor(event.path).tried = true;
+    } else if (event.t === "verdict") {
+      const file = fileFor(event.path);
+      file.tried = true;
+      file.verdicts.push(event);
+    } else if (event.t === "sentback") {
+      sentBackPrompts.set(event.prompt, event.items);
+      for (const item of event.items) fileFor(item.path).sentBack = true;
+    } else if (event.t === "reported") {
+      // Report mode names a file once per content, without making it ineligible
+      for (const item of event.items) fileFor(item.path).reported = item.sha;
+    }
+  }
+  for (const file of files.values()) {
+    file.created = file.firstExisted === false && !file.foreign && !file.ineligible && file.lastSha !== null;
+  }
+  return { files, writePrompts, sentBackPrompts };
+}
+
+/**
+ * Publishes what the turn-end hook last saw, for the status command.
+ *
+ * Exists because a script run through Bash cannot read the plugin's options; only the
+ * turn-end hook writes this, one file per project and session, by rename so a reader never
+ * sees half a file. Called by `onStop`.
+ *
+ * @param dir - Data directory.
+ * @param root - Absolute project root.
+ * @param sessionId - Claude Code session id.
+ * @param snapshot - Plain data to show; never the key itself.
+ */
+export function writeStatus(dir, root, sessionId, snapshot) {
+  const folder = join(dir, "status");
+  mkdirSync(folder, { recursive: true });
+  const safeSession = String(sessionId).replace(/[^A-Za-z0-9_-]/g, "_");
+  const target = join(folder, `${projectHash(root)}-${safeSession}.json`);
+  const temporary = `${target}.${process.pid}.tmp`;
+  let outcome = snapshot.outcome;
+  if (outcome === null) {
+    // A turn with nothing to do keeps the last outcome worth explaining
+    try {
+      outcome = JSON.parse(readFileSync(target, "utf8")).outcome ?? null;
+    } catch {
+      outcome = null;
+    }
+  }
+  writeFileSync(temporary, JSON.stringify({ ...snapshot, outcome, root, sessionId }, null, 2));
+  renameSync(temporary, target);
+}
+
+/**
+ * Finds the newest status snapshot of a project.
+ *
+ * @param dir - Data directory.
+ * @param root - Absolute project root.
+ * @returns The snapshot with `ageMs`, or null when no turn-end hook has run for the project.
+ */
+export function readLatestStatus(dir, root) {
+  const folder = join(dir, "status");
+  const prefix = `${projectHash(root)}-`;
+  let newest = null;
+  let names = [];
+  try {
+    names = readdirSync(folder);
+  } catch {
+    return null;
+  }
+  for (const name of names) {
+    // Other projects' snapshots and half-written temporaries are not this project's status
+    if (!name.startsWith(prefix) || !name.endsWith(".json")) continue;
+    const modified = statSync(join(folder, name)).mtimeMs;
+    if (newest === null || modified > newest.modified) newest = { name, modified };
+  }
+  if (newest === null) return null;
+  const snapshot = JSON.parse(readFileSync(join(folder, newest.name), "utf8"));
+  return { ...snapshot, ageMs: Date.now() - newest.modified };
+}
+
+/**
+ * Claims a once-only notice.
+ *
+ * Exists so "this project has not opted in" is said once per project, not every turn.
+ * Called by `onStop`.
+ *
+ * @param dir - Data directory.
+ * @param name - Marker name.
+ * @returns True for the first caller, false afterwards.
+ */
+export function claimOnce(dir, name) {
+  const folder = join(dir, "markers");
+  mkdirSync(folder, { recursive: true });
+  try {
+    writeFileSync(join(folder, name), "", { flag: "wx" });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Deletes a few old session logs and status snapshots.
+ *
+ * @param dir - Data directory.
+ * @param now - Current time in milliseconds.
+ * @returns Number of files deleted (at most 20 per call).
+ */
+export function pruneOld(dir, now = Date.now()) {
+  let deleted = 0;
+  for (const folder of ["sessions", "status"]) {
+    let names = [];
+    try {
+      names = readdirSync(join(dir, folder));
+    } catch {
+      continue;
+    }
+    for (const name of names) {
+      // Bounded work per turn end
+      if (deleted >= 20) return deleted;
+      const file = join(dir, folder, name);
+      if (now - statSync(file).mtimeMs > MAX_LOG_AGE_MS) {
+        rmSync(file, { force: true });
+        deleted += 1;
+      }
+    }
+  }
+  return deleted;
+}

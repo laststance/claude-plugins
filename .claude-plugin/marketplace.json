@@ -34,6 +34,11 @@
       "description": "/vscode /cursor /devin-desktop /webstorm /phpstorm /zed open the session's project root in that editor (macOS)"
     },
     {
+      "name": "purge-useless-tests",
+      "source": "./plugins/purge-useless-tests",
+      "description": "At the end of a turn, asks Claude once to delete the test files it just created that a decision model finds low-value as a whole; opt-in per project, sends code to the Vercel AI Gateway"
+    },
+    {
       "name": "secret-guard",
       "source": "./plugins/secret-guard",
       "description": "Keeps secrets out of the conversation: refuses shell commands that spell out a key or token, and masks secrets in tool results before Claude and the transcript get them"

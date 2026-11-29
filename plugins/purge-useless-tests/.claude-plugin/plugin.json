@@ -1,0 +1,41 @@
+{
+  "name": "purge-useless-tests",
+  "version": "0.1.0",
+  "description": "At the end of a turn, asks Claude once to delete the test files it just created that a decision model finds low-value as a whole (one-line type checks, tests that restate the implementation). Opt-in per project; sends the test file and the code it tests to the Vercel AI Gateway.",
+  "author": {
+    "name": "Laststance.io",
+    "url": "https://github.com/laststance"
+  },
+  "homepage": "https://github.com/laststance/claude-plugins/tree/main/plugins/purge-useless-tests",
+  "repository": "https://github.com/laststance/claude-plugins",
+  "license": "MIT",
+  "keywords": ["testing", "hooks", "coverage", "decision-model", "ai-gateway"],
+  "userConfig": {
+    "gateway_api_key": {
+      "type": "string",
+      "title": "Vercel AI Gateway key",
+      "description": "Key used to ask the decision model. Empty = the AI_GATEWAY_API_KEY environment variable. Nothing is sent from a project that has no .purge-useless-tests.json with \"enabled\": true.",
+      "sensitive": true,
+      "default": ""
+    },
+    "model": {
+      "type": "string",
+      "title": "Decision model",
+      "description": "Gateway id of the decision model that answers the two questions. The default has not been benchmarked for this task yet.",
+      "default": "typesafe-ai/jev-1.14.0"
+    },
+    "cutoff": {
+      "type": "number",
+      "title": "Cutoff",
+      "description": "A test file is listed when the model's probability for either question is at least this (0 to 1). Higher lists fewer files.",
+      "default": 0.9
+    },
+    "mode": {
+      "type": "string",
+      "title": "Mode",
+      "description": "send-back = ask Claude once to delete the listed files. report = only tell you which files would be listed.",
+      "default": "send-back",
+      "options": ["send-back", "report"]
+    }
+  }
+}
