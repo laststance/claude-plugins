@@ -5,6 +5,7 @@
  * `cli.mjs hook` is run by Claude Code for PreToolUse, PostToolUse and Stop with the event
  * as JSON on stdin; `cli.mjs status [--data <dir>]` is run by the status command. A hook
  * never fails the session: every error becomes one PUT-INTERNAL line and exit code 0.
+ * The status command and a wrong command fail with a non-zero exit code.
  */
 const [major] = process.versions.node.split(".").map(Number);
 const [command, ...rest] = process.argv.slice(2);
@@ -38,13 +39,19 @@ try {
     // An event this plugin did not ask for is ignored
     if (handler) emit(await handler(event, process.env));
   } else {
-    console.log("usage: cli.mjs hook | cli.mjs status [--data <dir>]");
+    // A wrong command is a usage error: say so on stderr and fail
+    console.error(`unknown command ${JSON.stringify(command ?? "")}. usage: cli.mjs hook | cli.mjs status [--data <dir>]`);
+    process.exitCode = 2;
   }
 } catch (error) {
-  const detail = String(error?.message ?? error).slice(0, 300);
-  const text = `purge-useless-tests (PUT-INTERNAL): the plugin failed and did nothing (${detail}). No file was checked or listed. https://github.com/laststance/claude-plugins/tree/main/plugins/purge-useless-tests#messages`;
+  // The failing location makes a report actionable without a debug run
+  const where = String(error?.stack ?? "").split("\n")[1]?.trim() ?? "";
+  const detail = `${String(error?.message ?? error).slice(0, 300)}${where ? `; ${where}` : ""}`;
+  const text = `purge-useless-tests (PUT-INTERNAL): the plugin failed and did nothing (${detail}). No file was checked or listed. Run /purge-useless-tests:status; if it happens again, report this line at https://github.com/laststance/claude-plugins/issues. https://github.com/laststance/claude-plugins/tree/main/plugins/purge-useless-tests#messages`;
+  // A hook reports through its JSON output and never fails the session; the status command fails normally
   if (command === "hook") emit({ systemMessage: text });
-  else console.log(text);
+  else {
+    console.error(text);
+    process.exitCode = 1;
+  }
 }
-// Let pending sockets close on their own; a hook must not hang on them
-process.exitCode = 0;

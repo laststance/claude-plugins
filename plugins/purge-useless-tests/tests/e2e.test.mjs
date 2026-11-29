@@ -289,7 +289,7 @@ test("a gateway error keeps the file, says why, and the file is checked again in
   const retried = await turnEnds(world, { PURGE_USELESS_TESTS_GATEWAY_URL: working.url }, { prompt: "p2" });
 
   // Assert
-  assert.match(failed.output.systemMessage, /^purge-useless-tests \(PUT-GATEWAY\): 1 new test file kept, because the gateway did not give a usable answer \(HTTP 401: Invalid API key\)\./);
+  assert.match(failed.output.systemMessage, /^purge-useless-tests \(PUT-GATEWAY\): 1 new test file kept, because the gateway did not give a usable answer \(HTTP 401: Invalid API key\)\. The key was rejected: check the plugin option "gateway_api_key" or AI_GATEWAY_API_KEY\. They are checked again at the end of a later turn that writes a file\./);
   assert.equal(failed.output.decision, undefined);
   assert.equal(existsSync(join(world.root, "src/isBoolean.test.ts")), true);
   assert.equal(retried.output.decision, "block");
@@ -480,4 +480,21 @@ test("the status command shows what the last turn end saw and sends nothing", as
     "last outcome: checked 1, none listed",
     "This command sent nothing and changed nothing.",
   ]);
+});
+
+test("a wrong command fails with a usage line instead of looking like success", async () => {
+  // Arrange
+  const world = setup();
+
+  // Act
+  const result = await new Promise((resolve) => {
+    const child = spawn(process.execPath, [CLI, "stauts"], { cwd: world.root, env: { PATH: process.env.PATH } });
+    let stderr = "";
+    child.stderr.on("data", (chunk) => (stderr += chunk));
+    child.on("exit", (code) => resolve({ code, stderr }));
+  });
+
+  // Assert
+  assert.equal(result.code, 2);
+  assert.equal(result.stderr, 'unknown command "stauts". usage: cli.mjs hook | cli.mjs status [--data <dir>]\n');
 });

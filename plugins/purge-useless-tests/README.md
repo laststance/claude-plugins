@@ -22,7 +22,14 @@ It stores no file contents and no key on disk. Under the plugin's data directory
 
 You need Node.js 20 or later, Claude Code, and a Vercel AI Gateway key. Allow about five minutes.
 
-1. Install the plugin (see the [marketplace README](../../README.md#install)), then set the key: either the plugin option `gateway_api_key` or `export AI_GATEWAY_API_KEY=...` in the shell that starts Claude Code.
+1. Install the plugin and give it a key:
+
+   ```sh
+   claude plugin install purge-useless-tests --marketplace laststance/claude-plugins
+   export AI_GATEWAY_API_KEY=...   # in the shell that starts Claude Code
+   ```
+
+   Instead of the environment variable you can store the key as the plugin option `gateway_api_key`: `claude plugin configure purge-useless-tests` lists the options, and `--values-stdin` saves them.
 2. Make a **new scratch repository** and start Claude Code in it. Do not try this first in a real project: the project root decides what code may be sent.
 
    ```sh
@@ -80,7 +87,7 @@ A file is listed when either probability reaches the cutoff (default 0.9).
 
 ## Options
 
-Plugin options (`/plugin`, then configure):
+Plugin options (`claude plugin configure purge-useless-tests`, or `/plugin` inside Claude Code):
 
 | Option | Default | Meaning |
 | --- | --- | --- |
@@ -118,7 +125,7 @@ Every line the plugin prints starts with `purge-useless-tests (CODE)`.
 | `PUT-GUARD` | Claude | Claude tried to write `.purge-useless-tests.json`. Only you edit that file. |
 | `PUT-STATE` | you | This session's record has a line that cannot be read, so nothing more is checked in this session. Start a new session. |
 | `PUT-NODE` | you | Node.js older than 20 was found. Nothing was checked. |
-| `PUT-INTERNAL` | you | The plugin failed (the reason is shown) and did nothing. Please [open an issue](https://github.com/laststance/claude-plugins/issues). |
+| `PUT-INTERNAL` | you | The plugin failed (the reason and the failing code location are shown) and did nothing. Run `/purge-useless-tests:status`; if it happens again, [open an issue](https://github.com/laststance/claude-plugins/issues) with that line. |
 
 ## Limitations
 

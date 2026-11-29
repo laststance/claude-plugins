@@ -38,7 +38,7 @@ export const MESSAGES = Object.freeze({
   "PUT-NO-KEY": ({ count }) =>
     `${PREFIX} (PUT-NO-KEY): ${files(count)} not checked, because no gateway key is set. Set the plugin option "gateway_api_key" or export AI_GATEWAY_API_KEY, then start a new session and ask for a fresh test file: files from this session are not checked again in a new one.`,
   "PUT-GATEWAY": ({ count, detail }) =>
-    `${PREFIX} (PUT-GATEWAY): ${files(count)} kept, because the gateway did not give a usable answer (${detail}). They are checked again at the end of a later turn that writes a file.`,
+    `${PREFIX} (PUT-GATEWAY): ${files(count)} kept, because the gateway did not give a usable answer (${detail}).${/HTTP 40[13]/.test(detail) ? ' The key was rejected: check the plugin option "gateway_api_key" or AI_GATEWAY_API_KEY.' : ""} They are checked again at the end of a later turn that writes a file.`,
   "PUT-TIMEOUT": ({ count }) =>
     `${PREFIX} (PUT-TIMEOUT): ${files(count)} kept, because the gateway did not answer in time. They are checked again at the end of a later turn that writes a file.`,
   "PUT-SKIPPED": ({ count, reasons }) =>
@@ -47,7 +47,7 @@ export const MESSAGES = Object.freeze({
   "PUT-STILL-THERE": ({ paths }) =>
     `${PREFIX} (PUT-STILL-THERE): asked for removal but still present: ${paths.join(", ")}. Nothing more is asked for these files; delete them yourself if you agree.`,
   "PUT-INTERNAL": ({ detail }) =>
-    `${PREFIX} (PUT-INTERNAL): the plugin failed and did nothing (${detail}). No file was checked or listed.`,
+    `${PREFIX} (PUT-INTERNAL): the plugin failed and did nothing (${detail}). No file was checked or listed. Run /purge-useless-tests:status; if it happens again, report this line at https://github.com/laststance/claude-plugins/issues.`,
   "PUT-GUARD": () =>
     `${PREFIX} (PUT-GUARD): .purge-useless-tests.json decides whether this project's code may be sent to an API, so only the user edits it. Ask the user to change it.`,
   "PUT-REPORT": ({ items }) =>
