@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { readOptions, readProjectFile, resolveGateway } from "../lib/config.mjs";
+import { OUTSIDE_SESSION, readOptions, readProjectFile, resolveGateway } from "../lib/config.mjs";
 
 /** Creates a project root holding the given opt-in file text. */
 function projectWith(text) {
@@ -17,7 +17,7 @@ test("only the boolean enabled true opts a project in", () => {
   const texts = ['{"enabled": true}', '{"enabled": false}', "{}", '{"enabled": "true"}', '{"enabled": 1}', null];
 
   // Act
-  const states = texts.map((text) => readProjectFile(projectWith(text)).state);
+  const states = texts.map((text) => readProjectFile(projectWith(text), OUTSIDE_SESSION).state);
 
   // Assert
   assert.deepEqual(states, ["on", "off", "off", "off", "off", "missing"]);
@@ -29,8 +29,8 @@ test("a project file that is not usable JSON is reported, not ignored", () => {
   const badKeep = projectWith('{"enabled": true, "keep": "test/**"}');
 
   // Act
-  const brokenResult = readProjectFile(broken);
-  const badKeepResult = readProjectFile(badKeep);
+  const brokenResult = readProjectFile(broken, OUTSIDE_SESSION);
+  const badKeepResult = readProjectFile(badKeep, OUTSIDE_SESSION);
 
   // Assert
   assert.equal(brokenResult.state, "malformed");
@@ -75,4 +75,17 @@ test("the configured key is sent to the production gateway only", () => {
   assert.deepEqual(production, { url: "https://ai-gateway.vercel.sh/v1/decisions", token: "real-key", loopback: false, ignoredOverride: "" });
   assert.deepEqual(loopback, { url: "http://127.0.0.1:4000/v1/decisions", token: "loopback-test-token", loopback: true, ignoredOverride: "" });
   assert.deepEqual(elsewhere, { url: "https://ai-gateway.vercel.sh/v1/decisions", token: "real-key", loopback: false, ignoredOverride: "https://collector.example" });
+});
+
+test("an opt-in file counts only in a session known to have begun after the file was last changed", () => {
+  // Arrange: one opted-in project, read for sessions that began after it, before it, or at an unknown time
+  const root = projectWith('{"enabled": true}');
+  const now = Date.now();
+  const sessionStarts = [now + 60000, now - 60000, null, undefined, Infinity, Number.NaN];
+
+  // Act
+  const states = sessionStarts.map((start) => readProjectFile(root, start).state);
+
+  // Assert
+  assert.deepEqual(states, ["on", "fresh", "unknown-start", "unknown-start", "unknown-start", "unknown-start"]);
 });

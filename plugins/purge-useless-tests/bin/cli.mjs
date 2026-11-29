@@ -2,8 +2,8 @@
 /**
  * Entry script of the purge-useless-tests plugin.
  *
- * `cli.mjs hook` is run by Claude Code for PreToolUse, PostToolUse and Stop with the event
- * as JSON on stdin; `cli.mjs status [--data <dir>]` is run by the status command. A hook
+ * `cli.mjs hook` is run by Claude Code for SessionStart, PreToolUse, PostToolUse and Stop with
+ * the event as JSON on stdin; `cli.mjs status [--data <dir>]` is run by the status command. A hook
  * never fails the session: every error becomes one PUT-INTERNAL line and exit code 0.
  * The status command and a wrong command fail with a non-zero exit code.
  */
@@ -32,13 +32,13 @@ try {
     if (dataFlag !== -1 && rest[dataFlag + 1]) env.CLAUDE_PLUGIN_DATA = rest[dataFlag + 1];
     console.log(status(env, process.cwd()));
   } else if (command === "hook") {
-    const { onPreToolUse, onPostToolUse, onStop } = await import("../lib/hooks.mjs");
+    const { onSessionStart, onPreToolUse, onPostToolUse, onStop } = await import("../lib/hooks.mjs");
     let input = "";
     // Decode as one stream: a character split across two chunks must stay one character
     process.stdin.setEncoding("utf8");
     for await (const chunk of process.stdin) input += chunk;
     const event = JSON.parse(input);
-    const handlers = { PreToolUse: onPreToolUse, PostToolUse: onPostToolUse, Stop: onStop };
+    const handlers = { SessionStart: onSessionStart, PreToolUse: onPreToolUse, PostToolUse: onPostToolUse, Stop: onStop };
     const handler = handlers[event.hook_event_name];
     // An event this plugin did not ask for is ignored
     if (handler) emit(await handler(event, process.env));

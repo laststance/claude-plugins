@@ -94,6 +94,9 @@ function isUsable(event) {
   const items = (list) => Array.isArray(list) && list.every((item) => text(item?.path) && text(item?.sha));
   if (event.v !== LOG_VERSION || typeof event.at !== "number") return false;
   switch (event.t) {
+    case "start":
+      // Only a fresh beginning is ever recorded; any other source is not a fact this code wrote
+      return event.source === "startup" || event.source === "clear";
     case "pre":
       return text(event.path) && typeof event.existed === "boolean" && hash(event.sha) && text(event.prompt);
     case "post":
@@ -155,7 +158,8 @@ export function readEvents(file) {
  * @param events - Events from {@link readEvents}.
  * @returns `files` (by project-relative path), `writePrompts` (prompt ids that wrote a
  *   file), `sentBackPrompts` (prompt id to the items sent back in that turn) and `start`
- *   (time of the first event, `Infinity` for an empty log).
+ *   (when the session began, or null when the log does not open with that record: the
+ *   plugin did not see the session begin).
  *
  * @example
  * ```js
@@ -174,6 +178,7 @@ export function replay(events) {
         path,
         seen: false,
         firstExisted: null,
+        pending: false,
         open: null,
         lastSha: null,
         foreign: false,
@@ -196,22 +201,25 @@ export function replay(events) {
         // The first observed write decides ownership for the whole session
         file.seen = true;
         file.firstExisted = event.existed === true;
-      } else if (file.open !== null) {
+      } else if (file.pending) {
         // A second write started before the first one finished: order is ambiguous
         file.ineligible = true;
       }
       // Content differs from what the agent last wrote: someone else changed the file
       if (file.lastSha !== null && event.sha !== file.lastSha) file.foreign = true;
+      // Kept apart from the id, which a host may leave out: an unfinished write must still show
+      file.pending = true;
       file.open = event.id;
       file.preSha = event.sha;
     } else if (event.t === "post") {
       const file = fileFor(event.path);
       // A result without its own start cannot confirm who created the file
-      if (file.open !== event.id) file.ineligible = true;
+      if (!file.pending || file.open !== event.id) file.ineligible = true;
       // The first write must be reported by the tool itself as a creation
       if (file.lastSha === null && event.kind !== "create") file.ineligible = true;
       // The tool started from content other than what was on disk before it ran
       if (typeof event.orig === "string" && event.orig !== file.preSha) file.foreign = true;
+      file.pending = false;
       file.open = null;
       // The bytes on disk were not what the tool wrote
       if (event.ok !== true) file.foreign = true;
@@ -240,9 +248,11 @@ export function replay(events) {
   for (const file of files.values()) {
     // A write still without its result leaves the file's state unknown
     file.created =
-      file.firstExisted === false && !file.foreign && !file.ineligible && !file.gone && file.open === null && file.lastSha !== null;
+      file.firstExisted === false && !file.foreign && !file.ineligible && !file.gone && !file.pending && file.lastSha !== null;
   }
-  return { files, writePrompts, sentBackPrompts, start: events.length > 0 ? events[0].at : Infinity };
+  const first = events[0];
+  // Only a session the plugin saw begin has a known start; a log that opens with anything else has none
+  return { files, writePrompts, sentBackPrompts, start: first?.t === "start" ? first.at : null };
 }
 
 /**

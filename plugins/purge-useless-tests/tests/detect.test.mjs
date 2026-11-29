@@ -49,7 +49,7 @@ test("keep globs match whole paths with **, * and ?", () => {
 test("a fixture without any test case is not treated as a test", () => {
   // Arrange
   const fixture = 'export const users = [{ id: 1, name: "Ada" }];\nexport const isSlug = (value) => /^[a-z-]+$/.test(value);\n';
-  const withCases = ['test("x", () => {})', "it.each([1])('x', () => {})", "def test_parse():\n    pass", "func TestParse(t *testing.T) {}", "@Test\nvoid parses() {}", "#[test]\nfn parses() {}", 'it "parses" do\nend'];
+  const withCases = ['test("x", () => {})', "it.each([1])('x', () => {})", "def test_parse():\n    pass", "func TestParse(t *testing.T) {}", "@Test\nvoid parses() {}", "#[test]\nfn parses() {}", 'it "parses" do\nend', 'Deno.test("x", () => {})', 'QUnit.test("x", (assert) => {})'];
 
   // Act
   const fixtureResult = hasTestCase(fixture);
@@ -57,7 +57,7 @@ test("a fixture without any test case is not treated as a test", () => {
 
   // Assert
   assert.equal(fixtureResult, false);
-  assert.deepEqual(caseResults, [true, true, true, true, true, true, true]);
+  assert.deepEqual(caseResults, [true, true, true, true, true, true, true, true, true]);
 });
 
 test("derives the subject's name from each language's test file name", () => {
@@ -238,4 +238,56 @@ test("keep globs written as ./dir/** or dir/ protect the directory", () => {
   // Arrange / Act / Assert
   assert.equal(matchesGlob("./tests/**", "tests/helpers.ts"), true);
   assert.equal(matchesGlob("tests/", "tests/deep/helpers.ts"), true);
+});
+
+test("a data file Claude wrote this session is never the code under test, whatever its name", () => {
+  // Arrange: the only file named like the test is a settings file the agent edited
+  const root = project({ "config/database.yml": "production:\n  password: hunter2\n", "spec/database_spec.rb": "" });
+  const text = 'require "rails_helper"\n\nit "loads the settings" do\nend\n';
+
+  // Act
+  const subject = findSubject(root, "spec/database_spec.rb", text, ["config/database.yml"]);
+
+  // Assert
+  assert.deepEqual(subject, { status: "none" });
+});
+
+test("key files and files without an extension are never the code under test", () => {
+  // Arrange: a signing key and an extensionless file, each beside a test that shares its name
+  const root = project({
+    "src/signing.p8": "-----BEGIN PRIVATE KEY-----\n",
+    "src/signing.test.ts": "",
+    "src/deploy": "TOKEN=abc\n",
+    "src/deploy.test.ts": "",
+  });
+
+  // Act
+  const keyFile = findSubject(root, "src/signing.test.ts", "test('x', () => {});", []);
+  const noExtension = findSubject(root, "src/deploy.test.ts", "test('x', () => {});", []);
+
+  // Assert
+  assert.deepEqual(keyFile, { status: "none" });
+  assert.deepEqual(noExtension, { status: "none" });
+});
+
+test("an import of a data file does not fall through to source code that shares its name", () => {
+  // Arrange: the test imports config.json; config.mjs sits beside it
+  const root = project({ "lib/config.json": "{}\n", "lib/config.mjs": "export const a = 1;\n", "tests/config.test.mjs": "" });
+
+  // Act
+  const subject = findSubject(root, "tests/config.test.mjs", "import settings from '../lib/config.json';", []);
+
+  // Assert
+  assert.deepEqual(subject, { status: "none" });
+});
+
+test("a TypeScript source imported under its JavaScript name is the code under test", () => {
+  // Arrange: the usual ESM TypeScript layout, where foo.ts is imported as ./foo.js
+  const root = project({ "src/foo.ts": "export const from = 'ts';\n", "src/foo.py": "x = 1\n", "src/foo.test.ts": "" });
+
+  // Act
+  const subject = findSubject(root, "src/foo.test.ts", "import { from } from './foo.js';", []);
+
+  // Assert
+  assert.deepEqual(subject, { status: "found", path: "src/foo.ts", text: "export const from = 'ts';\n" });
 });

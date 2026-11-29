@@ -1,6 +1,12 @@
 {
-  "description": "purge-useless-tests: records which test files Claude creates, and at the end of the turn asks Claude once to delete those a decision model finds low-value as a whole",
+  "description": "purge-useless-tests: records when a session starts and which test files Claude creates, and at the end of the turn asks Claude once to delete those a decision model finds low-value as a whole",
   "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|clear",
+        "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/cli.mjs\" hook", "timeout": 10 }]
+      }
+    ],
     "PreToolUse": [
       {
         "matcher": "Bash",

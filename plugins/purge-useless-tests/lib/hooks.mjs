@@ -1,8 +1,8 @@
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
-import { GATEWAY_URL_ENV, PROJECT_FILE, readOptions, readProjectFile, resolveGateway } from "./config.mjs";
+import { GATEWAY_URL_ENV, OUTSIDE_SESSION, PROJECT_FILE, readOptions, readProjectFile, resolveGateway } from "./config.mjs";
 import { INPUT_BUDGET_CHARS, MAX_FILE_BYTES, findSubject, hasTestCase, isTestPath, matchesGlob } from "./detect.mjs";
-import { QUESTION_CHARS, QUESTION_SET_HASH, buildInput, judge } from "./judge.mjs";
+import { QUESTIONS, QUESTION_CHARS, QUESTION_SET_HASH, buildInput, judge, validScores } from "./judge.mjs";
 import { message } from "./messages.mjs";
 import {
   appendEvent,
@@ -94,12 +94,13 @@ function targetOf(event, root) {
 function fingerprint(absolute) {
   let stats;
   try {
-    stats = statSync(absolute);
+    // Not followed: a link someone put in the file's place is theirs, whatever it points at
+    stats = lstatSync(absolute);
   } catch (error) {
     // Only "no such file" proves absence; any other failure leaves an unknown file in place
     return { exists: error.code !== "ENOENT", sha: null, bytes: null };
   }
-  // A directory, a pipe or a very large file gets no hash and can never become a candidate
+  // A link, a directory, a pipe or a very large file gets no hash and can never become a candidate
   if (!stats.isFile() || stats.size > MAX_FILE_BYTES) return { exists: true, sha: null, bytes: null };
   try {
     const bytes = readFileSync(absolute);
@@ -130,6 +131,39 @@ function expectedSha(event) {
     if (at === -1) return null;
     return sha256(original.slice(0, at) + input.new_string + original.slice(at + input.old_string.length));
   }
+  return null;
+}
+
+/**
+ * Says whether a path lies in a repository of its own inside the project.
+ *
+ * Exists because a submodule or a nested checkout did not opt in when the outer project did.
+ * Called by {@link onStop} for the test file and for the code it tests.
+ *
+ * @param root - Absolute project root.
+ * @param path - Project-relative path with forward slashes.
+ * @returns True when a directory between the root and the file holds a `.git`.
+ */
+function insideNestedRepository(root, path) {
+  const parents = path.split("/").slice(0, -1);
+  return parents.some((_, index) => existsSync(join(root, ...parents.slice(0, index + 1), ".git")));
+}
+
+/**
+ * Records when a session begins.
+ *
+ * Exists because the opt-in file counts only when it was there before the session, and
+ * that needs the session's real beginning, not the time of the agent's first write. Runs
+ * on SessionStart; called by `cli.mjs`.
+ *
+ * @param event - The SessionStart event.
+ * @param env - The hook's environment.
+ * @returns Always null: anything this hook printed would be added to Claude's context.
+ */
+export function onSessionStart(event, env) {
+  // A resumed or compacted session keeps the start it has, or has none: neither is a beginning
+  if (event.source !== "startup" && event.source !== "clear") return null;
+  appendEvent(contextOf(event, env).logFile, { t: "start", source: event.source });
   return null;
 }
 
@@ -305,14 +339,16 @@ export async function onStop(event, env) {
   if (project.state === "malformed") {
     return finish("project file malformed", say(message("PUT-CONFIG", { detail: `${PROJECT_FILE} could not be used (${project.error})` })));
   }
-  if (project.state === "fresh" || project.state === "tracked") {
+  const refusals = {
+    fresh: `${PROJECT_FILE} was created or changed after this session started, so it counts only in a new session; resuming or continuing this one does not count (this keeps Claude from opting a project in by itself)`,
+    "unknown-start": `the plugin did not see this session start, so it cannot tell whether ${PROJECT_FILE} was there first; start a new session (resuming or continuing this one does not count)`,
+    tracked: `${PROJECT_FILE} is tracked by git, and consent to send code is each person's own: untrack it (git rm --cached ${PROJECT_FILE}) and add it to .gitignore`,
+    "unknown-tracking": `git could not say whether ${PROJECT_FILE} is tracked, and a tracked file is not accepted as consent; check that git works in this project`,
+  };
+  if (Object.hasOwn(refusals, project.state)) {
     // An opt-in the user may not have made: nothing is sent; said once per session
-    const detail =
-      project.state === "fresh"
-        ? `${PROJECT_FILE} was created or changed after this session started, so it counts from the next session (this keeps Claude from opting a project in by itself)`
-        : `${PROJECT_FILE} is tracked by git, and consent to send code is each person's own: untrack it (git rm --cached ${PROJECT_FILE}) and add it to .gitignore`;
     const first = claimOnce(dir, `${projectHash(root)}-${safeSession}-${project.state}`);
-    return finish(`opt-in not accepted (${project.state})`, first ? say(message("PUT-CONFIG", { detail })) : null);
+    return finish(`opt-in not accepted (${project.state})`, first ? say(message("PUT-CONFIG", { detail: refusals[project.state] })) : null);
   }
   if (project.state !== "on") {
     // Not opted in: nothing is sent; said once per project
@@ -334,11 +370,14 @@ export async function onStop(event, env) {
     skipped[reason] = (skipped[reason] ?? 0) + 1;
     appendEvent(logFile, { t: kind, path: file.path });
   };
-  // The user may withdraw consent or protect a file while requests are in flight
+  // The user may withdraw consent or protect a file while requests are in flight. git was
+  // asked once above; asking it again before every request could outlast the hook's time
   const stillAllowed = (path) => {
-    const current = readProjectFile(root, view.start);
+    const current = readProjectFile(root, view.start, { git: false });
     return current.state === "on" && !current.keep.some((glob) => matchesGlob(glob, path));
   };
+  // Scores are stored under a digest of the gateway address, which may carry a credential
+  const gatewayId = sha256(gateway.url).slice(0, 16);
   const sessionPaths = [...view.files.keys()];
   // Files never examined come first, so the cap cannot starve a file forever
   const ordered = created
@@ -360,8 +399,7 @@ export async function onStop(event, env) {
       continue;
     }
     // A repository inside the project (a submodule, a nested checkout) did not opt in itself
-    const parents = file.path.split("/").slice(0, -1);
-    if (parents.some((_, index) => existsSync(join(root, ...parents.slice(0, index + 1), ".git")))) {
+    if (insideNestedRepository(root, file.path)) {
       skip(file, "inside a nested repository");
       continue;
     }
@@ -378,6 +416,11 @@ export async function onStop(event, env) {
     const subject = findSubject(root, file.path, text, sessionPaths);
     if (subject.status !== "found") {
       skip(file, subject.status === "too-large" ? "too large to send" : "no single file under test found");
+      continue;
+    }
+    // The same boundary for the code under test: a test may import it from a nested repository
+    if (insideNestedRepository(root, subject.path)) {
+      skip(file, "inside a nested repository");
       continue;
     }
     const input = buildInput(file.path, text, subject.path, subject.text);
@@ -397,10 +440,15 @@ export async function onStop(event, env) {
         verdict.subject === candidate.subjectSha &&
         verdict.questions === QUESTION_SET_HASH &&
         verdict.model === options.model &&
-        verdict.gateway === gateway.url,
+        verdict.gateway === gatewayId &&
+        validScores(verdict.scores),
     );
-    // Same test, subject, questions and model: the stored scores stand, no second request
-    if (stored) return { ...candidate, scores: stored.scores };
+    if (stored) {
+      // Same test, subject, questions, model and gateway: the stored scores stand, no second
+      // request. It still counts as a look, so a file past the per-turn cap gets its turn next
+      appendEvent(logFile, { t: "tried", path: candidate.file.path });
+      return { ...candidate, scores: stored.scores };
+    }
     if (!stillAllowed(candidate.file.path)) {
       skip(candidate.file, "opt-in or keep list changed during the check");
       return null;
@@ -428,7 +476,7 @@ export async function onStop(event, env) {
       subject: candidate.subjectSha,
       questions: QUESTION_SET_HASH,
       model: options.model,
-      gateway: gateway.url,
+      gateway: gatewayId,
       scores: result.scores,
     });
     return { ...candidate, scores: result.scores };
@@ -437,13 +485,20 @@ export async function onStop(event, env) {
   const items = [];
   for (const entry of judged) {
     if (entry === null) continue;
-    const [question, score] = Object.entries(entry.scores).sort((a, b) => b[1] - a[1])[0];
+    // Only the questions that were asked count, highest score first
+    const [question, score] = QUESTIONS.map(({ name }) => [name, entry.scores[name]]).sort((a, b) => b[1] - a[1])[0];
     // Below the cutoff on every question: kept, silently
     if (score < options.cutoff) continue;
-    // Both files must still be the ones that were judged
-    const subjectNow = fingerprint(join(root, entry.subject.path));
-    if (fingerprint(entry.absolute).sha !== entry.sha || subjectNow.sha !== entry.subjectSha) {
+    // The test file must still be the one that was judged: otherwise it is someone else's now
+    if (fingerprint(entry.absolute).sha !== entry.sha) {
       skip(entry.file, "changed while being checked", "foreign");
+      continue;
+    }
+    // The code under test changed: the score is about an older version, so the test gets a later
+    // look. Compared as text, the way it was read for the request
+    const subjectNow = fingerprint(join(root, entry.subject.path));
+    if (subjectNow.bytes === null || sha256(subjectNow.bytes.toString("utf8")) !== entry.subjectSha) {
+      skip(entry.file, "code under test changed while being checked");
       continue;
     }
     if (!stillAllowed(entry.file.path)) {
@@ -488,13 +543,14 @@ export async function onStop(event, env) {
  */
 export function status(env, cwd) {
   const root = realPath(env.CLAUDE_PROJECT_DIR || cwd);
-  const project = readProjectFile(root);
+  const project = readProjectFile(root, OUTSIDE_SESSION);
   const projectLine = {
     on: "opted in",
     off: `not opted in (${PROJECT_FILE} has no "enabled": true)`,
     missing: `not opted in (no ${PROJECT_FILE})`,
     malformed: `${PROJECT_FILE} cannot be used (${project.error})`,
     tracked: `not accepted: ${PROJECT_FILE} is tracked by git (untrack it and add it to .gitignore)`,
+    "unknown-tracking": `not accepted: git could not say whether ${PROJECT_FILE} is tracked (check that git works in this project)`,
   }[project.state];
   const lines = [
     "purge-useless-tests status",

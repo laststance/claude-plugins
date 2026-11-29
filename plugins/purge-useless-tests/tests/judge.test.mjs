@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { test } from "node:test";
-import { judge } from "../lib/judge.mjs";
+import { judge, validScores } from "../lib/judge.mjs";
 
 /** Starts a local gateway that answers every request with `respond(request body, response)`. */
 async function gateway(respond) {
@@ -156,4 +156,40 @@ test("two answers to the same question decide nothing", async (t) => {
 
   // Assert
   assert.deepEqual(result, { error: { code: "PUT-GATEWAY", detail: 'no usable answer for "trivial_subject"' } });
+});
+
+test("an answer larger than any real one is refused, whether or not the gateway declares its length", async (t) => {
+  // Arrange: 120,000 bytes sent with a declared length, and the same sent in pieces with none
+  const declared = await gateway((response) => {
+    response.writeHead(200, { "content-type": "application/json", "content-length": "120000" });
+    response.end("x".repeat(120000));
+  });
+  const undeclared = await gateway((response) => {
+    response.writeHead(200, { "content-type": "application/json" });
+    response.write("x".repeat(60000));
+    response.end("x".repeat(60000));
+  });
+  t.after(declared.close);
+  t.after(undeclared.close);
+
+  // Act
+  const declaredResult = await judge({ url: declared.url, token: "tok", model: "m", input: "x", timeoutMs: 2000 });
+  const undeclaredResult = await judge({ url: undeclared.url, token: "tok", model: "m", input: "x", timeoutMs: 2000 });
+
+  // Assert
+  assert.deepEqual(declaredResult, { error: { code: "PUT-GATEWAY", detail: "the answer was too large" } });
+  assert.deepEqual(undeclaredResult, { error: { code: "PUT-GATEWAY", detail: "the answer was too large" } });
+});
+
+test("stored scores count only when both questions have a probability", () => {
+  // Arrange
+  const complete = { trivial_subject: 0.97, restates_or_echoes: 0.1 };
+  const oneMissing = { trivial_subject: 0.97 };
+  const outOfRange = { trivial_subject: 97, restates_or_echoes: 0.1 };
+
+  // Act
+  const results = [complete, oneMissing, outOfRange, null].map(validScores);
+
+  // Assert
+  assert.deepEqual(results, [true, false, false, false]);
 });

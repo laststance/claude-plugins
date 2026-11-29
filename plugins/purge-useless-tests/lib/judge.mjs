@@ -25,8 +25,8 @@ export const QUESTIONS = Object.freeze([
 /** Identifies the question wording a stored verdict was given for. */
 export const QUESTION_SET_HASH = sha256(JSON.stringify(QUESTIONS)).slice(0, 16);
 
-/** Largest gateway answer that is read as one. */
-const MAX_RESPONSE_CHARS = 100000;
+/** Largest gateway answer, in bytes, that is read. */
+const MAX_RESPONSE_BYTES = 100000;
 
 /** Characters the question text adds to every request, counted against the input budget. */
 export const QUESTION_CHARS = QUESTIONS.reduce((sum, question) => sum + question.instructions.length, 0);
@@ -42,6 +42,48 @@ export const QUESTION_CHARS = QUESTIONS.reduce((sum, question) => sum + question
  */
 export function buildInput(testPath, testText, subjectPath, subjectText) {
   return `TEST FILE: ${testPath}\n<test_file>\n${testText}\n</test_file>\n\nCODE UNDER TEST: ${subjectPath}\n<code_under_test>\n${subjectText}\n</code_under_test>\n`;
+}
+
+/**
+ * Says whether scores answer every question with a probability.
+ *
+ * Exists so scores read back from the session log are held to the same bar as a live
+ * answer: a record with one score missing must not stand in for a full one. Called by `onStop`.
+ *
+ * @param scores - The `scores` of a stored verdict.
+ * @returns True when each question has a number from 0 to 1.
+ */
+export function validScores(scores) {
+  return (
+    scores !== null &&
+    typeof scores === "object" &&
+    QUESTIONS.every(({ name }) => typeof scores[name] === "number" && scores[name] >= 0 && scores[name] <= 1)
+  );
+}
+
+/**
+ * Reads a response body, giving up as soon as it is larger than an answer can be.
+ *
+ * Exists because the size of a body is known only while reading it: a declared length may
+ * be absent or wrong, and a compressed body grows. Called by {@link judge}.
+ *
+ * @param response - The fetch response.
+ * @param limit - Most bytes to accept.
+ * @returns The text, or null when the body is larger than the limit.
+ */
+async function readCapped(response, limit) {
+  // No body at all reads as an empty one
+  if (!response.body) return "";
+  const decoder = new TextDecoder();
+  let text = "";
+  let received = 0;
+  for await (const chunk of response.body) {
+    received += chunk.byteLength;
+    // Leaving the loop cancels the rest of the body
+    if (received > limit) return null;
+    text += decoder.decode(chunk, { stream: true });
+  }
+  return text + decoder.decode();
 }
 
 /**
@@ -76,12 +118,13 @@ export async function judge({ url, token, model, input, timeoutMs, signal }) {
       redirect: "error",
       signal: AbortSignal.any(signals),
     });
-    // An answer is a few hundred bytes; anything huge is not an answer
-    if (Number(response.headers.get("content-length") ?? 0) > MAX_RESPONSE_CHARS) {
+    // An answer is a few hundred bytes; anything huge is not an answer, and is not read
+    if (Number(response.headers.get("content-length") ?? 0) > MAX_RESPONSE_BYTES) {
+      await response.body?.cancel();
       return { error: { code: "PUT-GATEWAY", detail: "the answer was too large" } };
     }
-    body = await response.text();
-    if (body.length > MAX_RESPONSE_CHARS) return { error: { code: "PUT-GATEWAY", detail: "the answer was too large" } };
+    body = await readCapped(response, MAX_RESPONSE_BYTES);
+    if (body === null) return { error: { code: "PUT-GATEWAY", detail: "the answer was too large" } };
   } catch (error) {
     // Aborted by this request's timer or by the turn's deadline
     if (error.name === "TimeoutError" || error.name === "AbortError") {

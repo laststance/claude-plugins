@@ -245,3 +245,44 @@ test("a file seen changed by someone else at turn end stays theirs even if the o
   // Assert
   assert.equal(view.files.get("src/a.test.ts").created, false);
 });
+
+test("a session's start is known only when its record opens with it", () => {
+  // Arrange: the plugin saw the session begin, or joined after the first write, or saw nothing
+  const write = { t: "pre", at: 2000, id: "t1", path: "src/a.test.ts", existed: false, sha: null, prompt: "p1" };
+  const seenFromTheStart = [{ t: "start", at: 1000, source: "startup" }, write];
+  const joinedLater = [write, { t: "start", at: 3000, source: "startup" }];
+
+  // Act
+  const starts = [replay(seenFromTheStart).start, replay(joinedLater).start, replay([]).start];
+
+  // Assert
+  assert.deepEqual(starts, [1000, null, null]);
+});
+
+test("a start record for anything but a fresh beginning marks the session unreadable", () => {
+  // Arrange: a resume is never written as a start, so such a line was not written by this code
+  const file = join(mkdtempSync(join(tmpdir(), "put-state-")), "log.jsonl");
+  appendFileSync(file, '\n{"v":1,"at":1,"t":"start","source":"resume"}\n');
+
+  // Act
+  const { events, complete } = readEvents(file);
+
+  // Assert
+  assert.deepEqual(events, []);
+  assert.equal(complete, false);
+});
+
+test("a later write that began without a tool-use id and never reported back leaves the file out", () => {
+  // Arrange: created and verified, then an edit whose start carries no id and whose result never came
+  const events = [
+    { t: "pre", id: "t1", path: "src/a.test.ts", existed: false, sha: null, prompt: "p1" },
+    { t: "post", id: "t1", path: "src/a.test.ts", sha: A, ok: true, kind: "create", prompt: "p1" },
+    { t: "pre", id: null, path: "src/a.test.ts", existed: true, sha: A, prompt: "p1" },
+  ];
+
+  // Act
+  const view = replay(events);
+
+  // Assert
+  assert.equal(view.files.get("src/a.test.ts").created, false);
+});

@@ -34,7 +34,7 @@ function itemLine(item) {
  */
 export const MESSAGES = Object.freeze({
   "PUT-NOT-ENABLED": ({ count }) =>
-    `${PREFIX} (PUT-NOT-ENABLED): ${files(count)} not checked, because this project has not opted in. Checking sends each new test file and the code it tests to the Vercel AI Gateway. To opt in, run this yourself in the project root, keep the file out of git, and start a new session: ${OPT_IN_COMMAND} (said once per project)`,
+    `${PREFIX} (PUT-NOT-ENABLED): ${files(count)} not checked, because this project has not opted in. Checking sends each new test file and the code it tests to the Vercel AI Gateway. To opt in, run this yourself in the project root, keep the file out of git, and start a new session (resuming or continuing this one does not count): ${OPT_IN_COMMAND} (said once per project)`,
   "PUT-NO-KEY": ({ count }) =>
     `${PREFIX} (PUT-NO-KEY): ${files(count)} not checked, because no gateway key is set. Set the plugin option "gateway_api_key" or export AI_GATEWAY_API_KEY, then start a new session and ask for a fresh test file: files from this session are not checked again in a new one.`,
   "PUT-GATEWAY": ({ count, detail }) =>
@@ -49,7 +49,7 @@ export const MESSAGES = Object.freeze({
   "PUT-INTERNAL": ({ detail }) =>
     `${PREFIX} (PUT-INTERNAL): the plugin failed and did nothing (${detail}). No file was checked or listed. Run /purge-useless-tests:status; if it happens again, report this line at https://github.com/laststance/claude-plugins/issues.`,
   "PUT-GUARD": () =>
-    `${PREFIX} (PUT-GUARD): .purge-useless-tests.json decides whether this project's code may be sent to an API, so only the user edits it, in their own terminal, before the session starts. Ask the user to change it; do not write or run anything that touches it.`,
+    `${PREFIX} (PUT-GUARD): .purge-useless-tests.json decides whether this project's code may be sent to an API, so only the user edits it, in their own terminal, before a new session starts. Ask the user to change it; do not write or run anything that touches it.`,
   "PUT-REPORT": ({ items }) =>
     `${PREFIX} (PUT-REPORT): report mode. Would request deletion of:\n${items.map(itemLine).join("\n")}\nNo file was touched and nothing was asked of Claude.`,
   "PUT-CONFIG": ({ detail }) =>
@@ -65,7 +65,7 @@ export const MESSAGES = Object.freeze({
       ...items.map(itemLine),
       "What to do:",
       "1. For each file, run `shasum -a 256 '<path>'` from that directory. Delete the file only if the result starts with the hash shown. If it differs, leave the file and say so.",
-      "2. If a file is already committed, `git rm` it and commit that path only; leave other staged changes alone.",
+      "2. If a file is already committed, remove it with `git --literal-pathspecs rm -- '<path>'` and commit only that path with `git --literal-pathspecs commit -m '<message>' -- '<path>'` (without that option git reads brackets in a path as a pattern and can match other files). Leave other staged changes alone.",
       "3. Do not write other tests for the same code in this turn.",
       "4. Do not edit coverage thresholds, coverage configuration or ignore comments.",
       "5. If you ran a coverage command in this turn, run it again after deleting and report its result. Otherwise say coverage was not rerun.",

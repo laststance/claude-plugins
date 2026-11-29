@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -38,12 +38,25 @@ async function startGateway({ status = 200, beforeAnswer = () => {} } = {}) {
   return { url: `http://127.0.0.1:${server.address().port}/v1/decisions`, requests, close: () => server.close() };
 }
 
-/** Creates an empty project and an empty plugin data directory; `optIn` is the opt-in file's text. */
-function setup(optIn = '{"enabled": true}') {
+/** Tells the plugin a session began, as Claude Code does before the first prompt (`source`: startup, resume, clear, compact). */
+function sessionStarts(world, source = "startup") {
+  const env = { PATH: process.env.PATH, CLAUDE_PLUGIN_DATA: world.data, CLAUDE_PROJECT_DIR: world.root };
+  const input = JSON.stringify({ session_id: "s1", cwd: world.root, hook_event_name: "SessionStart", source });
+  return spawnSync(process.execPath, [CLI, "hook"], { env, cwd: world.root, input, encoding: "utf8" });
+}
+
+/**
+ * Creates an empty project and an empty plugin data directory, then starts the session.
+ * `optIn` is the opt-in file's text, written before the session starts; `session: false`
+ * leaves the session unstarted.
+ */
+function setup(optIn = '{"enabled": true}', { session = true } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "put-project-")));
   const data = mkdtempSync(join(tmpdir(), "put-data-"));
   if (optIn !== null) writeFileSync(join(root, ".purge-useless-tests.json"), optIn);
-  return { root, data };
+  const world = { root, data };
+  if (session) sessionStarts(world);
+  return world;
 }
 
 /** Runs the plugin's hook entry with one event, as Claude Code does, and returns what it printed. */
@@ -67,6 +80,9 @@ async function agentWrites(world, path, content, { prompt = "p1", id = `toolu_${
   writeFileSync(file, content);
   await hook(world, { hook_event_name: "PostToolUse", tool_name: "Write", tool_use_id: id, prompt_id: prompt, tool_input, tool_response: { type: "create", filePath: file, userModified: false } }, env);
 }
+
+/** Lets the clock move on, so a file written next is plainly newer than what came before. */
+const pause = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
 /** Ends the turn: runs the Stop hook. */
 const turnEnds = (world, env, { prompt = "p1", active = false } = {}) =>
@@ -394,7 +410,7 @@ test("a fixture under tests/ with no test case, and a file matched by a keep glo
   assert.match(result.output.systemMessage, /^purge-useless-tests \(PUT-SKIPPED\): 1 new test file kept without checking \(1 no test case found in it\)\./);
 });
 
-test("with 21 new test files, 20 are checked in the first turn and the last one in the next", async (t) => {
+test("with 21 new test files, 20 are checked in the first turn, the last one in the next, and none is left out for good", async (t) => {
   // Arrange
   const gateway = await startGateway();
   t.after(gateway.close);
@@ -405,16 +421,22 @@ test("with 21 new test files, 20 are checked in the first turn and the last one 
     await agentWrites(world, `src/clamp${index}.test.ts`, CLAMP_TEST.replace("./clamp", `./clamp${index}`));
   }
 
-  // Act
+  // Act: two turns give every file a score; then the code under the last file changes
   await turnEnds(world, env);
   const afterFirstTurn = gateway.requests.length;
   await agentWrites(world, "src/other.ts", CLAMP, { prompt: "p2" });
   await turnEnds(world, env, { prompt: "p2" });
+  const afterSecondTurn = gateway.requests.length;
+  appendFileSync(join(world.root, "src/clamp30.ts"), "// a person changed the code under test\n");
+  await agentWrites(world, "src/another.ts", CLAMP, { prompt: "p3" });
+  await turnEnds(world, env, { prompt: "p3" });
 
-  // Assert
+  // Assert: the file that waited in turn one is looked at again in turn three, not starved by the 20 before it
   assert.equal(afterFirstTurn, 20);
-  assert.equal(gateway.requests.length, 21);
+  assert.equal(afterSecondTurn, 21);
   assert.match(gateway.requests[20].input, /^TEST FILE: src\/clamp30\.test\.ts\n/);
+  assert.equal(gateway.requests.length, 22);
+  assert.match(gateway.requests[21].input, /^TEST FILE: src\/clamp30\.test\.ts\n/);
 });
 
 test("a session record with an unreadable line checks nothing for the rest of the session", async (t) => {
@@ -533,7 +555,7 @@ test("an opt-in file that appears during the session sends nothing until the nex
 
   // Assert
   assert.equal(gateway.requests.length, 0);
-  assert.match(result.output.systemMessage, /^purge-useless-tests \(PUT-CONFIG\): nothing was checked: \.purge-useless-tests\.json was created or changed after this session started, so it counts from the next session/);
+  assert.match(result.output.systemMessage, /^purge-useless-tests \(PUT-CONFIG\): nothing was checked: \.purge-useless-tests\.json was created or changed after this session started, so it counts only in a new session; resuming or continuing this one does not count/);
 });
 
 test("an opt-in file committed to the repository is not this user's consent", async (t) => {
@@ -628,4 +650,262 @@ test("non-ASCII content longer than one input chunk is still recognised as the a
 
   // Assert: still the agent's file (it is only too large to send), not silently dropped as someone else's
   assert.match(result.output.systemMessage, /^purge-useless-tests \(PUT-SKIPPED\): 1 new test file kept without checking \(1 too large to send\)\./);
+});
+
+
+test("an opt-in file created after the session began but before Claude's first write sends nothing", async (t) => {
+  // Arrange: the session starts without the file; it appears before any file is written
+  const gateway = await startGateway();
+  t.after(gateway.close);
+  const world = setup(null);
+  const env = { PURGE_USELESS_TESTS_GATEWAY_URL: gateway.url };
+  await pause(50);
+  writeFileSync(join(world.root, ".purge-useless-tests.json"), '{"enabled": true}');
+  await agentWrites(world, "src/isBoolean.ts", IS_BOOLEAN);
+  await agentWrites(world, "src/isBoolean.test.ts", IS_BOOLEAN_TEST);
+
+  // Act
+  const result = await turnEnds(world, env);
+
+  // Assert
+  assert.equal(gateway.requests.length, 0);
+  assert.match(result.output.systemMessage, /^purge-useless-tests \(PUT-CONFIG\): nothing was checked: \.purge-useless-tests\.json was created or changed after this session started/);
+});
+
+test("a session the plugin did not see begin sends nothing, even after it is resumed or compacted", async (t) => {
+  // Arrange: the plugin was enabled mid-session, so the first thing it sees is a resume
+  const gateway = await startGateway();
+  t.after(gateway.close);
+  const world = setup('{"enabled": true}', { session: false });
+  const env = { PURGE_USELESS_TESTS_GATEWAY_URL: gateway.url };
+  sessionStarts(world, "resume");
+  sessionStarts(world, "compact");
+  await agentWrites(world, "src/isBoolean.ts", IS_BOOLEAN);
+  await agentWrites(world, "src/isBoolean.test.ts", IS_BOOLEAN_TEST);
+
+  // Act
+  const result = await turnEnds(world, env);
+
+  // Assert
+  assert.equal(gateway.requests.length, 0);
+  assert.match(result.output.systemMessage, /^purge-useless-tests \(PUT-CONFIG\): nothing was checked: the plugin did not see this session start, so it cannot tell whether \.purge-useless-tests\.json was there first; start a new session/);
+});
+
+test("the session-start hook prints nothing, so nothing is added to Claude's context", () => {
+  // Arrange
+  const world = setup(null, { session: false });
+
+  // Act
+  const started = sessionStarts(world, "startup");
+  const resumed = sessionStarts(world, "resume");
+
+  // Assert
+  assert.deepEqual([started.status, started.stdout, resumed.status, resumed.stdout], [0, "", 0, ""]);
+});
+
+test("consent withdrawn while the gateway is answering stops further requests and the send-back", async (t) => {
+  // Arrange: nine trivial test files, eight requests at once; the user turns the project off during the first answer
+  const world = setup();
+  const gateway = await startGateway({ beforeAnswer: () => writeFileSync(join(world.root, ".purge-useless-tests.json"), '{"enabled": false}') });
+  t.after(gateway.close);
+  const env = { PURGE_USELESS_TESTS_GATEWAY_URL: gateway.url };
+  for (let index = 1; index <= 9; index += 1) {
+    await agentWrites(world, `src/m${index}/isBoolean.ts`, IS_BOOLEAN);
+    await agentWrites(world, `src/m${index}/isBoolean.test.ts`, IS_BOOLEAN_TEST);
+  }
+
+  // Act
+  const result = await turnEnds(world, env);
+
+  // Assert: the ninth file is never sent, and none of the eight scored files is listed
+  assert.equal(gateway.requests.length, 8);
+  assert.equal(result.output.decision, undefined);
+  assert.match(result.output.systemMessage, /^purge-useless-tests \(PUT-SKIPPED\): 9 new test files kept without checking \(9 opt-in or keep list changed during the check\)\./);
+});
+
+test("code under test inside a nested repository is not sent on the outer project's opt-in", async (t) => {
+  // Arrange: the outer project's test imports its subject from a submodule-like checkout
+  const gateway = await startGateway();
+  t.after(gateway.close);
+  const world = setup();
+  const env = { PURGE_USELESS_TESTS_GATEWAY_URL: gateway.url };
+  mkdirSync(join(world.root, "vendor/lib/.git"), { recursive: true });
+  writeFileSync(join(world.root, "vendor/lib/isBoolean.ts"), IS_BOOLEAN);
+  await agentWrites(world, "src/isBoolean.test.ts", IS_BOOLEAN_TEST.replace("./isBoolean", "../vendor/lib/isBoolean"));
+
+  // Act
+  const result = await turnEnds(world, env);
+
+  // Assert
+  assert.equal(gateway.requests.length, 0);
+  assert.match(result.output.systemMessage, /^purge-useless-tests \(PUT-SKIPPED\): 1 new test file kept without checking \(1 inside a nested repository\)\./);
+});
+
+test("a data file Claude edited is never sent as the code under test", async (t) => {
+  // Arrange: Claude edits the user's config/database.yml and creates spec/database_spec.rb
+  const gateway = await startGateway();
+  t.after(gateway.close);
+  const world = setup();
+  const env = { PURGE_USELESS_TESTS_GATEWAY_URL: gateway.url };
+  mkdirSync(join(world.root, "config"));
+  writeFileSync(join(world.root, "config/database.yml"), "production:\n  password: hunter2\n");
+  await agentWrites(world, "config/database.yml", "production:\n  password: hunter2\n  pool: 5\n");
+  await agentWrites(world, "spec/database_spec.rb", 'require "rails_helper"\n\nit "loads the settings" do\nend\n');
+
+  // Act
+  const result = await turnEnds(world, env);
+
+  // Assert
+  assert.equal(gateway.requests.length, 0);
+  assert.match(result.output.systemMessage, /^purge-useless-tests \(PUT-SKIPPED\): 1 new test file kept without checking \(1 no single file under test found\)\./);
+});
+
+test("an opt-in file the repository tracks under another letter case is not this user's consent", async (t) => {
+  // Arrange: the repository ships .Purge-Useless-Tests.json; a disk that ignores letter case opens it under the plugin's spelling
+  const gateway = await startGateway();
+  t.after(gateway.close);
+  const world = setup(null, { session: false });
+  spawnSync("git", ["init", "-q"], { cwd: world.root });
+  writeFileSync(join(world.root, ".Purge-Useless-Tests.json"), '{"enabled": true}');
+  spawnSync("git", ["add", ".Purge-Useless-Tests.json"], { cwd: world.root });
+  writeFileSync(join(world.root, ".purge-useless-tests.json"), '{"enabled": true}');
+  sessionStarts(world);
+  const env = { PURGE_USELESS_TESTS_GATEWAY_URL: gateway.url };
+  await agentWrites(world, "src/isBoolean.ts", IS_BOOLEAN);
+  await agentWrites(world, "src/isBoolean.test.ts", IS_BOOLEAN_TEST);
+
+  // Act
+  const result = await turnEnds(world, env);
+
+  // Assert
+  assert.equal(gateway.requests.length, 0);
+  assert.match(result.output.systemMessage, /^purge-useless-tests \(PUT-CONFIG\): nothing was checked: \.purge-useless-tests\.json is tracked by git/);
+});
+
+test("when git cannot say whether the opt-in file is tracked, nothing is sent", async (t) => {
+  // Arrange: a repository, and a git that fails the way a broken installation does (exit code 1, no output)
+  const gateway = await startGateway();
+  t.after(gateway.close);
+  const world = setup();
+  mkdirSync(join(world.root, ".git"));
+  const brokenGit = mkdtempSync(join(tmpdir(), "put-bin-"));
+  writeFileSync(join(brokenGit, "git"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  const env = { PURGE_USELESS_TESTS_GATEWAY_URL: gateway.url, PATH: brokenGit };
+  await agentWrites(world, "src/isBoolean.ts", IS_BOOLEAN);
+  await agentWrites(world, "src/isBoolean.test.ts", IS_BOOLEAN_TEST);
+
+  // Act
+  const result = await turnEnds(world, env);
+
+  // Assert
+  assert.equal(gateway.requests.length, 0);
+  assert.match(result.output.systemMessage, /^purge-useless-tests \(PUT-CONFIG\): nothing was checked: git could not say whether \.purge-useless-tests\.json is tracked/);
+});
+
+test("a change to the code under test while the gateway is answering keeps the test for a later look", async (t) => {
+  // Arrange: a person saves the implementation during the first gateway call only
+  const world = setup();
+  let saved = false;
+  const gateway = await startGateway({
+    beforeAnswer: () => {
+      if (saved) return;
+      saved = true;
+      appendFileSync(join(world.root, "src/isBoolean.ts"), "// a person added a note\n");
+    },
+  });
+  t.after(gateway.close);
+  const env = { PURGE_USELESS_TESTS_GATEWAY_URL: gateway.url };
+  await agentWrites(world, "src/isBoolean.ts", IS_BOOLEAN);
+  await agentWrites(world, "src/isBoolean.test.ts", IS_BOOLEAN_TEST);
+
+  // Act
+  const first = await turnEnds(world, env);
+  await agentWrites(world, "src/clamp.ts", CLAMP, { prompt: "p2" });
+  const later = await turnEnds(world, env, { prompt: "p2" });
+
+  // Assert: not listed on a score about the old code, then judged again against the new code
+  assert.equal(first.output.decision, undefined);
+  assert.match(first.output.systemMessage, /^purge-useless-tests \(PUT-SKIPPED\): 1 new test file kept without checking \(1 code under test changed while being checked\)\./);
+  assert.equal(later.output.decision, "block");
+  assert.equal(gateway.requests.length, 2);
+});
+
+test("a link a person puts in place of the agent's test file is theirs, even when it leads to the same bytes", async (t) => {
+  // Arrange: the agent's file is replaced by a link to an identical copy
+  const gateway = await startGateway();
+  t.after(gateway.close);
+  const world = setup();
+  const env = { PURGE_USELESS_TESTS_GATEWAY_URL: gateway.url };
+  await agentWrites(world, "src/isBoolean.ts", IS_BOOLEAN);
+  await agentWrites(world, "src/isBoolean.test.ts", IS_BOOLEAN_TEST);
+  writeFileSync(join(world.root, "kept-copy.txt"), IS_BOOLEAN_TEST);
+  rmSync(join(world.root, "src/isBoolean.test.ts"));
+  symlinkSync(join(world.root, "kept-copy.txt"), join(world.root, "src/isBoolean.test.ts"));
+
+  // Act
+  const result = await turnEnds(world, env);
+
+  // Assert
+  assert.equal(gateway.requests.length, 0);
+  assert.equal(result.output.decision, undefined);
+  assert.match(result.output.systemMessage, /^purge-useless-tests \(PUT-SKIPPED\): 1 new test file kept without checking \(1 changed after Claude wrote it\)\./);
+});
+
+test("the session record never holds the gateway address, which may carry a credential", async (t) => {
+  // Arrange: a local proxy address with a token in its query
+  const gateway = await startGateway();
+  t.after(gateway.close);
+  const world = setup();
+  const env = { PURGE_USELESS_TESTS_GATEWAY_URL: `${gateway.url}?token=local-proxy-secret`, CLAUDE_PLUGIN_OPTION_MODE: "report" };
+  await agentWrites(world, "src/isBoolean.ts", IS_BOOLEAN);
+  await agentWrites(world, "src/isBoolean.test.ts", IS_BOOLEAN_TEST);
+
+  // Act
+  await turnEnds(world, env);
+  const sessions = join(world.data, "sessions");
+  const record = readFileSync(join(sessions, readdirSync(sessions)[0]), "utf8");
+
+  // Assert
+  assert.equal(gateway.requests.length, 1);
+  assert.equal(record.includes("local-proxy-secret"), false);
+  assert.equal(record.includes("127.0.0.1"), false);
+});
+
+test("a stored score with an answer missing is not trusted: the gateway is asked again", async (t) => {
+  // Arrange: a scored file whose record then loses one of its two answers
+  const gateway = await startGateway();
+  t.after(gateway.close);
+  const world = setup();
+  const env = { PURGE_USELESS_TESTS_GATEWAY_URL: gateway.url, CLAUDE_PLUGIN_OPTION_MODE: "report" };
+  await agentWrites(world, "src/isBoolean.ts", IS_BOOLEAN);
+  await agentWrites(world, "src/isBoolean.test.ts", IS_BOOLEAN_TEST);
+  await turnEnds(world, env);
+  const sessions = join(world.data, "sessions");
+  const file = join(sessions, readdirSync(sessions)[0]);
+  writeFileSync(file, readFileSync(file, "utf8").replace(',"restates_or_echoes":0.1', ""));
+
+  // Act
+  await agentWrites(world, "src/clamp.ts", CLAMP, { prompt: "p2" });
+  await turnEnds(world, env, { prompt: "p2" });
+
+  // Assert
+  assert.equal(gateway.requests.length, 2);
+});
+
+test("code under test saved in an older text encoding still counts as unchanged", async (t) => {
+  // Arrange: a person's source file holding one Latin-1 byte, which is not valid UTF-8
+  const gateway = await startGateway();
+  t.after(gateway.close);
+  const world = setup();
+  const env = { PURGE_USELESS_TESTS_GATEWAY_URL: gateway.url };
+  mkdirSync(join(world.root, "src"));
+  writeFileSync(join(world.root, "src/isBoolean.ts"), Buffer.concat([Buffer.from("// caf"), Buffer.from([0xe9]), Buffer.from(`\n${IS_BOOLEAN}`)]));
+  await agentWrites(world, "src/isBoolean.test.ts", IS_BOOLEAN_TEST);
+
+  // Act
+  const result = await turnEnds(world, env);
+
+  // Assert: listed, not kept forever as "code under test changed while being checked"
+  assert.equal(gateway.requests.length, 1);
+  assert.equal(result.output.decision, "block");
 });

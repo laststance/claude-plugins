@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { lstatSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 /** Name of the per-project opt-in file, read from the project root. */
 export const PROJECT_FILE = ".purge-useless-tests.json";
@@ -13,6 +13,12 @@ export const GATEWAY_URL_ENV = "PURGE_USELESS_TESTS_GATEWAY_URL";
 
 /** Token sent to a loopback gateway, so the configured key never leaves for a test address. */
 export const LOOPBACK_TOKEN = "loopback-test-token";
+
+/** Given in place of a session start by the status command, which runs outside any session. */
+export const OUTSIDE_SESSION = Symbol("outside any session");
+
+/** Time allowed for one question to git. */
+const GIT_TIMEOUT_MS = 2000;
 
 /** Defaults live here because Claude Code does not pass an option's default to a hook. */
 export const DEFAULTS = Object.freeze({
@@ -102,22 +108,85 @@ export function resolveGateway(env, key) {
 }
 
 /**
+ * Asks git which of its files match the opt-in file's name.
+ *
+ * @param root - Absolute project root.
+ * @param kind - `--cached` (files in git's index) or `--others` (files git does not track).
+ * @param pathspec - What to match, relative to the project root.
+ * @returns What git listed, or an empty string when git gave no answer.
+ */
+function gitLists(root, kind, pathspec) {
+  const result = spawnSync("git", ["-C", root, "ls-files", kind, "-z", "--", pathspec], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "ignore"],
+    timeout: GIT_TIMEOUT_MS,
+  });
+  // Only a clean exit counts: a missing, broken, slow or refusing git says nothing
+  return result.status === 0 && typeof result.stdout === "string" ? result.stdout : "";
+}
+
+/**
+ * Says whether something is at a path; only "no such file" proves that nothing is.
+ *
+ * @param path - Absolute path.
+ * @returns False only when the path is confirmed absent.
+ */
+function entryExists(path) {
+  try {
+    lstatSync(path);
+    return true;
+  } catch (error) {
+    return error.code !== "ENOENT" && error.code !== "ENOTDIR";
+  }
+}
+
+/**
+ * Decides whether git tracks the opt-in file, from what git itself lists.
+ *
+ * Exists because an exit code proves nothing: a missing or broken git, a repository git
+ * refuses to read, and a file tracked under another letter case would all pass for
+ * "untracked". Called by {@link readProjectFile}.
+ *
+ * @param root - Absolute project root.
+ * @returns `tracked`, `untracked` (git lists the file as untracked, or no repository is at
+ *   or above the project) or `unknown` (a repository is there and git did not answer).
+ */
+function gitTracking(root) {
+  // In the index under any letter case: the file came with the repository
+  if (gitLists(root, "--cached", `:(icase)${PROJECT_FILE}`) !== "") return "tracked";
+  // Listed among the files git does not track: the user's own file
+  if (gitLists(root, "--others", PROJECT_FILE) === `${PROJECT_FILE}\0`) return "untracked";
+  for (let directory = root; ; directory = dirname(directory)) {
+    // A repository is there, yet git answered neither question
+    if (entryExists(join(directory, ".git"))) return "unknown";
+    // The top of the filesystem without a repository: nothing can track the file
+    if (dirname(directory) === directory) return "untracked";
+  }
+}
+
+/**
  * Reads the project's opt-in file.
  *
  * Exists because source code may be sent only from a project that opted in: nothing but
  * the boolean `"enabled": true` counts. Runs at turn end; called by `onStop`.
  *
- * Consent must be the user's own: a file created or changed after the session started
- * (`fresh`) could have been written by the agent, and a file tracked by git (`tracked`)
- * could have arrived with someone else's repository, so neither turns the project on.
+ * Consent must be the user's own. A file created or changed after the session started
+ * (`fresh`) could have been written by the agent, and so could any file in a session whose
+ * start the plugin did not see (`unknown-start`). A file tracked by git (`tracked`) could
+ * have arrived with someone else's repository, and when git cannot say (`unknown-tracking`)
+ * that is not ruled out. None of these turns the project on.
  *
  * @param root - Absolute project root.
- * @param sessionStart - Time of the session's first recorded event in milliseconds;
- *   `Infinity` skips the changed-during-session check (the status command).
+ * @param sessionStart - When the session began, in milliseconds. Anything that is not a
+ *   finite number means the start is unknown. {@link OUTSIDE_SESSION} skips this check
+ *   (the status command, which has no session).
+ * @param checks - `git: false` skips the question to git, for a repeated read within one
+ *   turn end whose first read already asked.
  * @returns `state`: `missing` (no file), `off` (valid JSON without `enabled: true`),
- *   `malformed` (with `error`), `fresh`, `tracked`, or `on` (with the `keep` globs).
+ *   `malformed` (with `error`), `unknown-start`, `fresh`, `tracked`, `unknown-tracking`,
+ *   or `on` (with the `keep` globs).
  */
-export function readProjectFile(root, sessionStart = Infinity) {
+export function readProjectFile(root, sessionStart, { git = true } = {}) {
   const file = join(root, PROJECT_FILE);
   let text;
   let changed;
@@ -151,10 +220,17 @@ export function readProjectFile(root, sessionStart = Infinity) {
   }
   // Valid JSON alone grants no consent
   if (parsed.enabled !== true) return { state: "off", keep };
-  // Written during this session: possibly by the agent, so it counts from the next session
-  if (changed > sessionStart) return { state: "fresh", keep };
-  const tracked = spawnSync("git", ["-C", root, "ls-files", "--error-unmatch", "--", PROJECT_FILE], { stdio: "ignore", timeout: 3000 });
+  if (sessionStart !== OUTSIDE_SESSION) {
+    // The plugin did not see this session begin, so it cannot tell when the file appeared
+    if (!Number.isFinite(sessionStart)) return { state: "unknown-start", keep };
+    // Written during this session: possibly by the agent, so it counts from a new session
+    if (changed > sessionStart) return { state: "fresh", keep };
+  }
+  if (!git) return { state: "on", keep };
+  const tracking = gitTracking(root);
   // Committed to the repository: possibly someone else's choice, not this user's
-  if (tracked.status === 0) return { state: "tracked", keep };
+  if (tracking === "tracked") return { state: "tracked", keep };
+  // git could not rule that out
+  if (tracking === "unknown") return { state: "unknown-tracking", keep };
   return { state: "on", keep };
 }

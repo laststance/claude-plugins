@@ -1,5 +1,5 @@
-import { readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
-import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 /** Largest file, in bytes, that is hashed, read or sent. */
 export const MAX_FILE_BYTES = 1024 * 1024;
@@ -10,8 +10,21 @@ export const INPUT_BUDGET_CHARS = 24000;
 const TEST_DIRECTORIES = new Set(["test", "tests", "__tests__", "spec", "specs"]);
 const TEST_WORDS = new Set(["test", "tests", "spec", "specs"]);
 const MIRROR_DIRECTORIES = ["src", "lib", "app", "main"];
-/** Files that hold data or secrets, never "the code a test is about". */
-const DATA_EXTENSIONS = new Set([".json", ".jsonc", ".yaml", ".yml", ".toml", ".ini", ".env", ".lock", ".md", ".txt", ".csv", ".pem", ".key", ".crt", ".p12", ".map"]);
+/**
+ * Extensions of program code, the only kind of file ever sent as "the code a test is about".
+ *
+ * A list of what is allowed, not of what is refused: a key, a certificate, a database, a
+ * data file or a file without an extension is left out without anyone having to think of it.
+ */
+const SOURCE_EXTENSIONS = new Set([
+  ...[".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts", ".vue", ".svelte", ".astro"],
+  ...[".py", ".rb", ".go", ".rs", ".java", ".kt", ".kts", ".scala", ".groovy", ".swift", ".m", ".mm"],
+  ...[".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hh", ".cs", ".fs", ".vb", ".php", ".pl", ".pm"],
+  ...[".lua", ".dart", ".ex", ".exs", ".erl", ".clj", ".cljs", ".cljc", ".hs", ".ml", ".elm", ".r"],
+  ...[".jl", ".sh", ".bash", ".zsh", ".ps1", ".zig", ".nim", ".cr", ".sol"],
+]);
+/** A TypeScript source is imported under the JavaScript name it compiles to. */
+const TYPESCRIPT_FOR = { ".js": [".ts", ".tsx"], ".jsx": [".tsx"], ".mjs": [".mts"], ".cjs": [".cts"] };
 const GENERIC_NAMES = new Set(["index", "main", "utils", "util", "helpers", "common", "types", "mod", "lib", "init"]);
 
 /**
@@ -36,6 +49,16 @@ function words(name) {
  */
 function hasTestWord(name) {
   return words(name).some((word) => TEST_WORDS.has(word));
+}
+
+/**
+ * Says whether a file name is that of program code which may be sent.
+ *
+ * @param name - File name without directories.
+ * @returns True for a name that is not hidden and ends in a source extension.
+ */
+function isSourceName(name) {
+  return !name.startsWith(".") && SOURCE_EXTENSIONS.has(extname(name).toLowerCase());
 }
 
 /**
@@ -101,11 +124,12 @@ export function matchesGlob(rawGlob, path) {
  * "every test", which is vacuously true for a file with none. Called by `onStop`.
  *
  * @param text - File contents.
- * @returns True for `test(`, `it(`, `def test_`, `func Test`, `@Test`, `#[test]`, `it "..."`.
+ * @returns True for `test(`, `it(`, `Deno.test(`, `def test_`, `func Test`, `@Test`, `#[test]`, `it "..."`.
  */
 export function hasTestCase(text) {
-  // `(?<![.\w])` keeps `pattern.test(value)` from counting as a test case
-  return /(?<![.\w])(?:test|it|specify)\s*(?:\.\w+\s*)*\(|\bdef\s+test_\w*|\bfunc\s+Test\w*\s*\(|@Test\b|#\[(?:\w+::)?test\]|\b(?:it|test|specify)\s+["']/.test(
+  // `(?<![.\w])` keeps `pattern.test(value)` from counting as a test case, so the test
+  // runners that offer `test` as a method are named
+  return /(?<![.\w])(?:test|it|specify)\s*(?:\.\w+\s*)*\(|\b(?:Deno|QUnit|tap)\.test\s*(?:\.\w+\s*)*\(|\bdef\s+test_\w*|\bfunc\s+Test\w*\s*\(|@Test\b|#\[(?:\w+::)?test\]|\b(?:it|test|specify)\s+["']/.test(
     text,
   );
 }
@@ -133,29 +157,68 @@ export function subjectBaseName(testName) {
  * @param directory - Absolute directory.
  * @param base - Subject base name from {@link subjectBaseName}.
  * @param preferredExtension - The test file's extension; a single match with it wins.
- * @param exactName - File name the test imported with its extension, when it gave one.
+ * @param importedName - File name as the test imported it, when it imported the subject.
  * @returns Absolute paths: one when unambiguous, several when not, none when absent.
  */
-function subjectsIn(directory, base, preferredExtension, exactName = "") {
+function subjectsIn(directory, base, preferredExtension, importedName = "") {
   let entries = [];
   try {
     entries = readdirSync(directory, { withFileTypes: true });
   } catch {
     return [];
   }
-  // Regular source files only: no directories, links, dotfiles, data or secret files
+  // Regular source files only: no directories, links, dotfiles, data or key files, no other tests
   const names = entries
-    .filter((entry) => entry.isFile() && !entry.name.startsWith(".") && !DATA_EXTENSIONS.has(extname(entry.name).toLowerCase()))
+    .filter((entry) => entry.isFile() && isSourceName(entry.name) && !hasTestWord(entry.name))
     .map((entry) => entry.name);
-  // The test named the file with its extension: that file or nothing
-  if (exactName && names.includes(exactName) && !hasTestWord(exactName)) return [join(directory, exactName)];
-  const matches = names.filter(
-    (name) => name.slice(0, name.length - extname(name).length) === base && !hasTestWord(name),
-  );
+  const stemOf = (name) => name.slice(0, name.length - extname(name).length);
+  const importedExtension = extname(importedName).toLowerCase();
+  if (importedExtension !== "") {
+    // The import names a file with its extension: that file, or the TypeScript source it
+    // stands for, and never another file that merely shares the name
+    if (names.includes(importedName)) return [join(directory, importedName)];
+    const sources = TYPESCRIPT_FOR[importedExtension] ?? [];
+    return names
+      .filter((name) => stemOf(name) === base && sources.includes(extname(name).toLowerCase()))
+      .map((name) => join(directory, name));
+  }
+  const matches = names.filter((name) => stemOf(name) === base);
   const preferred = matches.filter((name) => extname(name) === preferredExtension);
-  // One file with the test's own extension beats a stylesheet or a compiled copy beside it
+  // One file with the test's own extension beats a compiled copy beside it
   const chosen = preferred.length === 1 ? preferred : matches;
   return chosen.map((name) => join(directory, name));
+}
+
+/**
+ * Reads a file through one open handle, so the bytes are those of the file that was checked.
+ *
+ * Exists because checking a path and then reading it by name leaves a gap in which a link
+ * could be put in its place, and its target sent. Called by {@link findSubject}.
+ *
+ * @param real - Absolute path with every link already resolved.
+ * @returns `{status: "found", text}`, `{status: "too-large"}` or `{status: "none"}`.
+ */
+function readRegularFile(real) {
+  let descriptor;
+  try {
+    // The last part of the path must be the file itself, not a link put there after the checks
+    descriptor = openSync(real, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    const opened = fstatSync(descriptor);
+    if (!opened.isFile()) return { status: "none" };
+    // The whole subject must be sent or none of it
+    if (opened.size > MAX_FILE_BYTES) return { status: "too-large" };
+    const bytes = readFileSync(descriptor);
+    // It grew while being read
+    if (bytes.length > MAX_FILE_BYTES) return { status: "too-large" };
+    const now = lstatSync(real);
+    // The path must still lead, through no link, to the very file that was read
+    if (realpathSync(real) !== real || now.ino !== opened.ino || now.dev !== opened.dev) return { status: "none" };
+    return { status: "found", text: bytes.toString("utf8") };
+  } catch {
+    return { status: "none" };
+  } finally {
+    if (descriptor !== undefined) closeSync(descriptor);
+  }
 }
 
 /**
@@ -266,17 +329,19 @@ export function findSubject(root, testPath, testText, sessionPaths) {
   if (unique.length === 0) return { status: "none" };
   if (unique.length > 1) return { status: "ambiguous" };
   let real;
-  let stats;
+  let realRoot;
   try {
     real = realpathSync(unique[0]);
-    stats = statSync(real);
+    realRoot = realpathSync(root);
   } catch {
     return { status: "none" };
   }
   // Links are followed before the check, so a linked directory cannot lead outside the project
-  const fromRoot = relative(realpathSync(root), real);
-  if (fromRoot.startsWith("..") || !stats.isFile()) return { status: "none" };
-  // The whole subject must be sent or none of it
-  if (stats.size > MAX_FILE_BYTES) return { status: "too-large" };
-  return { status: "found", path: fromRoot.split(sep).join("/"), text: readFileSync(real, "utf8") };
+  const fromRoot = relative(realRoot, real);
+  if (fromRoot === "" || fromRoot.startsWith("..") || isAbsolute(fromRoot)) return { status: "none" };
+  // However the file was found, only program code is sent: never a dotfile, a data file or a key
+  if (!isSourceName(basename(real))) return { status: "none" };
+  const read = readRegularFile(real);
+  if (read.status !== "found") return read;
+  return { status: "found", path: fromRoot.split(sep).join("/"), text: read.text };
 }

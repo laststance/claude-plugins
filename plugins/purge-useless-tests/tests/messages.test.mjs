@@ -31,7 +31,7 @@ test("the send-back tells the agent to check the hash before deleting and not to
       "- src/isBoolean.test.ts (sha256 3f9a1c0b7e2d): every test checks a one-line type or null check, getter or constant that is evident from reading it (score 0.97)",
       "What to do:",
       "1. For each file, run `shasum -a 256 '<path>'` from that directory. Delete the file only if the result starts with the hash shown. If it differs, leave the file and say so.",
-      "2. If a file is already committed, `git rm` it and commit that path only; leave other staged changes alone.",
+      "2. If a file is already committed, remove it with `git --literal-pathspecs rm -- '<path>'` and commit only that path with `git --literal-pathspecs commit -m '<message>' -- '<path>'` (without that option git reads brackets in a path as a pattern and can match other files). Leave other staged changes alone.",
       "3. Do not write other tests for the same code in this turn.",
       "4. Do not edit coverage thresholds, coverage configuration or ignore comments.",
       "5. If you ran a coverage command in this turn, run it again after deleting and report its result. Otherwise say coverage was not rerun.",
