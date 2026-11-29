@@ -1,4 +1,5 @@
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 /** Name of the per-project opt-in file, read from the project root. */
@@ -90,7 +91,14 @@ export function resolveGateway(env, key) {
   if (host === "127.0.0.1" || host === "localhost" || host === "[::1]") {
     return { url: override, token: LOOPBACK_TOKEN, loopback: true, ignoredOverride: "" };
   }
-  return { url: GATEWAY_URL, token: key, loopback: false, ignoredOverride: override };
+  // Only the origin is kept for display: a pasted address may carry a credential
+  let shown = "an address that is not a URL";
+  try {
+    shown = new URL(override).origin;
+  } catch {
+    // Not a URL at all: nothing safe to show
+  }
+  return { url: GATEWAY_URL, token: key, loopback: false, ignoredOverride: shown };
 }
 
 /**
@@ -99,14 +107,26 @@ export function resolveGateway(env, key) {
  * Exists because source code may be sent only from a project that opted in: nothing but
  * the boolean `"enabled": true` counts. Runs at turn end; called by `onStop`.
  *
+ * Consent must be the user's own: a file created or changed after the session started
+ * (`fresh`) could have been written by the agent, and a file tracked by git (`tracked`)
+ * could have arrived with someone else's repository, so neither turns the project on.
+ *
  * @param root - Absolute project root.
+ * @param sessionStart - Time of the session's first recorded event in milliseconds;
+ *   `Infinity` skips the changed-during-session check (the status command).
  * @returns `state`: `missing` (no file), `off` (valid JSON without `enabled: true`),
- *   `malformed` (with `error`) or `on` (with the `keep` globs).
+ *   `malformed` (with `error`), `fresh`, `tracked`, or `on` (with the `keep` globs).
  */
-export function readProjectFile(root) {
+export function readProjectFile(root, sessionStart = Infinity) {
+  const file = join(root, PROJECT_FILE);
   let text;
+  let changed;
   try {
-    text = readFileSync(join(root, PROJECT_FILE), "utf8");
+    const stats = lstatSync(file);
+    // A link or a directory in the file's place is not the user's own statement
+    if (!stats.isFile()) return { state: "malformed", keep: [], error: "it must be a regular file, not a link" };
+    changed = Math.max(stats.mtimeMs, stats.ctimeMs);
+    text = readFileSync(file, "utf8");
   } catch {
     return { state: "missing", keep: [] };
   }
@@ -125,7 +145,16 @@ export function readProjectFile(root) {
   if (!Array.isArray(keep) || keep.some((glob) => typeof glob !== "string")) {
     return { state: "malformed", keep: [], error: '"keep" must be a list of strings' };
   }
+  // Only `**`, `*` and `?` are understood; another pattern would silently protect nothing
+  if (keep.some((glob) => /[{}[\]!]/.test(glob))) {
+    return { state: "malformed", keep: [], error: '"keep" globs may use only **, * and ?' };
+  }
   // Valid JSON alone grants no consent
   if (parsed.enabled !== true) return { state: "off", keep };
+  // Written during this session: possibly by the agent, so it counts from the next session
+  if (changed > sessionStart) return { state: "fresh", keep };
+  const tracked = spawnSync("git", ["-C", root, "ls-files", "--error-unmatch", "--", PROJECT_FILE], { stdio: "ignore", timeout: 3000 });
+  // Committed to the repository: possibly someone else's choice, not this user's
+  if (tracked.status === 0) return { state: "tracked", keep };
   return { state: "on", keep };
 }

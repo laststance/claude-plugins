@@ -13,7 +13,7 @@ test("a file the agent alone created and wrote is a candidate", () => {
   // Arrange
   const events = [
     { t: "pre", id: "t1", path: "src/a.test.ts", existed: false, sha: null, prompt: "p1" },
-    { t: "post", id: "t1", path: "src/a.test.ts", sha: A, ok: true, prompt: "p1" },
+    { t: "post", id: "t1", path: "src/a.test.ts", sha: A, ok: true, kind: "create", prompt: "p1" },
   ];
 
   // Act
@@ -29,9 +29,9 @@ test("a file that existed before the agent's first write is never a candidate, e
   // Arrange
   const events = [
     { t: "pre", id: "t1", path: "src/a.test.ts", existed: true, sha: A, prompt: "p1" },
-    { t: "post", id: "t1", path: "src/a.test.ts", sha: B, ok: true, prompt: "p1" },
+    { t: "post", id: "t1", path: "src/a.test.ts", sha: B, ok: true, kind: "create", prompt: "p1" },
     { t: "pre", id: "t2", path: "src/a.test.ts", existed: false, sha: null, prompt: "p2" },
-    { t: "post", id: "t2", path: "src/a.test.ts", sha: A, ok: true, prompt: "p2" },
+    { t: "post", id: "t2", path: "src/a.test.ts", sha: A, ok: true, kind: "create", prompt: "p2" },
   ];
 
   // Act
@@ -46,7 +46,7 @@ test("a failed agent write followed by a file a person created does not count as
   const events = [
     { t: "pre", id: "t1", path: "src/a.test.ts", existed: false, sha: null, prompt: "p1" },
     { t: "pre", id: "t2", path: "src/a.test.ts", existed: true, sha: A, prompt: "p1" },
-    { t: "post", id: "t2", path: "src/a.test.ts", sha: B, ok: true, prompt: "p1" },
+    { t: "post", id: "t2", path: "src/a.test.ts", sha: B, ok: true, kind: "create", prompt: "p1" },
   ];
 
   // Act
@@ -60,9 +60,9 @@ test("a file someone else changed between two agent writes is never a candidate"
   // Arrange: the second write starts from content the agent did not write
   const events = [
     { t: "pre", id: "t1", path: "src/a.test.ts", existed: false, sha: null, prompt: "p1" },
-    { t: "post", id: "t1", path: "src/a.test.ts", sha: A, ok: true, prompt: "p1" },
+    { t: "post", id: "t1", path: "src/a.test.ts", sha: A, ok: true, kind: "create", prompt: "p1" },
     { t: "pre", id: "t2", path: "src/a.test.ts", existed: true, sha: "c".repeat(64), prompt: "p1" },
-    { t: "post", id: "t2", path: "src/a.test.ts", sha: B, ok: true, prompt: "p1" },
+    { t: "post", id: "t2", path: "src/a.test.ts", sha: B, ok: true, kind: "create", prompt: "p1" },
   ];
 
   // Act
@@ -77,7 +77,7 @@ test("a write whose bytes on disk are not what the tool wrote is never a candida
   // Arrange
   const events = [
     { t: "pre", id: "t1", path: "src/a.test.ts", existed: false, sha: null, prompt: "p1" },
-    { t: "post", id: "t1", path: "src/a.test.ts", sha: A, ok: false, prompt: "p1" },
+    { t: "post", id: "t1", path: "src/a.test.ts", sha: A, ok: false, kind: "create", prompt: "p1" },
   ];
 
   // Act
@@ -91,7 +91,7 @@ test("a file that was sent back once is marked so it is never sent back again", 
   // Arrange
   const events = [
     { t: "pre", id: "t1", path: "src/a.test.ts", existed: false, sha: null, prompt: "p1" },
-    { t: "post", id: "t1", path: "src/a.test.ts", sha: A, ok: true, prompt: "p1" },
+    { t: "post", id: "t1", path: "src/a.test.ts", sha: A, ok: true, kind: "create", prompt: "p1" },
     { t: "sentback", prompt: "p1", items: [{ path: "src/a.test.ts", sha: A }] },
   ];
 
@@ -132,14 +132,14 @@ test("a truncated line does not swallow the next record, and marks the session u
   const { events, complete } = readEvents(file);
 
   // Assert
-  assert.deepEqual(events, [{ v: 1, t: "tried", path: "src/b.test.ts" }]);
+  assert.deepEqual(events.map(({ t, path }) => ({ t, path })), [{ t: "tried", path: "src/b.test.ts" }]);
   assert.equal(complete, false);
 });
 
 test("a record written by another version marks the session unreadable", () => {
   // Arrange
   const file = join(mkdtempSync(join(tmpdir(), "put-state-")), "log.jsonl");
-  appendFileSync(file, '\n{"v":2,"t":"foreign","path":"src/a.test.ts"}\n');
+  appendFileSync(file, '\n{"v":2,"at":1,"t":"foreign","path":"src/a.test.ts"}\n');
 
   // Act
   const { events, complete } = readEvents(file);
@@ -154,7 +154,7 @@ test("the event log never holds file contents", () => {
   const file = join(mkdtempSync(join(tmpdir(), "put-state-")), "log.jsonl");
 
   // Act
-  appendEvent(file, { t: "post", id: "t1", path: "src/a.test.ts", sha: sha256("secret body"), ok: true, prompt: "p1" });
+  appendEvent(file, { t: "post", id: "t1", path: "src/a.test.ts", sha: sha256("secret body"), ok: true, kind: "create", prompt: "p1" });
 
   // Assert
   assert.equal(readFileSync(file, "utf8").includes("secret body"), false);
@@ -171,4 +171,77 @@ test("a once-only notice is granted to the first caller only", () => {
   // Assert
   assert.equal(first, true);
   assert.equal(second, false);
+});
+
+test("a record that lacks a field it needs marks the session unreadable instead of being read as a fact", () => {
+  // Arrange: a start-of-write record without "existed", which must not read as "the file did not exist"
+  const file = join(mkdtempSync(join(tmpdir(), "put-state-")), "log.jsonl");
+  appendFileSync(file, '\n{"v":1,"at":1,"t":"pre","id":"t1","path":"src/a.test.ts","sha":null,"prompt":"p1"}\n');
+
+  // Act
+  const { events, complete } = readEvents(file);
+
+  // Assert
+  assert.deepEqual(events, []);
+  assert.equal(complete, false);
+});
+
+test("a file with a later write whose result is still unknown is not a candidate", () => {
+  // Arrange: created and verified, then an edit that started and never reported back
+  const events = [
+    { t: "pre", id: "t1", path: "src/a.test.ts", existed: false, sha: null, prompt: "p1" },
+    { t: "post", id: "t1", path: "src/a.test.ts", sha: A, ok: true, kind: "create", prompt: "p1" },
+    { t: "pre", id: "t2", path: "src/a.test.ts", existed: true, sha: A, prompt: "p1" },
+  ];
+
+  // Act
+  const view = replay(events);
+
+  // Assert
+  assert.equal(view.files.get("src/a.test.ts").created, false);
+});
+
+test("a first write the tool reports as an update of an existing file is not a creation by the agent", () => {
+  // Arrange: a person created the file between the hook's look and the tool's write
+  const events = [
+    { t: "pre", id: "t1", path: "src/a.test.ts", existed: false, sha: null, prompt: "p1" },
+    { t: "post", id: "t1", path: "src/a.test.ts", sha: A, ok: true, kind: "update", prompt: "p1" },
+  ];
+
+  // Act
+  const view = replay(events);
+
+  // Assert
+  assert.equal(view.files.get("src/a.test.ts").created, false);
+});
+
+test("an edit that started from content other than what was on disk makes the file someone else's", () => {
+  // Arrange: the tool's own record of the original content differs from the hash seen before the write
+  const events = [
+    { t: "pre", id: "t1", path: "src/a.test.ts", existed: false, sha: null, prompt: "p1" },
+    { t: "post", id: "t1", path: "src/a.test.ts", sha: A, ok: true, kind: "create", prompt: "p1" },
+    { t: "pre", id: "t2", path: "src/a.test.ts", existed: true, sha: A, prompt: "p1" },
+    { t: "post", id: "t2", path: "src/a.test.ts", sha: B, ok: true, kind: "update", orig: "c".repeat(64), prompt: "p1" },
+  ];
+
+  // Act
+  const view = replay(events);
+
+  // Assert
+  assert.equal(view.files.get("src/a.test.ts").created, false);
+});
+
+test("a file seen changed by someone else at turn end stays theirs even if the old content returns", () => {
+  // Arrange
+  const events = [
+    { t: "pre", id: "t1", path: "src/a.test.ts", existed: false, sha: null, prompt: "p1" },
+    { t: "post", id: "t1", path: "src/a.test.ts", sha: A, ok: true, kind: "create", prompt: "p1" },
+    { t: "foreign", path: "src/a.test.ts" },
+  ];
+
+  // Act
+  const view = replay(events);
+
+  // Assert
+  assert.equal(view.files.get("src/a.test.ts").created, false);
 });

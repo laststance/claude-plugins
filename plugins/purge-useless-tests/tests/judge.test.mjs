@@ -127,3 +127,33 @@ test("an unreachable gateway is reported, not thrown", async () => {
   // Assert
   assert.equal(result.error.code, "PUT-GATEWAY");
 });
+
+test("a redirect is refused, so the files are not forwarded to another address", async (t) => {
+  // Arrange: a gateway that redirects the request to a second server
+  const second = await gateway(json(200, { answers: [{ type: "predicate", name: "trivial_subject", probability: 0.99 }, { type: "predicate", name: "restates_or_echoes", probability: 0.99 }] }));
+  const first = await gateway((response) => {
+    response.writeHead(307, { location: second.url });
+    response.end();
+  });
+  t.after(first.close);
+  t.after(second.close);
+
+  // Act
+  const result = await judge({ url: first.url, token: "tok", model: "m", input: "x", timeoutMs: 2000 });
+
+  // Assert
+  assert.equal(result.error.code, "PUT-GATEWAY");
+  assert.equal(second.requests.length, 0);
+});
+
+test("two answers to the same question decide nothing", async (t) => {
+  // Arrange: a high score followed by a refusal for the same question
+  const fake = await gateway(json(200, { answers: [{ type: "predicate", name: "trivial_subject", probability: 0.99 }, { type: "refusal", name: "trivial_subject" }, { type: "predicate", name: "restates_or_echoes", probability: 0.1 }] }));
+  t.after(fake.close);
+
+  // Act
+  const result = await judge({ url: fake.url, token: "tok", model: "m", input: "x", timeoutMs: 2000 });
+
+  // Assert
+  assert.deepEqual(result, { error: { code: "PUT-GATEWAY", detail: 'no usable answer for "trivial_subject"' } });
+});

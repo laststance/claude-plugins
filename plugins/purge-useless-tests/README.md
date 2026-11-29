@@ -8,19 +8,27 @@ Ask Claude for full coverage and it also writes tests that protect nothing: thre
 
 ## What it sends, and when
 
-**Nothing leaves your machine until the project opts in.** A project opts in with a file named `.purge-useless-tests.json` in its root that contains `"enabled": true`. A key in your environment is not consent: the plugin can be installed for every project and still sends nothing from the ones without that file.
+**Nothing leaves your machine until you opt the project in.** You opt in with a file named `.purge-useless-tests.json` in the project root that contains `"enabled": true`. A key in your environment is not consent: the plugin can be installed for every project and still sends nothing from the ones without that file.
+
+The file has to be your own statement, so it counts only when:
+
+- it existed, unchanged, **before the Claude Code session started** (a file created or edited during a session counts from the next session, so Claude cannot opt a project in by itself);
+- it is **not tracked by git** (a repository you cloned cannot opt you in; add the file to `.gitignore` or `.git/info/exclude`);
+- it is a regular file, not a link.
+
+Claude's file tools, and shell commands that name the file, are refused (`PUT-GUARD`).
 
 In a project that opted in, at the end of a turn in which Claude created a test file, the plugin sends to the [Vercel AI Gateway](https://vercel.com/docs/ai-gateway) decision route (`POST https://ai-gateway.vercel.sh/v1/decisions`):
 
 - the test file's path and contents,
-- the path and contents of the one file it tests,
+- the path and contents of the one file it tests (a regular source file inside the project; never a hidden file, a link, or a data or key file such as `.json`, `.yaml`, `.env`, `.pem`),
 - two fixed questions (below).
 
 It stores no file contents and no key on disk. Under the plugin's data directory it keeps, per session, the paths and SHA-256 hashes of files Claude wrote, the model's scores, and what was asked. Records older than 14 days are deleted.
 
 ## Try it
 
-You need Node.js 20 or later, Claude Code, and a Vercel AI Gateway key. Allow about five minutes.
+You need Node.js 20.3 or later, Claude Code, and a Vercel AI Gateway key. Allow about five minutes.
 
 1. Install the plugin and give it a key:
 
@@ -35,10 +43,11 @@ You need Node.js 20 or later, Claude Code, and a Vercel AI Gateway key. Allow ab
    ```sh
    mkdir put-scratch && cd put-scratch && git init
    [ -f .purge-useless-tests.json ] || echo '{"enabled": true}' > .purge-useless-tests.json
+   echo .purge-useless-tests.json >> .git/info/exclude
    claude
    ```
 
-   The second line creates the opt-in file only if there is none, so it cannot replace an existing `keep` list.
+   The second line creates the opt-in file only if there is none, so it cannot replace an existing `keep` list. The third keeps it out of git. The file must be there before `claude` starts.
 3. Ask:
 
    ```text
@@ -74,7 +83,7 @@ To see what the plugin would do without Claude acting on it, set the option `mod
 - It is not matched by a `keep` glob in `.purge-useless-tests.json`.
 - It was never sent back before.
 
-**The file under test.** The plugin sends exactly one subject file, found without searching the repository: the file the test names in a relative import; otherwise a file with the matching name in the same directory, then in the mirrored source directory (`tests/foo.test.js` → `src/foo.js`). If the test imports that name from a package or module path, or two files match, the test is kept. Test plus subject plus questions must fit in 24,000 characters.
+**The file under test.** The plugin sends exactly one subject file, found without searching the repository: the file the test names in a relative import; otherwise, for a test with no relative imports at all, a file with the matching name in the same directory, then in the mirrored source directory (`tests/foo.test.js` → `src/foo.js`). If the test imports that name from a package or module path, imports only other files, or two files match, the test is kept. Everything sent (both files with their paths, plus the questions) must fit in 24,000 characters.
 
 **The questions.** The decision model returns a probability for each:
 
@@ -102,7 +111,7 @@ Per project, `.purge-useless-tests.json` in the project root:
 { "enabled": true, "keep": ["test/contract/**", "**/*.golden.test.ts"] }
 ```
 
-`enabled` must be the boolean `true`. `keep` globs (`**`, `*`, `?`) name test files that are never judged. Claude's file tools are refused when they try to write this file (`PUT-GUARD`).
+`enabled` must be the boolean `true`. `keep` globs (`**`, `*`, `?` only) name test files that are never judged. See [What it sends, and when](#what-it-sends-and-when) for when the file counts.
 
 Command: `/purge-useless-tests:status`.
 
@@ -116,15 +125,15 @@ Every line the plugin prints starts with `purge-useless-tests (CODE)`.
 | `PUT-REPORT` | you | Report mode: these files would have been listed. Nothing was asked of Claude. |
 | `PUT-KEPT` | nobody | A file was checked and kept. Prints nothing. |
 | `PUT-STILL-THERE` | you | Claude was asked to delete a file and it is still present. It will not be asked again; delete it yourself if you agree. |
-| `PUT-SKIPPED` | you | Files kept without checking, with the reasons: changed after Claude wrote it, no test case found, no single file under test, too large to send, changed while being checked. |
+| `PUT-SKIPPED` | you | Files kept without checking, with the reasons: changed after Claude wrote it, no test case found, no single file under test, too large to send, changed while being checked, unusual file name, inside a nested repository, opt-in or keep list changed during the check. |
 | `PUT-NOT-ENABLED` | you | The project has no `.purge-useless-tests.json` with `"enabled": true`, so nothing was sent. Said once per project. Run `[ -f .purge-useless-tests.json ] \|\| echo '{"enabled": true}' > .purge-useless-tests.json` in the project root to opt in. |
 | `PUT-NO-KEY` | you | No gateway key. Set `gateway_api_key` or `AI_GATEWAY_API_KEY` and start a new session. Files from the old session are not checked in the new one, so ask for a fresh test file. Said once per session. |
 | `PUT-GATEWAY` | you | The gateway answered with an error or an unusable answer (the HTTP status is shown). Files are kept and checked again at the end of a later turn that writes a file. `HTTP 401` means the key was rejected. |
 | `PUT-TIMEOUT` | you | No answer within 5 seconds per file or 30 seconds per turn. Files are kept and checked again later. |
-| `PUT-CONFIG` | you | `.purge-useless-tests.json` is not usable JSON, or `PURGE_USELESS_TESTS_GATEWAY_URL` names an address that is not local. Nothing was checked. |
-| `PUT-GUARD` | Claude | Claude tried to write `.purge-useless-tests.json`. Only you edit that file. |
+| `PUT-CONFIG` | you | Nothing was checked, for the reason shown: `.purge-useless-tests.json` is not usable (bad JSON, a link, an unsupported `keep` pattern), was created or changed during this session (start a new session), or is tracked by git (untrack it); or `PURGE_USELESS_TESTS_GATEWAY_URL` names an address that is not local. |
+| `PUT-GUARD` | Claude | Claude tried to write `.purge-useless-tests.json`, or to run a shell command that names it. Only you edit that file, in your own terminal. |
 | `PUT-STATE` | you | This session's record has a line that cannot be read, so nothing more is checked in this session. Start a new session. |
-| `PUT-NODE` | you | Node.js older than 20 was found. Nothing was checked. |
+| `PUT-NODE` | you | Node.js older than 20.3 was found. Nothing was checked. |
 | `PUT-INTERNAL` | you | The plugin failed (the reason and the failing code location are shown) and did nothing. Run `/purge-useless-tests:status`; if it happens again, [open an issue](https://github.com/laststance/claude-plugins/issues) with that line. |
 
 ## Limitations
@@ -133,6 +142,9 @@ Read these before relying on the plugin.
 
 - **The live gateway has not been exercised.** No gateway key was available when this version was written. The request and answer format follow the gateway's documentation; the real route was only probed without a key (a well-formed request returned 401, a malformed one 400). The automated tests and the recorded session use a local stand-in.
 - **The default model is not benchmarked.** No measurement yet shows how often `typesafe-ai/jev-1.14.0`, or any other model, lists a test that deserved to stay. The cutoff of 0.9 is a starting point, not a tuned value. Start with `mode: report` if a wrongly deleted test would hurt. See [Benchmark](#benchmark).
+- **The opt-in guard is best-effort.** The plugin refuses Claude's direct attempts to write the opt-in file and ignores a file that changed during the session, but an agent that can run arbitrary shell commands shares your user account. Do not rely on it against a hostile repository; rely on it against an eager agent.
+- **Hooks run `node` from your `PATH`** with the plugin's options in the environment, like every command hook. Start Claude Code from a shell whose `PATH` you trust.
+- **A hash check is not a lock.** Claude checks the hash and then deletes; a save in the instant between the two is not detected.
 - **It is advisory.** The plugin asks; Claude decides. In a recorded session where the user had asked for that test file by name, Claude declined and asked the user first. Nothing forces the deletion.
 - **Deleted tests lower coverage.** If you asked for 100%, Claude will report that the number dropped. That is the intended trade.
 - **Formatters defeat it.** If a hook or editor reformats a file right after Claude writes it, the bytes no longer match Claude's write and the file is never judged.
@@ -141,7 +153,7 @@ Read these before relying on the plugin.
 - **Only file tools.** Files Claude creates through a shell command are not seen. `MultiEdit` and notebook edits make a file ineligible, because their output cannot be verified.
 - **Already committed files.** If Claude committed before the turn ended, the deletion needs a new commit; the message tells Claude so, and the plugin checks only that the file is gone from the working tree.
 - **Claude Code only.** There is no Codex CLI version yet.
-- Verified on Claude Code 2.1.332, macOS, Node.js 24.
+- It needs the `prompt_id` field Claude Code puts in hook events (present in 2.1.332). Verified on Claude Code 2.1.332, macOS, Node.js 24.
 
 ## Benchmark
 

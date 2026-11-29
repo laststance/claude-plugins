@@ -76,7 +76,42 @@ export function sessionLogPath(dir, root, sessionId) {
  */
 export function appendEvent(file, event) {
   mkdirSync(join(file, ".."), { recursive: true });
-  appendFileSync(file, `\n${JSON.stringify({ v: LOG_VERSION, ...event })}\n`);
+  appendFileSync(file, `\n${JSON.stringify({ v: LOG_VERSION, at: Date.now(), ...event })}\n`);
+}
+
+/**
+ * Says whether an event has the fields its kind needs.
+ *
+ * Exists because a syntactically valid line with a missing field must not be read as a
+ * fact: a `pre` without `existed` would otherwise look like "the file did not exist".
+ *
+ * @param event - One parsed log line.
+ * @returns True when the event can be replayed.
+ */
+function isUsable(event) {
+  const text = (value) => typeof value === "string" && value !== "";
+  const hash = (value) => value === null || text(value);
+  const items = (list) => Array.isArray(list) && list.every((item) => text(item?.path) && text(item?.sha));
+  if (event.v !== LOG_VERSION || typeof event.at !== "number") return false;
+  switch (event.t) {
+    case "pre":
+      return text(event.path) && typeof event.existed === "boolean" && hash(event.sha) && text(event.prompt);
+    case "post":
+      return text(event.path) && hash(event.sha) && typeof event.ok === "boolean" && text(event.prompt);
+    case "tried":
+    case "foreign":
+    case "gone":
+    case "removed":
+      return text(event.path);
+    case "verdict":
+      return text(event.path) && text(event.test) && text(event.subject) && event.scores !== null && typeof event.scores === "object";
+    case "sentback":
+      return text(event.prompt) && items(event.items);
+    case "reported":
+      return items(event.items);
+    default:
+      return false;
+  }
 }
 
 /**
@@ -100,8 +135,8 @@ export function readEvents(file) {
     if (line.trim() === "") continue;
     try {
       const event = JSON.parse(line);
-      // A line from another version may carry a fact this code cannot interpret
-      if (event.v !== LOG_VERSION) complete = false;
+      // Another version, an unknown kind or a missing field: a fact this code cannot rely on
+      if (!isUsable(event)) complete = false;
       else events.push(event);
     } catch {
       complete = false;
@@ -119,7 +154,8 @@ export function readEvents(file) {
  *
  * @param events - Events from {@link readEvents}.
  * @returns `files` (by project-relative path), `writePrompts` (prompt ids that wrote a
- *   file) and `sentBackPrompts` (prompt id to the items sent back in that turn).
+ *   file), `sentBackPrompts` (prompt id to the items sent back in that turn) and `start`
+ *   (time of the first event, `Infinity` for an empty log).
  *
  * @example
  * ```js
@@ -142,7 +178,9 @@ export function replay(events) {
         lastSha: null,
         foreign: false,
         ineligible: false,
-        tried: false,
+        tries: 0,
+        gone: false,
+        preSha: null,
         sentBack: false,
         verdicts: [],
         created: false,
@@ -165,20 +203,31 @@ export function replay(events) {
       // Content differs from what the agent last wrote: someone else changed the file
       if (file.lastSha !== null && event.sha !== file.lastSha) file.foreign = true;
       file.open = event.id;
+      file.preSha = event.sha;
     } else if (event.t === "post") {
       const file = fileFor(event.path);
       // A result without its own start cannot confirm who created the file
       if (file.open !== event.id) file.ineligible = true;
+      // The first write must be reported by the tool itself as a creation
+      if (file.lastSha === null && event.kind !== "create") file.ineligible = true;
+      // The tool started from content other than what was on disk before it ran
+      if (typeof event.orig === "string" && event.orig !== file.preSha) file.foreign = true;
       file.open = null;
       // The bytes on disk were not what the tool wrote
       if (event.ok !== true) file.foreign = true;
       file.lastSha = event.sha ?? null;
       writePrompts.add(event.prompt);
     } else if (event.t === "tried") {
-      fileFor(event.path).tried = true;
+      fileFor(event.path).tries += 1;
+    } else if (event.t === "foreign") {
+      // Seen changed by someone else at turn end: never the agent's file again
+      fileFor(event.path).foreign = true;
+    } else if (event.t === "gone") {
+      // Seen deleted at turn end: nothing left to judge
+      fileFor(event.path).gone = true;
     } else if (event.t === "verdict") {
       const file = fileFor(event.path);
-      file.tried = true;
+      file.tries += 1;
       file.verdicts.push(event);
     } else if (event.t === "sentback") {
       sentBackPrompts.set(event.prompt, event.items);
@@ -189,9 +238,11 @@ export function replay(events) {
     }
   }
   for (const file of files.values()) {
-    file.created = file.firstExisted === false && !file.foreign && !file.ineligible && file.lastSha !== null;
+    // A write still without its result leaves the file's state unknown
+    file.created =
+      file.firstExisted === false && !file.foreign && !file.ineligible && !file.gone && file.open === null && file.lastSha !== null;
   }
-  return { files, writePrompts, sentBackPrompts };
+  return { files, writePrompts, sentBackPrompts, start: events.length > 0 ? events[0].at : Infinity };
 }
 
 /**
@@ -275,7 +326,7 @@ export function claimOnce(dir, name) {
 }
 
 /**
- * Deletes a few old session logs and status snapshots.
+ * Deletes a few old session logs, status snapshots and once-only markers.
  *
  * @param dir - Data directory.
  * @param now - Current time in milliseconds.
@@ -283,7 +334,7 @@ export function claimOnce(dir, name) {
  */
 export function pruneOld(dir, now = Date.now()) {
   let deleted = 0;
-  for (const folder of ["sessions", "status"]) {
+  for (const folder of ["sessions", "status", "markers"]) {
     let names = [];
     try {
       names = readdirSync(join(dir, folder));
@@ -294,9 +345,13 @@ export function pruneOld(dir, now = Date.now()) {
       // Bounded work per turn end
       if (deleted >= 20) return deleted;
       const file = join(dir, folder, name);
-      if (now - statSync(file).mtimeMs > MAX_LOG_AGE_MS) {
-        rmSync(file, { force: true });
-        deleted += 1;
+      try {
+        if (now - statSync(file).mtimeMs > MAX_LOG_AGE_MS) {
+          rmSync(file, { force: true });
+          deleted += 1;
+        }
+      } catch {
+        // Another session deleted it first
       }
     }
   }

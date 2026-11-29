@@ -7,7 +7,9 @@
  * never fails the session: every error becomes one PUT-INTERNAL line and exit code 0.
  * The status command and a wrong command fail with a non-zero exit code.
  */
-const [major] = process.versions.node.split(".").map(Number);
+const [major, minor] = process.versions.node.split(".").map(Number);
+// AbortSignal.any, used for the request deadline, arrived in Node 20.3
+const tooOld = major < 20 || (major === 20 && minor < 3);
 const [command, ...rest] = process.argv.slice(2);
 
 /** Prints hook output as the JSON object Claude Code reads from stdout. */
@@ -17,7 +19,7 @@ const emit = (output) => {
 
 try {
   const { message } = await import("../lib/messages.mjs");
-  if (major < 20) {
+  if (tooOld) {
     // The judge needs fetch and AbortSignal.any; say so instead of failing obscurely
     const text = message("PUT-NODE", { version: process.versions.node });
     if (command === "hook") emit({ systemMessage: text });
@@ -32,6 +34,8 @@ try {
   } else if (command === "hook") {
     const { onPreToolUse, onPostToolUse, onStop } = await import("../lib/hooks.mjs");
     let input = "";
+    // Decode as one stream: a character split across two chunks must stay one character
+    process.stdin.setEncoding("utf8");
     for await (const chunk of process.stdin) input += chunk;
     const event = JSON.parse(input);
     const handlers = { PreToolUse: onPreToolUse, PostToolUse: onPostToolUse, Stop: onStop };

@@ -25,6 +25,9 @@ export const QUESTIONS = Object.freeze([
 /** Identifies the question wording a stored verdict was given for. */
 export const QUESTION_SET_HASH = sha256(JSON.stringify(QUESTIONS)).slice(0, 16);
 
+/** Largest gateway answer that is read as one. */
+const MAX_RESPONSE_CHARS = 100000;
+
 /** Characters the question text adds to every request, counted against the input budget. */
 export const QUESTION_CHARS = QUESTIONS.reduce((sum, question) => sum + question.instructions.length, 0);
 
@@ -69,9 +72,16 @@ export async function judge({ url, token, model, input, timeoutMs, signal }) {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
       body: JSON.stringify({ model, input, questions: QUESTIONS }),
+      // A redirect would forward the source files to an address nobody approved
+      redirect: "error",
       signal: AbortSignal.any(signals),
     });
+    // An answer is a few hundred bytes; anything huge is not an answer
+    if (Number(response.headers.get("content-length") ?? 0) > MAX_RESPONSE_CHARS) {
+      return { error: { code: "PUT-GATEWAY", detail: "the answer was too large" } };
+    }
     body = await response.text();
+    if (body.length > MAX_RESPONSE_CHARS) return { error: { code: "PUT-GATEWAY", detail: "the answer was too large" } };
   } catch (error) {
     // Aborted by this request's timer or by the turn's deadline
     if (error.name === "TimeoutError" || error.name === "AbortError") {
@@ -92,7 +102,9 @@ export async function judge({ url, token, model, input, timeoutMs, signal }) {
   const scores = {};
   for (const question of QUESTIONS) {
     // Answers are matched by name, not by position
-    const answer = Array.isArray(parsed?.answers) ? parsed.answers.find((item) => item?.name === question.name) : null;
+    const named = Array.isArray(parsed?.answers) ? parsed.answers.filter((item) => item?.name === question.name) : [];
+    // Two answers to one question contradict each other or hide a refusal
+    const answer = named.length === 1 ? named[0] : null;
     const probability = answer?.probability;
     // A refusal, a missing answer or a value outside [0, 1] decides nothing
     if (answer?.type !== "predicate" || typeof probability !== "number" || !(probability >= 0 && probability <= 1)) {

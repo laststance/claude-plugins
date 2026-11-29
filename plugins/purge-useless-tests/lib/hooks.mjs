@@ -88,19 +88,25 @@ function targetOf(event, root) {
  * Hashes a file unless it is missing or over the size limit.
  *
  * @param absolute - Absolute file path.
- * @returns `exists`, and `sha` (null when missing or too large) with the `bytes` read.
+ * @returns `exists` (false only when the path is confirmed absent), and `sha` (null when
+ *   missing, unreadable, too large or not a regular file) with the `bytes` read.
  */
 function fingerprint(absolute) {
-  let size;
+  let stats;
   try {
-    size = statSync(absolute).size;
-  } catch {
-    return { exists: false, sha: null, bytes: null };
+    stats = statSync(absolute);
+  } catch (error) {
+    // Only "no such file" proves absence; any other failure leaves an unknown file in place
+    return { exists: error.code !== "ENOENT", sha: null, bytes: null };
   }
-  // A very large file is recorded without a hash and can never become a candidate
-  if (size > MAX_FILE_BYTES) return { exists: true, sha: null, bytes: null };
-  const bytes = readFileSync(absolute);
-  return { exists: true, sha: sha256(bytes), bytes };
+  // A directory, a pipe or a very large file gets no hash and can never become a candidate
+  if (!stats.isFile() || stats.size > MAX_FILE_BYTES) return { exists: true, sha: null, bytes: null };
+  try {
+    const bytes = readFileSync(absolute);
+    return { exists: true, sha: sha256(bytes), bytes };
+  } catch {
+    return { exists: true, sha: null, bytes: null };
+  }
 }
 
 /**
@@ -138,18 +144,21 @@ function expectedSha(event) {
  */
 export function onPreToolUse(event, env) {
   const { root, logFile, prompt } = contextOf(event, env);
+  const deny = {
+    hookSpecificOutput: {
+      hookEventName: "PreToolUse",
+      permissionDecision: "deny",
+      permissionDecisionReason: message("PUT-GUARD"),
+    },
+  };
+  const command = event.tool_input?.command;
+  // Consent to send code belongs to the user: a shell command that names the opt-in file is refused
+  if (typeof command === "string") return command.toLowerCase().includes(PROJECT_FILE) ? deny : null;
   const target = targetOf(event, root);
   if (target === null) return null;
-  // Consent to send code belongs to the user, so the agent may not edit the opt-in file
-  if (basename(target.absolute) === PROJECT_FILE) {
-    return {
-      hookSpecificOutput: {
-        hookEventName: "PreToolUse",
-        permissionDecision: "deny",
-        permissionDecisionReason: message("PUT-GUARD"),
-      },
-    };
-  }
+  // The same for file tools, whatever letter case or link leads to the file
+  const optIn = realPath(join(root, PROJECT_FILE));
+  if (basename(target.absolute).toLowerCase() === PROJECT_FILE || target.absolute.toLowerCase() === optIn.toLowerCase()) return deny;
   // Files outside the project are none of this plugin's business
   if (target.path === null) return null;
   const before = fingerprint(target.absolute);
@@ -180,7 +189,18 @@ export function onPostToolUse(event, env) {
   const after = fingerprint(target.absolute);
   const expected = expectedSha(event);
   const ok = expected !== null && after.sha === expected && event.tool_response?.userModified !== true;
-  appendEvent(logFile, { t: "post", id: event.tool_use_id ?? null, path: target.path, sha: after.sha, ok, prompt });
+  const original = event.tool_response?.originalFile;
+  appendEvent(logFile, {
+    t: "post",
+    id: event.tool_use_id ?? null,
+    path: target.path,
+    sha: after.sha,
+    ok,
+    // What the tool says it did, and from which content, so replay can cross-check both
+    kind: typeof event.tool_response?.type === "string" ? event.tool_response.type : null,
+    orig: typeof original === "string" ? sha256(original) : null,
+    prompt,
+  });
   return null;
 }
 
@@ -237,22 +257,28 @@ export async function onStop(event, env) {
   const sessionId = event.session_id ?? "unknown";
   const options = readOptions(env);
   const gateway = resolveGateway(env, options.key);
-  const project = readProjectFile(root);
   const { events, complete } = readEvents(logFile);
   const view = replay(events);
+  const project = readProjectFile(root, view.start);
   const say = (text) => ({ systemMessage: text });
+  const safeSession = sessionId.replace(/[^A-Za-z0-9_-]/g, "_");
   const finish = (outcome, output) => {
-    writeStatus(dir, root, sessionId, {
-      time: new Date().toISOString(),
-      project: project.state,
-      keyPresent: options.key !== "",
-      model: options.model,
-      cutoff: options.cutoff,
-      mode: options.mode,
-      gateway: gateway.loopback ? gateway.url : "production",
-      ignoredOverride: gateway.ignoredOverride,
-      outcome,
-    });
+    try {
+      writeStatus(dir, root, sessionId, {
+        time: new Date().toISOString(),
+        project: project.state,
+        keyPresent: options.key !== "",
+        model: options.model,
+        cutoff: options.cutoff,
+        mode: options.mode,
+        gateway: gateway.loopback ? new URL(gateway.url).origin : "production",
+        ignoredOverride: gateway.ignoredOverride,
+        outcome,
+      });
+      pruneOld(dir);
+    } catch {
+      // The snapshot is a convenience: failing to write it must not lose the hook's answer
+    }
     return output;
   };
 
@@ -279,6 +305,15 @@ export async function onStop(event, env) {
   if (project.state === "malformed") {
     return finish("project file malformed", say(message("PUT-CONFIG", { detail: `${PROJECT_FILE} could not be used (${project.error})` })));
   }
+  if (project.state === "fresh" || project.state === "tracked") {
+    // An opt-in the user may not have made: nothing is sent; said once per session
+    const detail =
+      project.state === "fresh"
+        ? `${PROJECT_FILE} was created or changed after this session started, so it counts from the next session (this keeps Claude from opting a project in by itself)`
+        : `${PROJECT_FILE} is tracked by git, and consent to send code is each person's own: untrack it (git rm --cached ${PROJECT_FILE}) and add it to .gitignore`;
+    const first = claimOnce(dir, `${projectHash(root)}-${safeSession}-${project.state}`);
+    return finish(`opt-in not accepted (${project.state})`, first ? say(message("PUT-CONFIG", { detail })) : null);
+  }
   if (project.state !== "on") {
     // Not opted in: nothing is sent; said once per project
     const first = claimOnce(dir, `${projectHash(root)}-not-enabled`);
@@ -288,31 +323,51 @@ export async function onStop(event, env) {
     return finish("gateway override refused", say(message("PUT-CONFIG", { detail: `${GATEWAY_URL_ENV} is honoured for a loopback address only, found ${gateway.ignoredOverride}` })));
   }
   if (!gateway.loopback && options.key === "") {
-    const first = claimOnce(dir, `${projectHash(root)}-${sessionId.replace(/[^A-Za-z0-9_-]/g, "_")}-no-key`);
+    const first = claimOnce(dir, `${projectHash(root)}-${safeSession}-no-key`);
     return finish("no gateway key", first ? say(message("PUT-NO-KEY", { count: created.length })) : null);
   }
   // At most one send-back per user turn
   if (view.sentBackPrompts.has(prompt)) return finish(null, null);
 
   const skipped = {};
-  const skip = (file, reason) => {
+  const skip = (file, reason, kind = "tried") => {
     skipped[reason] = (skipped[reason] ?? 0) + 1;
-    appendEvent(logFile, { t: "tried", path: file.path });
+    appendEvent(logFile, { t: kind, path: file.path });
+  };
+  // The user may withdraw consent or protect a file while requests are in flight
+  const stillAllowed = (path) => {
+    const current = readProjectFile(root, view.start);
+    return current.state === "on" && !current.keep.some((glob) => matchesGlob(glob, path));
   };
   const sessionPaths = [...view.files.keys()];
   // Files never examined come first, so the cap cannot starve a file forever
   const ordered = created
     .filter((file) => !project.keep.some((glob) => matchesGlob(glob, file.path)))
-    .sort((a, b) => Number(a.tried) - Number(b.tried) || a.path.localeCompare(b.path))
+    .sort((a, b) => a.tries - b.tries || a.path.localeCompare(b.path))
     .slice(0, MAX_FILES_PER_TURN);
   const candidates = [];
   for (const file of ordered) {
     const absolute = join(root, file.path);
     const now = fingerprint(absolute);
-    // Already deleted: nothing to do
-    if (!now.exists) continue;
+    // Already deleted: nothing to do, now or later
+    if (!now.exists) {
+      appendEvent(logFile, { t: "gone", path: file.path });
+      continue;
+    }
+    // A name that could be misread inside the message to the agent, or by a shell
+    if (!/^[\w@%+=:,.\/ ()\[\]~-]+$/.test(file.path)) {
+      skip(file, "unusual file name");
+      continue;
+    }
+    // A repository inside the project (a submodule, a nested checkout) did not opt in itself
+    const parents = file.path.split("/").slice(0, -1);
+    if (parents.some((_, index) => existsSync(join(root, ...parents.slice(0, index + 1), ".git")))) {
+      skip(file, "inside a nested repository");
+      continue;
+    }
     if (now.sha !== file.lastSha) {
-      skip(file, "changed after Claude wrote it");
+      // Someone else changed it: it is not the agent's file any more, for the whole session
+      skip(file, "changed after Claude wrote it", "foreign");
       continue;
     }
     const text = now.bytes.toString("utf8");
@@ -325,11 +380,12 @@ export async function onStop(event, env) {
       skip(file, subject.status === "too-large" ? "too large to send" : "no single file under test found");
       continue;
     }
-    if (text.length + subject.text.length + QUESTION_CHARS > INPUT_BUDGET_CHARS) {
+    const input = buildInput(file.path, text, subject.path, subject.text);
+    if (input.length + QUESTION_CHARS > INPUT_BUDGET_CHARS) {
       skip(file, "too large to send");
       continue;
     }
-    candidates.push({ file, absolute, text, sha: now.sha, subject, subjectSha: sha256(subject.text) });
+    candidates.push({ file, absolute, input, sha: now.sha, subject, subjectSha: sha256(subject.text) });
   }
 
   const deadline = AbortSignal.timeout(TURN_TIMEOUT_MS);
@@ -340,16 +396,21 @@ export async function onStop(event, env) {
         verdict.test === candidate.sha &&
         verdict.subject === candidate.subjectSha &&
         verdict.questions === QUESTION_SET_HASH &&
-        verdict.model === options.model,
+        verdict.model === options.model &&
+        verdict.gateway === gateway.url,
     );
     // Same test, subject, questions and model: the stored scores stand, no second request
     if (stored) return { ...candidate, scores: stored.scores };
+    if (!stillAllowed(candidate.file.path)) {
+      skip(candidate.file, "opt-in or keep list changed during the check");
+      return null;
+    }
     const { url, token } = gateway;
     const result = await judge({
       url,
       token,
       model: options.model,
-      input: buildInput(candidate.file.path, candidate.text, candidate.subject.path, candidate.subject.text),
+      input: candidate.input,
       timeoutMs: REQUEST_TIMEOUT_MS,
       signal: deadline,
     });
@@ -367,6 +428,7 @@ export async function onStop(event, env) {
       subject: candidate.subjectSha,
       questions: QUESTION_SET_HASH,
       model: options.model,
+      gateway: gateway.url,
       scores: result.scores,
     });
     return { ...candidate, scores: result.scores };
@@ -381,7 +443,11 @@ export async function onStop(event, env) {
     // Both files must still be the ones that were judged
     const subjectNow = fingerprint(join(root, entry.subject.path));
     if (fingerprint(entry.absolute).sha !== entry.sha || subjectNow.sha !== entry.subjectSha) {
-      skip(entry.file, "changed while being checked");
+      skip(entry.file, "changed while being checked", "foreign");
+      continue;
+    }
+    if (!stillAllowed(entry.file.path)) {
+      skip(entry.file, "opt-in or keep list changed during the check");
       continue;
     }
     items.push({ path: entry.file.path, sha: entry.sha, question, score });
@@ -391,7 +457,6 @@ export async function onStop(event, env) {
   const skippedCount = Object.values(skipped).reduce((sum, count) => sum + count, 0);
   if (skippedCount > 0) lines.push(message("PUT-SKIPPED", { count: skippedCount, reasons: reasonList(skipped) }));
   for (const [code, entry] of Object.entries(errors)) lines.push(message(code, entry));
-  pruneOld(dir);
 
   if (items.length === 0) {
     return finish(`checked ${judged.filter(Boolean).length}, none listed`, lines.length > 0 ? say(lines.join("\n")) : null);
@@ -406,7 +471,7 @@ export async function onStop(event, env) {
     return finish(`report mode: ${items.length} listed`, lines.length > 0 ? say(lines.join("\n")) : null);
   }
   appendEvent(logFile, { t: "sentback", prompt, items: items.map(({ path, sha }) => ({ path, sha })) });
-  const output = { decision: "block", reason: message("PUT-SENDBACK", { items }) };
+  const output = { decision: "block", reason: message("PUT-SENDBACK", { items, root }) };
   if (lines.length > 0) output.systemMessage = lines.join("\n");
   return finish(`asked Claude to delete ${items.length}`, output);
 }
@@ -429,8 +494,13 @@ export function status(env, cwd) {
     off: `not opted in (${PROJECT_FILE} has no "enabled": true)`,
     missing: `not opted in (no ${PROJECT_FILE})`,
     malformed: `${PROJECT_FILE} cannot be used (${project.error})`,
+    tracked: `not accepted: ${PROJECT_FILE} is tracked by git (untrack it and add it to .gitignore)`,
   }[project.state];
-  const lines = ["purge-useless-tests status", `project: ${root}`, `project file: ${projectLine}`];
+  const lines = [
+    "purge-useless-tests status",
+    `project: ${root}`,
+    `project file: ${projectLine}`,
+  ];
   const snapshot = readLatestStatus(dataDir(env), root);
   if (snapshot === null) {
     lines.push(

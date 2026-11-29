@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -48,7 +48,7 @@ test("keep globs match whole paths with **, * and ?", () => {
 
 test("a fixture without any test case is not treated as a test", () => {
   // Arrange
-  const fixture = 'export const users = [{ id: 1, name: "Ada" }];\n';
+  const fixture = 'export const users = [{ id: 1, name: "Ada" }];\nexport const isSlug = (value) => /^[a-z-]+$/.test(value);\n';
   const withCases = ['test("x", () => {})', "it.each([1])('x', () => {})", "def test_parse():\n    pass", "func TestParse(t *testing.T) {}", "@Test\nvoid parses() {}", "#[test]\nfn parses() {}", 'it "parses" do\nend'];
 
   // Act
@@ -154,4 +154,88 @@ test("falls back to a file the agent wrote this session only for a distinctive n
   // Assert
   assert.equal(distinctive.path, "app/services/invoiceTotals.ts");
   assert.deepEqual(generic, { status: "none" });
+});
+
+test("a directory with the subject's name is not read as a file", () => {
+  // Arrange: the common foo/index.ts layout beside foo.test.ts
+  const root = project({ "src/foo/index.ts": "export const x = 1;\n", "src/foo.test.ts": "" });
+
+  // Act
+  const subject = findSubject(root, "src/foo.test.ts", 'import { x } from "./foo";', []);
+
+  // Assert
+  assert.deepEqual(subject, { status: "none" });
+});
+
+test("data, secret and hidden files are never sent as the code under test", () => {
+  // Arrange
+  const root = project({
+    "src/secrets.json": '{"token":"abc"}\n',
+    "src/secrets.test.ts": "",
+    ".env": "API_KEY=secret\n",
+    ".env.test.js": "",
+  });
+
+  // Act
+  const dataFile = findSubject(root, "src/secrets.test.ts", "test('x', () => {});", []);
+  const hiddenFile = findSubject(root, ".env.test.js", "test('x', () => {});", []);
+
+  // Assert
+  assert.deepEqual(dataFile, { status: "none" });
+  assert.deepEqual(hiddenFile, { status: "none" });
+});
+
+test("a link that leads outside the project is never followed for the code under test", () => {
+  // Arrange: a linked file and a linked directory, both pointing outside the project
+  const outside = project({ "config.ts": "export const awsSecret = 'XYZ';\n" });
+  const root = project({ "src/config.test.ts": "", "pkg/config.test.ts": "" });
+  symlinkSync(join(outside, "config.ts"), join(root, "src/config.ts"));
+  symlinkSync(outside, join(root, "lib"));
+
+  // Act
+  const linkedFile = findSubject(root, "src/config.test.ts", "import { awsSecret } from './config';", []);
+  const linkedDirectory = findSubject(root, "pkg/config.test.ts", "import { awsSecret } from '../lib/config';", []);
+
+  // Assert
+  assert.deepEqual(linkedFile, { status: "none" });
+  assert.deepEqual(linkedDirectory, { status: "none" });
+});
+
+test("a helper under tests/ is never judged against itself", () => {
+  // Arrange
+  const root = project({ "tests/helpers.ts": "export function setup() { it('x', () => {}); }\n" });
+
+  // Act
+  const subject = findSubject(root, "tests/helpers.ts", "export function setup() { it('x', () => {}); }", []);
+
+  // Assert
+  assert.deepEqual(subject, { status: "none" });
+});
+
+test("an import that names the file with its extension gets exactly that file", () => {
+  // Arrange: a source file and its compiled copy side by side
+  const root = project({ "src/foo.ts": "export const from = 'ts';\n", "src/foo.js": "export const from = 'js';\n", "src/foo.test.ts": "" });
+
+  // Act
+  const subject = findSubject(root, "src/foo.test.ts", "import { from } from './foo.js';", []);
+
+  // Assert
+  assert.equal(subject.path, "src/foo.js");
+});
+
+test("a test that imports other files by path, none of them its namesake, gets no guessed subject", () => {
+  // Arrange: tests/foo.test.ts only imports ../src/bar, while src/foo.ts exists
+  const root = project({ "src/foo.ts": "export const a = 1;\n", "src/bar.ts": "export const b = 2;\n", "tests/foo.test.ts": "" });
+
+  // Act
+  const subject = findSubject(root, "tests/foo.test.ts", "import { b } from '../src/bar';", []);
+
+  // Assert
+  assert.deepEqual(subject, { status: "none" });
+});
+
+test("keep globs written as ./dir/** or dir/ protect the directory", () => {
+  // Arrange / Act / Assert
+  assert.equal(matchesGlob("./tests/**", "tests/helpers.ts"), true);
+  assert.equal(matchesGlob("tests/", "tests/deep/helpers.ts"), true);
 });

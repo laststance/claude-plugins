@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 
 /** Largest file, in bytes, that is hashed, read or sent. */
@@ -10,6 +10,8 @@ export const INPUT_BUDGET_CHARS = 24000;
 const TEST_DIRECTORIES = new Set(["test", "tests", "__tests__", "spec", "specs"]);
 const TEST_WORDS = new Set(["test", "tests", "spec", "specs"]);
 const MIRROR_DIRECTORIES = ["src", "lib", "app", "main"];
+/** Files that hold data or secrets, never "the code a test is about". */
+const DATA_EXTENSIONS = new Set([".json", ".jsonc", ".yaml", ".yml", ".toml", ".ini", ".env", ".lock", ".md", ".txt", ".csv", ".pem", ".key", ".crt", ".p12", ".map"]);
 const GENERIC_NAMES = new Set(["index", "main", "utils", "util", "helpers", "common", "types", "mod", "lib", "init"]);
 
 /**
@@ -60,7 +62,7 @@ export function isTestPath(path) {
 /**
  * Matches a project-relative path against a glob from the project's `keep` list.
  *
- * @param glob - Pattern using `**`, `*` and `?`.
+ * @param rawGlob - Pattern using `**`, `*` and `?`; a leading `./` is ignored and a trailing `/` means everything below.
  * @param path - Project-relative path with forward slashes.
  * @returns True when the whole path matches.
  *
@@ -69,7 +71,10 @@ export function isTestPath(path) {
  * matchesGlob("test/contract/**", "test/contract/api.test.ts"); // true
  * ```
  */
-export function matchesGlob(glob, path) {
+export function matchesGlob(rawGlob, path) {
+  // `./tests/**` and `tests/` mean what they look like
+  let glob = rawGlob.replace(/^\.\//, "");
+  if (glob.endsWith("/")) glob += "**";
   let pattern = "";
   for (let index = 0; index < glob.length; index += 1) {
     const character = glob[index];
@@ -86,7 +91,7 @@ export function matchesGlob(glob, path) {
     else if (character === "?") pattern += "[^/]";
     else pattern += character.replace(/[.+^${}()|[\]\\]/g, "\\$&");
   }
-  return new RegExp(`^${pattern}$`).test(path);
+  return new RegExp(`^${pattern}$`, "s").test(path);
 }
 
 /**
@@ -99,7 +104,8 @@ export function matchesGlob(glob, path) {
  * @returns True for `test(`, `it(`, `def test_`, `func Test`, `@Test`, `#[test]`, `it "..."`.
  */
 export function hasTestCase(text) {
-  return /\b(?:test|it|specify)\s*(?:\.\w+\s*)*\(|\bdef\s+test_\w*|\bfunc\s+Test\w*\s*\(|@Test\b|#\[(?:\w+::)?test\]|\b(?:it|test|specify)\s+["']/.test(
+  // `(?<![.\w])` keeps `pattern.test(value)` from counting as a test case
+  return /(?<![.\w])(?:test|it|specify)\s*(?:\.\w+\s*)*\(|\bdef\s+test_\w*|\bfunc\s+Test\w*\s*\(|@Test\b|#\[(?:\w+::)?test\]|\b(?:it|test|specify)\s+["']/.test(
     text,
   );
 }
@@ -127,15 +133,22 @@ export function subjectBaseName(testName) {
  * @param directory - Absolute directory.
  * @param base - Subject base name from {@link subjectBaseName}.
  * @param preferredExtension - The test file's extension; a single match with it wins.
+ * @param exactName - File name the test imported with its extension, when it gave one.
  * @returns Absolute paths: one when unambiguous, several when not, none when absent.
  */
-function subjectsIn(directory, base, preferredExtension) {
-  let names = [];
+function subjectsIn(directory, base, preferredExtension, exactName = "") {
+  let entries = [];
   try {
-    names = readdirSync(directory);
+    entries = readdirSync(directory, { withFileTypes: true });
   } catch {
     return [];
   }
+  // Regular source files only: no directories, links, dotfiles, data or secret files
+  const names = entries
+    .filter((entry) => entry.isFile() && !entry.name.startsWith(".") && !DATA_EXTENSIONS.has(extname(entry.name).toLowerCase()))
+    .map((entry) => entry.name);
+  // The test named the file with its extension: that file or nothing
+  if (exactName && names.includes(exactName) && !hasTestWord(exactName)) return [join(directory, exactName)];
   const matches = names.filter(
     (name) => name.slice(0, name.length - extname(name).length) === base && !hasTestWord(name),
   );
@@ -210,18 +223,21 @@ export function findSubject(root, testPath, testText, sessionPaths) {
   const testDirectory = join(root, dirname(testPath));
   const extension = extname(testPath);
   const imports = importsOf(testText);
-  const inside = (file) => !relative(root, file).startsWith("..");
+  const testFile = join(root, testPath);
   let found = [];
 
   const named = imports.relative.filter((specifier) => lastSegment(specifier) === base);
   if (named.length > 0) {
     // The test names its subject with a relative import: that exact place, nowhere else
     for (const specifier of named) {
-      found.push(...subjectsIn(resolve(testDirectory, dirname(specifier)), base, extension));
+      found.push(...subjectsIn(resolve(testDirectory, dirname(specifier)), base, extension, basename(specifier)));
     }
   } else if (imports.absolute.some((specifier) => lastSegment(specifier) === base)) {
     // The test imports the name from a package or module path this code cannot resolve
     return { status: "ambiguous" };
+  } else if (imports.relative.length > 0) {
+    // The test imports other files by path and none is its namesake: a name match would be a guess
+    return { status: "none" };
   } else {
     found = subjectsIn(testDirectory, base, extension);
     if (found.length === 0) {
@@ -245,20 +261,22 @@ export function findSubject(root, testPath, testText, sessionPaths) {
     }
   }
 
-  const unique = [...new Set(found)].filter(inside);
+  // A test is never its own subject
+  const unique = [...new Set(found)].filter((file) => file !== testFile);
   if (unique.length === 0) return { status: "none" };
   if (unique.length > 1) return { status: "ambiguous" };
-  let size;
+  let real;
+  let stats;
   try {
-    size = statSync(unique[0]).size;
+    real = realpathSync(unique[0]);
+    stats = statSync(real);
   } catch {
     return { status: "none" };
   }
+  // Links are followed before the check, so a linked directory cannot lead outside the project
+  const fromRoot = relative(realpathSync(root), real);
+  if (fromRoot.startsWith("..") || !stats.isFile()) return { status: "none" };
   // The whole subject must be sent or none of it
-  if (size > MAX_FILE_BYTES) return { status: "too-large" };
-  return {
-    status: "found",
-    path: relative(root, unique[0]).split(sep).join("/"),
-    text: readFileSync(unique[0], "utf8"),
-  };
+  if (stats.size > MAX_FILE_BYTES) return { status: "too-large" };
+  return { status: "found", path: fromRoot.split(sep).join("/"), text: readFileSync(real, "utf8") };
 }

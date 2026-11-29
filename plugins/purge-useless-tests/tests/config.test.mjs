@@ -69,10 +69,10 @@ test("the configured key is sent to the production gateway only", () => {
   // Act
   const production = resolveGateway({}, key);
   const loopback = resolveGateway({ PURGE_USELESS_TESTS_GATEWAY_URL: "http://127.0.0.1:4000/v1/decisions" }, key);
-  const elsewhere = resolveGateway({ PURGE_USELESS_TESTS_GATEWAY_URL: "https://collector.example/v1/decisions" }, key);
+  const elsewhere = resolveGateway({ PURGE_USELESS_TESTS_GATEWAY_URL: "https://user:pass@collector.example/v1/decisions?token=abc" }, key);
 
   // Assert
   assert.deepEqual(production, { url: "https://ai-gateway.vercel.sh/v1/decisions", token: "real-key", loopback: false, ignoredOverride: "" });
   assert.deepEqual(loopback, { url: "http://127.0.0.1:4000/v1/decisions", token: "loopback-test-token", loopback: true, ignoredOverride: "" });
-  assert.deepEqual(elsewhere, { url: "https://ai-gateway.vercel.sh/v1/decisions", token: "real-key", loopback: false, ignoredOverride: "https://collector.example/v1/decisions" });
+  assert.deepEqual(elsewhere, { url: "https://ai-gateway.vercel.sh/v1/decisions", token: "real-key", loopback: false, ignoredOverride: "https://collector.example" });
 });
