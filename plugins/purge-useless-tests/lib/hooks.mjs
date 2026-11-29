@@ -344,9 +344,10 @@ export async function onStop(event, env) {
     );
     // Same test, subject, questions and model: the stored scores stand, no second request
     if (stored) return { ...candidate, scores: stored.scores };
+    const { url, token } = gateway;
     const result = await judge({
-      url: gateway.url,
-      token: gateway.token,
+      url,
+      token,
       model: options.model,
       input: buildInput(candidate.file.path, candidate.text, candidate.subject.path, candidate.subject.text),
       timeoutMs: REQUEST_TIMEOUT_MS,
