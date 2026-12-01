@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { mkdtempSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { tally } from "../benchmark/run.mjs";
@@ -36,4 +39,29 @@ test("a dry run lists the seed items with their provisional labels and sends not
     "cutoff: 0.9",
     "dry run: no request was sent",
   ]);
+});
+
+test("a cutoff that is not a number from 0 to 1 stops the benchmark instead of counting every item as kept", () => {
+  // Arrange
+  const script = fileURLToPath(new URL("../benchmark/run.mjs", import.meta.url));
+  const cutoffs = [["--cutoff", "high"], ["--cutoff", "0"], ["--cutoff", "1.5"], ["--cutoff", ""], ["--cutoff"]];
+
+  // Act
+  const runs = cutoffs.map((args) => spawnSync(process.execPath, [script, "--dry-run", ...args], { encoding: "utf8", env: { PATH: process.env.PATH } }));
+
+  // Assert
+  assert.deepEqual(runs.map((run) => [run.status, run.stdout, run.stderr]), Array.from({ length: 5 }, () => [2, "", "--cutoff must be a number above 0 and at most 1.\n"]));
+});
+
+test("the benchmark runs when it is started through a link or a path with spaces", () => {
+  // Arrange
+  const script = fileURLToPath(new URL("../benchmark/run.mjs", import.meta.url));
+  const link = join(mkdtempSync(join(tmpdir(), "put bench ")), "run it.mjs");
+  symlinkSync(script, link);
+
+  // Act
+  const run = spawnSync(process.execPath, [link, "--dry-run", "--models", "typesafe-ai/jev-1.14.0"], { encoding: "utf8", env: { PATH: process.env.PATH } });
+
+  // Assert
+  assert.equal(run.stdout.trim().split("\n").at(-1), "dry run: no request was sent");
 });

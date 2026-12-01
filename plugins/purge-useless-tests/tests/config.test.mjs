@@ -1,40 +1,49 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { OUTSIDE_SESSION, readOptions, readProjectFile, resolveGateway } from "../lib/config.mjs";
+import { readOptions, readProjectFile, resolveGateway } from "../lib/config.mjs";
 
-/** Creates a project root holding the given opt-in file text. */
+/** Creates a project root holding the given project file text. */
 function projectWith(text) {
   const root = mkdtempSync(join(tmpdir(), "put-config-"));
   if (text !== null) writeFileSync(join(root, ".purge-useless-tests.json"), text);
   return root;
 }
 
-test("only the boolean enabled true opts a project in", () => {
+test("a project file holds the plugin back unless it says enabled true or nothing about it", () => {
   // Arrange
-  const texts = ['{"enabled": true}', '{"enabled": false}', "{}", '{"enabled": "true"}', '{"enabled": 1}', null];
+  const texts = [null, "{}", '{"enabled": true}', '{"enabled": false}', '{"enabled": "false"}', '{"enabled": 0}'];
 
   // Act
-  const states = texts.map((text) => readProjectFile(projectWith(text), OUTSIDE_SESSION).state);
+  const states = texts.map((text) => readProjectFile(projectWith(text)).state);
 
   // Assert
-  assert.deepEqual(states, ["on", "off", "off", "off", "off", "missing"]);
+  assert.deepEqual(states, ["none", "ok", "ok", "off", "off", "off"]);
 });
 
-test("a project file that is not usable JSON is reported, not ignored", () => {
-  // Arrange
-  const broken = projectWith("{enabled: true}");
-  const badKeep = projectWith('{"enabled": true, "keep": "test/**"}');
+test("a project file that cannot be used is reported, not ignored", () => {
+  // Arrange: broken JSON, a keep list of the wrong kind, an unsupported pattern, a huge file, a link, a directory
+  const link = projectWith(null);
+  writeFileSync(join(link, "elsewhere.json"), "{}");
+  symlinkSync(join(link, "elsewhere.json"), join(link, ".purge-useless-tests.json"));
+  const directory = projectWith(null);
+  mkdirSync(join(directory, ".purge-useless-tests.json"));
+  const roots = [projectWith("{keep: []}"), projectWith('{"keep": "test/**"}'), projectWith('{"keep": ["src/{a,b}/**"]}'), projectWith(`{"keep": ["${"a".repeat(70000)}"]}`), link, directory];
 
   // Act
-  const brokenResult = readProjectFile(broken, OUTSIDE_SESSION);
-  const badKeepResult = readProjectFile(badKeep, OUTSIDE_SESSION);
+  const results = roots.map(readProjectFile);
 
   // Assert
-  assert.equal(brokenResult.state, "malformed");
-  assert.deepEqual(badKeepResult, { state: "malformed", keep: [], error: '"keep" must be a list of strings' });
+  assert.deepEqual(results, [
+    { state: "malformed", keep: [], error: "it is not valid JSON" },
+    { state: "malformed", keep: [], error: '"keep" must be a list of strings' },
+    { state: "malformed", keep: [], error: '"keep" globs may use only **, * and ?' },
+    { state: "malformed", keep: [], error: "it is larger than 64 KB" },
+    { state: "malformed", keep: [], error: "it must be a regular file, not a link" },
+    { state: "malformed", keep: [], error: "it must be a regular file, not a link" },
+  ]);
 });
 
 test("options fall back to the plugin's own defaults when nothing is configured", () => {
@@ -45,7 +54,7 @@ test("options fall back to the plugin's own defaults when nothing is configured"
   const options = readOptions(env);
 
   // Assert
-  assert.deepEqual(options, { key: "", model: "typesafe-ai/jev-1.14.0", cutoff: 0.9, mode: "send-back" });
+  assert.deepEqual(options, { key: "", model: "typesafe-ai/jev-1.14.0", cutoff: 0.9, mode: "send-back", unknownMode: "" });
 });
 
 test("configured options are read from the names Claude Code passes, with the key falling back to AI_GATEWAY_API_KEY", () => {
@@ -58,8 +67,8 @@ test("configured options are read from the names Claude Code passes, with the ke
   const fallback = readOptions(fromEnvironment);
 
   // Assert
-  assert.deepEqual(configured, { key: "key-from-option", model: "liquid/d1.2", cutoff: 0.95, mode: "report" });
-  assert.deepEqual(fallback, { key: "key-from-env", model: "typesafe-ai/jev-1.14.0", cutoff: 0.9, mode: "send-back" });
+  assert.deepEqual(configured, { key: "key-from-option", model: "liquid/d1.2", cutoff: 0.95, mode: "report", unknownMode: "" });
+  assert.deepEqual(fallback, { key: "key-from-env", model: "typesafe-ai/jev-1.14.0", cutoff: 0.9, mode: "send-back", unknownMode: "" });
 });
 
 test("the configured key is sent to the production gateway only", () => {
@@ -69,7 +78,7 @@ test("the configured key is sent to the production gateway only", () => {
   // Act
   const production = resolveGateway({}, key);
   const loopback = resolveGateway({ PURGE_USELESS_TESTS_GATEWAY_URL: "http://127.0.0.1:4000/v1/decisions" }, key);
-  const elsewhere = resolveGateway({ PURGE_USELESS_TESTS_GATEWAY_URL: "https://user:pass@collector.example/v1/decisions?token=abc" }, key);
+  const elsewhere = resolveGateway({ PURGE_USELESS_TESTS_GATEWAY_URL: ["https://user", "pass@collector.example/v1/decisions?token=abc"].join(":") }, key);
 
   // Assert
   assert.deepEqual(production, { url: "https://ai-gateway.vercel.sh/v1/decisions", token: "real-key", loopback: false, ignoredOverride: "" });
@@ -77,15 +86,13 @@ test("the configured key is sent to the production gateway only", () => {
   assert.deepEqual(elsewhere, { url: "https://ai-gateway.vercel.sh/v1/decisions", token: "real-key", loopback: false, ignoredOverride: "https://collector.example" });
 });
 
-test("an opt-in file counts only in a session known to have begun after the file was last changed", () => {
-  // Arrange: one opted-in project, read for sessions that began after it, before it, or at an unknown time
-  const root = projectWith('{"enabled": true}');
-  const now = Date.now();
-  const sessionStarts = [now + 60000, now - 60000, null, undefined, Infinity, Number.NaN];
+test("a mode that is not one of the two words never asks Claude for a deletion", () => {
+  // Arrange
+  const modes = ["Report", "SEND-BACK", "dry-run", "send back", "off"];
 
   // Act
-  const states = sessionStarts.map((start) => readProjectFile(root, start).state);
+  const results = modes.map((mode) => readOptions({ CLAUDE_PLUGIN_OPTION_MODE: mode })).map(({ mode, unknownMode }) => [mode, unknownMode]);
 
   // Assert
-  assert.deepEqual(states, ["on", "fresh", "unknown-start", "unknown-start", "unknown-start", "unknown-start"]);
+  assert.deepEqual(results, [["report", ""], ["send-back", ""], ["report", "dry-run"], ["report", "send back"], ["report", "off"]]);
 });

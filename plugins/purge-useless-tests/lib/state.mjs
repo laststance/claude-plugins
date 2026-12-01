@@ -94,9 +94,6 @@ function isUsable(event) {
   const items = (list) => Array.isArray(list) && list.every((item) => text(item?.path) && text(item?.sha));
   if (event.v !== LOG_VERSION || typeof event.at !== "number") return false;
   switch (event.t) {
-    case "start":
-      // Only a fresh beginning is ever recorded; any other source is not a fact this code wrote
-      return event.source === "startup" || event.source === "clear";
     case "pre":
       return text(event.path) && typeof event.existed === "boolean" && hash(event.sha) && text(event.prompt);
     case "post":
@@ -157,9 +154,7 @@ export function readEvents(file) {
  *
  * @param events - Events from {@link readEvents}.
  * @returns `files` (by project-relative path), `writePrompts` (prompt ids that wrote a
- *   file), `sentBackPrompts` (prompt id to the items sent back in that turn) and `start`
- *   (when the session began, or null when the log does not open with that record: the
- *   plugin did not see the session begin).
+ *   file) and `sentBackPrompts` (prompt id to the items sent back in that turn).
  *
  * @example
  * ```js
@@ -250,9 +245,7 @@ export function replay(events) {
     file.created =
       file.firstExisted === false && !file.foreign && !file.ineligible && !file.gone && !file.pending && file.lastSha !== null;
   }
-  const first = events[0];
-  // Only a session the plugin saw begin has a known start; a log that opens with anything else has none
-  return { files, writePrompts, sentBackPrompts, start: first?.t === "start" ? first.at : null };
+  return { files, writePrompts, sentBackPrompts };
 }
 
 /**

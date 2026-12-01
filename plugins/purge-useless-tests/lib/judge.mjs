@@ -170,8 +170,12 @@ export async function judge({ url, token, model, input, timeoutMs, signal }) {
     parsed = null;
   }
   if (!response.ok) {
-    const reason = typeof parsed?.error?.message === "string" ? `: ${parsed.error.message.slice(0, 200)}` : "";
-    return { error: { code: "PUT-GATEWAY", detail: `HTTP ${response.status}${reason}` } };
+    // Never the gateway's own sentence: what it quotes back is not this code's to show. An error code
+    // is plain words joined by signs (`authentication_error`); a key never is, and never shows
+    const code = [parsed?.error?.code, parsed?.error?.type].find(
+      (value) => typeof value === "string" && value.length <= 60 && /^[a-z]+(?:[_.-][a-z]+)*$/.test(value) && !value.includes(token),
+    );
+    return { error: { code: "PUT-GATEWAY", detail: `HTTP ${response.status}${code === undefined ? "" : `, ${code}`}` } };
   }
   const scores = {};
   for (const question of QUESTIONS) {

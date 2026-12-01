@@ -25,6 +25,29 @@ const SOURCE_EXTENSIONS = new Set([
 ]);
 /** A TypeScript source is imported under the JavaScript name it compiles to. */
 const TYPESCRIPT_FOR = { ".js": [".ts", ".tsx"], ".jsx": [".tsx"], ".mjs": [".mts"], ".cjs": [".cts"] };
+/** Extensions of languages that import one another: a test and the code it tests share a line. */
+const LANGUAGES = [
+  [".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts", ".vue", ".svelte", ".astro"],
+  [".java", ".kt", ".kts", ".scala", ".groovy"],
+  [".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hh", ".m", ".mm"],
+  [".cs", ".fs", ".vb"],
+  [".ex", ".exs", ".erl"],
+  [".clj", ".cljs", ".cljc"],
+  [".sh", ".bash", ".zsh"],
+];
+/** Languages whose comments start with `//` or `/*`. */
+const SLASH_COMMENTS = new Set([
+  ...LANGUAGES[0],
+  ...LANGUAGES[1],
+  ...LANGUAGES[2],
+  ...[".go", ".rs", ".swift", ".cs", ".php", ".dart", ".zig", ".sol"],
+]);
+/** Languages whose comments start with `#`. */
+const HASH_COMMENTS = new Set([".py", ".rb", ".pl", ".pm", ".ex", ".exs", ".cr", ".nim", ".jl", ".r", ".sh", ".bash", ".zsh", ".ps1"]);
+/** Languages in which `'` opens a text of any length; elsewhere it holds one character. */
+const SINGLE_QUOTED_TEXT = new Set([...LANGUAGES[0], ...HASH_COMMENTS, ".groovy", ".php", ".dart", ".lua", ".sol"]);
+/** Languages in which a quoted text may run over several lines. */
+const LONG_TEXT = new Set([...HASH_COMMENTS, ".php"]);
 const GENERIC_NAMES = new Set(["index", "main", "utils", "util", "helpers", "common", "types", "mod", "lib", "init"]);
 
 /**
@@ -62,28 +85,51 @@ function isSourceName(name) {
 }
 
 /**
+ * Lists the extensions a subject may have for a test file of one language.
+ *
+ * @param extension - The test file's extension, in lowercase.
+ * @returns That language's extensions; the extension alone when no other language shares files with it.
+ */
+function languageOf(extension) {
+  return LANGUAGES.find((extensions) => extensions.includes(extension)) ?? [extension];
+}
+
+/**
  * Says whether a path follows a test-file convention of any language.
  *
  * Exists because the plugin judges test files only, without a per-language parser.
- * Runs at turn end for every created file; called by `onStop`.
+ * Runs before a write and at turn end for every created file; called by `onPreToolUse` and `onStop`.
  *
  * @param path - Project-relative path with forward slashes.
- * @returns True for a `test`/`tests`/`__tests__`/`spec` directory segment or a test word in the name.
+ * @returns True for program code with a test word in its name, or in a
+ *   `test`/`tests`/`__tests__`/`spec` directory where the directory alone makes a test
+ *   (JavaScript and TypeScript, Rust). Elsewhere a file without the word is a helper
+ *   (`tests/conftest.py`).
  *
  * @example
  * ```js
  * isTestPath("src/isBoolean.test.ts"); // true
  * isTestPath("src/latest.ts"); // false
+ * isTestPath("tests/notes.test.md"); // false
  * ```
  */
 export function isTestPath(path) {
   const segments = path.split("/");
   const name = segments.pop();
-  return segments.some((segment) => TEST_DIRECTORIES.has(segment)) || hasTestWord(name);
+  // A document, data or configuration file is no test, whatever it is called
+  if (!isSourceName(name)) return false;
+  if (hasTestWord(name)) return true;
+  const extension = extname(name).toLowerCase();
+  const isNamedByDirectory = LANGUAGES[0].includes(extension) || extension === ".rs";
+  return isNamedByDirectory && segments.some((segment) => TEST_DIRECTORIES.has(segment));
 }
 
 /**
  * Matches a project-relative path against a glob from the project's `keep` list.
+ *
+ * Letter case and the way accents are composed make no difference: on a disk that ignores
+ * them, a tool may spell a protected path in another way, and protecting one file too many
+ * costs nothing. Runs at turn end; called by `onStop`.
  *
  * @param rawGlob - Pattern using `**`, `*` and `?`; a leading `./` is ignored and a trailing `/` means everything below.
  * @param path - Project-relative path with forward slashes.
@@ -96,7 +142,7 @@ export function isTestPath(path) {
  */
 export function matchesGlob(rawGlob, path) {
   // `./tests/**` and `tests/` mean what they look like
-  let glob = rawGlob.replace(/^\.\//, "");
+  let glob = rawGlob.normalize("NFC").replace(/^\.\//, "");
   if (glob.endsWith("/")) glob += "**";
   let pattern = "";
   for (let index = 0; index < glob.length; index += 1) {
@@ -114,24 +160,204 @@ export function matchesGlob(rawGlob, path) {
     else if (character === "?") pattern += "[^/]";
     else pattern += character.replace(/[.+^${}()|[\]\\]/g, "\\$&");
   }
-  return new RegExp(`^${pattern}$`, "s").test(path);
+  return new RegExp(`^${pattern}$`, "si").test(path.normalize("NFC"));
 }
 
 /**
- * Says whether text contains at least one recognisable test case.
- *
- * Exists so a fixture or helper under `tests/` is never judged: the purge questions say
- * "every test", which is vacuously true for a file with none. Called by `onStop`.
+ * Finds where a quoted text ends.
  *
  * @param text - File contents.
- * @returns True for `test(`, `it(`, `Deno.test(`, `def test_`, `func Test`, `@Test`, `#[test]`, `it "..."`.
+ * @param from - Index just after the opening quote.
+ * @param quote - The closing quote, one or three characters.
+ * @param isLong - Whether the text may run over several lines.
+ * @param hasEscapes - Whether a backslash protects the character after it.
+ * @returns Index just after the closing quote; the end of the line or of the file when it never closes.
  */
-export function hasTestCase(text) {
-  // `(?<![.\w])` keeps `pattern.test(value)` from counting as a test case, so the test
-  // runners that offer `test` as a method are named
-  return /(?<![.\w])(?:test|it|specify)\s*(?:\.\w+\s*)*\(|\b(?:Deno|QUnit|tap)\.test\s*(?:\.\w+\s*)*\(|\bdef\s+test_\w*|\bfunc\s+Test\w*\s*\(|@Test\b|#\[(?:\w+::)?test\]|\b(?:it|test|specify)\s+["']/.test(
-    text,
-  );
+function endOfQuoted(text, from, quote, isLong, hasEscapes) {
+  let index = from;
+  while (index < text.length) {
+    if (hasEscapes && text[index] === "\\") index += 2;
+    else if (text.startsWith(quote, index)) return index + quote.length;
+    // An apostrophe in plain words closes at the end of its line instead of swallowing the file
+    else if (!isLong && text[index] === "\n") return index;
+    else index += 1;
+  }
+  return text.length;
+}
+
+/**
+ * Finds where a JavaScript template literal ends, code inside `${}` included.
+ *
+ * @param text - File contents.
+ * @param from - Index just after the opening backtick.
+ * @returns Index just after the closing backtick, or the end of the file.
+ */
+function endOfTemplate(text, from) {
+  let index = from;
+  // Braces open inside each `${}` that is still open, innermost last
+  const open = [];
+  while (index < text.length) {
+    const character = text[index];
+    if (open.length === 0 || open.at(-1) === "`") {
+      // Inside the template's own text
+      if (character === "\\") index += 2;
+      else if (character === "`") {
+        index += 1;
+        if (open.length === 0) return index;
+        open.pop();
+      } else if (text.startsWith("${", index)) {
+        open.push("{");
+        index += 2;
+      } else index += 1;
+    } else {
+      // Inside the code of a `${}`
+      if (character === "}") open.pop();
+      else if (character === "{" || character === "`") open.push(character);
+      const isQuote = character === '"' || character === "'";
+      index = isQuote ? endOfQuoted(text, index + 1, character, false, true) : index + 1;
+    }
+  }
+  return text.length;
+}
+
+/**
+ * Finds where a JavaScript regular expression literal ends.
+ *
+ * @param text - File contents.
+ * @param from - Index just after the opening slash.
+ * @returns Index just after the closing slash, or -1 when the line ends first (then the slash is a division).
+ */
+function endOfRegex(text, from) {
+  let isInClass = false;
+  for (let index = from; index < text.length && text[index] !== "\n"; index += 1) {
+    if (text[index] === "\\") index += 1;
+    else if (text[index] === "[") isInClass = true;
+    else if (text[index] === "]") isInClass = false;
+    else if (text[index] === "/" && !isInClass) return index + 1;
+  }
+  return -1;
+}
+
+/**
+ * Removes what is written about the code from a file: comments, and the contents of quoted texts.
+ *
+ * Exists because words such as `it (` in a comment or a text are not a test case, and a helper
+ * that merely mentions one must not be judged as a test. It is no parser: where it misreads a
+ * file it loses code, and a file in which no test case is left is kept. Called by
+ * {@link hasTestCase}.
+ *
+ * @param text - File contents.
+ * @param extension - The file's extension, in lowercase.
+ * @returns The code, with the quotes left in place and nothing between them; an empty string
+ *   for a language whose comments are not known here.
+ */
+function codeOnly(text, extension) {
+  const hasSlash = SLASH_COMMENTS.has(extension);
+  const hasHash = HASH_COMMENTS.has(extension);
+  const hasDash = extension === ".lua";
+  if (!hasSlash && !hasHash && !hasDash) return "";
+  const isScript = LANGUAGES[0].includes(extension);
+  const isLong = LONG_TEXT.has(extension);
+  const endOfLine = (from) => (text.indexOf("\n", from) === -1 ? text.length : text.indexOf("\n", from));
+  const after = (found, length) => (found === -1 ? text.length : found + length);
+  let out = "";
+  let index = 0;
+  while (index < text.length) {
+    const character = text[index];
+    if (hasSlash && text.startsWith("//", index)) index = endOfLine(index);
+    else if (hasSlash && text.startsWith("/*", index)) index = after(text.indexOf("*/", index + 2), 2);
+    else if (hasDash && text.startsWith("--[[", index)) index = after(text.indexOf("]]", index + 4), 2);
+    else if (hasDash && text.startsWith("--", index)) index = endOfLine(index);
+    else if (hasHash && character === "#") index = endOfLine(index);
+    else if (hasHash || extension === ".php") {
+      // A here-document: lines of text up to the line that repeats its name
+      const name = /^<<<?[-~]?["'`]?([A-Za-z_]\w*)/.exec(text.slice(index, index + 80))?.[1];
+      if (name !== undefined) {
+        const close = new RegExp(`\\n[ \\t]*${name}\\b`, "g");
+        close.lastIndex = endOfLine(index);
+        index = close.exec(text) === null ? text.length : close.lastIndex;
+        out += "\n";
+        continue;
+      }
+      index = quotedOrCode();
+    } else if (isScript && character === "/" && /(?:^|[(,=:[!&|?{};+*%<>~^\n-]|\b(?:return|typeof|case|in|of|delete|void|throw|do|else|yield|await))[ \t]*$/.test(out.slice(-40))) {
+      // A slash where a value is expected starts a regular expression
+      const end = endOfRegex(text, index + 1);
+      out += "/";
+      index = end === -1 ? index + 1 : end;
+    } else index = quotedOrCode();
+  }
+  return out;
+
+  /** Copies one character of code, or skips one quoted text; returns where to go on. */
+  function quotedOrCode() {
+    const character = text[index];
+    const isQuote = character === '"' || character === "'" || character === "`";
+    if (!isQuote) {
+      out += character;
+      return index + 1;
+    }
+    const triple = character.repeat(3);
+    if (character !== "`" && text.startsWith(triple, index) && (character === '"' || SINGLE_QUOTED_TEXT.has(extension))) {
+      out += character + character;
+      return endOfQuoted(text, index + 3, triple, true, hasHash);
+    }
+    if (extension === ".rs" && character === '"') {
+      // A raw text ends at its quote followed by as many `#` as it opened with
+      const marks = /\bb?r(#*)$/.exec(out.slice(-20))?.[1];
+      if (marks !== undefined) {
+        out += character + character;
+        return after(text.indexOf(`"${marks}`, index + 1), 1 + marks.length);
+      }
+    }
+    if (character === "'" && !SINGLE_QUOTED_TEXT.has(extension)) {
+      // One character (`'a'`, `'\n'`); without its closing quote it is a lifetime or a label
+      const one = /^'(?:\\[^\n]{1,10}?|[^\\'\n])'/u.exec(text.slice(index, index + 16))?.[0];
+      out += character;
+      return index + (one === undefined ? 1 : one.length);
+    }
+    out += character + character;
+    if (character === "`") {
+      // A template in JavaScript, plain text in Go and shell
+      return isScript ? endOfTemplate(text, index + 1) : endOfQuoted(text, index + 1, "`", true, hasHash);
+    }
+    return endOfQuoted(text, index + 1, character, isLong, true);
+  }
+}
+
+/**
+ * Test cases as code, with every quoted text already emptied.
+ *
+ * A JavaScript case has its title as a text (`it(""`), so a helper that calls `it(name, run)`
+ * is no test; `.each` and `.for` take their rows first. `(?<![.\w])` keeps
+ * `pattern.test("value")` from counting, so the runners that offer `test` as a method are named.
+ */
+const TEST_CASES = [
+  /(?<![.\w])(?:test|it|specify)(?:\.\w{1,30}){0,4}\s{0,20}\(\s{0,200}["'`]/,
+  /(?<![.\w])(?:test|it)(?:\.\w{1,30}){0,3}\.(?:each|for)\b/,
+  /\b(?:Deno|QUnit|tap)\.test(?:\.\w{1,30}){0,3}\s{0,20}\(/,
+  /\bdef\s{1,20}test_\w{0,200}/,
+  /\bfunc\s{1,20}Test\w{0,200}\s{0,20}\(/,
+  /@Test\b/,
+  /#\[(?:\w{1,60}::)?test\]/,
+  /(?<![.\w])(?:it|test|specify)\s{1,20}["']/,
+];
+
+/**
+ * Says whether a file contains at least one recognisable test case.
+ *
+ * Exists so a fixture or helper under `tests/` is never judged: the purge questions say
+ * "every test", which is vacuously true for a file with none. Runs at turn end per candidate,
+ * after its size was checked; called by `onStop`.
+ *
+ * @param text - File contents.
+ * @param extension - The file's extension, as in its name.
+ * @returns True for `test("…"`, `it("…"`, `test.each`, `Deno.test(`, `def test_`, `func Test`,
+ *   `@Test`, `#[test]`, `it "..."`, outside comments and quoted texts.
+ */
+export function hasTestCase(text, extension) {
+  const code = codeOnly(text, extension.toLowerCase());
+  return TEST_CASES.some((shape) => shape.test(code));
 }
 
 /**
@@ -168,9 +394,12 @@ function subjectsIn(directory, base, preferredExtension, importedName = "") {
     return [];
   }
   // Regular source files only: no directories, links, dotfiles, data or key files, no other tests
+  // and of the test's own language: a namesake in another one is not what the test is about
+  const language = languageOf(preferredExtension.toLowerCase());
   const names = entries
     .filter((entry) => entry.isFile() && isSourceName(entry.name) && !hasTestWord(entry.name))
-    .map((entry) => entry.name);
+    .map((entry) => entry.name)
+    .filter((name) => language.includes(extname(name).toLowerCase()));
   const stemOf = (name) => name.slice(0, name.length - extname(name).length);
   const importedExtension = extname(importedName).toLowerCase();
   if (importedExtension !== "") {
@@ -235,16 +464,21 @@ function importsOf(text) {
     const specifier = match[1] === "require_relative" && !match[2].startsWith(".") ? `./${match[2]}` : match[2];
     (specifier.startsWith(".") ? relativeSpecifiers : absoluteSpecifiers).push(specifier);
   }
-  // Python, Java, Kotlin: dotted module names, with leading dots for a relative import
-  for (const match of text.matchAll(/^\s*(?:from|import)\s+(\.*)([A-Za-z_][\w.]*)?(?:\s+import\s+([\w, ]+))?/gm)) {
-    const [, dots, moduleName = "", names = ""] = match;
+  // Python, Java, Kotlin: dotted module names, with leading dots for a relative import. Only spaces
+  // and tabs may stand before the word: a pattern that also takes line breaks is slow on blank lines
+  for (const match of text.matchAll(/^[ \t]{0,200}(?:from|import)[ \t]{1,20}(\.{0,20})([A-Za-z_][\w.]{0,300})?(?:[ \t]{1,20}import[ \t]{1,20}(?:\(([^)]{0,2000})|([\w, \t]{1,500})))?/gm)) {
+    const [, dots, moduleName = "", listed, inline = ""] = match;
+    // `import a as b, c`: the name before `as` is the module's own
+    const names = (listed ?? inline).split(",").map((name) => name.trim().split(/\s+/)[0]).filter(Boolean);
+    const modulePath = moduleName.replaceAll(".", "/");
     if (dots) {
       const prefix = dots.length === 1 ? "./" : "../".repeat(dots.length - 1);
       // `from . import foo` names the module after `import`
-      const modules = moduleName ? [moduleName] : names.split(",").map((name) => name.trim());
-      for (const name of modules.filter(Boolean)) relativeSpecifiers.push(prefix + name.replaceAll(".", "/"));
+      const modules = moduleName ? [modulePath] : names;
+      for (const name of modules) relativeSpecifiers.push(prefix + name);
     } else if (moduleName) {
-      absoluteSpecifiers.push(moduleName.replaceAll(".", "/"));
+      // `from package import name` may bring in the module `package/name`
+      absoluteSpecifiers.push(modulePath, ...names.map((name) => `${modulePath}/${name}`));
     }
   }
   return { relative: relativeSpecifiers, absolute: absoluteSpecifiers };
@@ -320,6 +554,7 @@ export function findSubject(root, testPath, testText, sessionPaths) {
       // A file the agent wrote this session with a distinctive matching name
       found = sessionPaths
         .filter((path) => lastSegment(path) === base && !hasTestWord(basename(path)))
+        .filter((path) => languageOf(extension.toLowerCase()).includes(extname(path).toLowerCase()))
         .map((path) => join(root, path));
     }
   }

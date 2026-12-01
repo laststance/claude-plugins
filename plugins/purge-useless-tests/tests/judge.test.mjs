@@ -78,16 +78,24 @@ test("a probability outside 0 to 1 decides nothing", async (t) => {
   assert.deepEqual(result, { error: { code: "PUT-GATEWAY", detail: 'no usable answer for "trivial_subject"' } });
 });
 
-test("a rejected key is reported with the gateway's status and message", async (t) => {
-  // Arrange
-  const fake = await gateway(json(401, { error: { message: "Invalid API key", type: "authentication_error" } }));
-  t.after(fake.close);
+test("a refusal is reported by its status and error code, never in the gateway's own words", async (t) => {
+  // Arrange: one gateway quotes the key in its message, the others put a sentence or a key where the code belongs
+  const quoting = await gateway(json(401, { error: { message: "Invalid API key: key-that-must-not-show", type: "authentication_error" } }));
+  const sentence = await gateway(json(403, { error: { code: "the key key-that-must-not-show is not allowed", type: 7 } }));
+  const echoing = await gateway(json(403, { error: { code: "Ab12Cd34Ef56", type: "keywordsonly" } }));
+  t.after(quoting.close);
+  t.after(sentence.close);
+  t.after(echoing.close);
 
   // Act
-  const result = await judge({ url: fake.url, token: "bad", model: "m", input: "x", timeoutMs: 2000 });
+  const quoted = await judge({ url: quoting.url, token: "key-that-must-not-show", model: "m", input: "x", timeoutMs: 2000 });
+  const written = await judge({ url: sentence.url, token: "key-that-must-not-show", model: "m", input: "x", timeoutMs: 2000 });
+  const echoed = await judge({ url: echoing.url, token: "keywordsonly", model: "m", input: "x", timeoutMs: 2000 });
 
   // Assert
-  assert.deepEqual(result, { error: { code: "PUT-GATEWAY", detail: "HTTP 401: Invalid API key" } });
+  assert.deepEqual(echoed, { error: { code: "PUT-GATEWAY", detail: "HTTP 403" } });
+  assert.deepEqual(quoted, { error: { code: "PUT-GATEWAY", detail: "HTTP 401, authentication_error" } });
+  assert.deepEqual(written, { error: { code: "PUT-GATEWAY", detail: "HTTP 403" } });
 });
 
 test("a server error with a body that is not JSON is reported by its status", async (t) => {
@@ -200,7 +208,7 @@ test("stored scores count only when both questions have a probability", () => {
 test("a gateway error never repeats the key or a password in the gateway address", async () => {
   // Arrange: a key pasted with a line break inside, and a local address that carries a password
   const brokenKey = ["keyhead", "keytail"].join("\n");
-  const addressWithPassword = "http://user:hidden-word@127.0.0.1:9/v1/decisions";
+  const addressWithPassword = ["http://user", "hidden-word@127.0.0.1:9/v1/decisions"].join(":");
 
   // Act
   const badKey = await judge({ url: "http://127.0.0.1:9/v1/decisions", token: brokenKey, model: "m", input: "x", timeoutMs: 2000 });

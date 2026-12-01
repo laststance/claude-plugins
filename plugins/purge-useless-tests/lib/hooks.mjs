@@ -1,9 +1,12 @@
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
-import { basename, dirname, join, relative, resolve, sep } from "node:path";
-import { GATEWAY_URL_ENV, OUTSIDE_SESSION, PROJECT_FILE, readOptions, readProjectFile, resolveGateway } from "./config.mjs";
+import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
+import { GATEWAY_URL_ENV, PROJECT_FILE, readOptions, readProjectFile, resolveGateway } from "./config.mjs";
+import { consentDir, readConsent, turnOff, turnOn } from "./consent.mjs";
 import { INPUT_BUDGET_CHARS, MAX_FILE_BYTES, findSubject, hasTestCase, isTestPath, matchesGlob } from "./detect.mjs";
+import { gitIgnored, gitTracks } from "./git.mjs";
 import { QUESTIONS, QUESTION_CHARS, QUESTION_SET_HASH, buildInput, judge, validScores } from "./judge.mjs";
-import { message } from "./messages.mjs";
+import { OFF_COMMAND, ON_COMMAND, message } from "./messages.mjs";
+import { holdsCredential } from "./secrets.mjs";
 import {
   appendEvent,
   claimOnce,
@@ -26,6 +29,12 @@ const MAX_CONCURRENT = 8;
 const REQUEST_TIMEOUT_MS = 5000;
 /** Time allowed for all judge requests of one turn end. */
 const TURN_TIMEOUT_MS = 30000;
+
+/** A shell command that could type the on or off command in the user's place. */
+const TYPES_THE_COMMAND = /purge-useless-tests:o(?:n|ff)\b/i;
+const COULD_SUBMIT_IT = /\bclaude\b|cli\.mjs|UserPromptExpansion/i;
+/** A shell command that names the folder of consent records. */
+const NAMES_THE_RECORDS = /purge-useless-tests[\w@.-]{0,80}["']?[\\/]+["']?consent\b/i;
 
 /**
  * Resolves symbolic links in a path whose last parts may not exist yet.
@@ -150,34 +159,41 @@ function insideNestedRepository(root, path) {
 }
 
 /**
- * Records when a session begins.
+ * Turns the plugin on or off for the project, when the user types the command for it.
  *
- * Exists because the opt-in file counts only when it was there before the session, and
- * that needs the session's real beginning, not the time of the agent's first write. Runs
- * on SessionStart; called by `cli.mjs`.
+ * Exists because sending code needs the user's own word. Claude Code raises this event for a
+ * command the person typed and not for one Claude invokes, so neither the agent nor anything
+ * that came with the project can give it. Runs on UserPromptExpansion; called by `cli.mjs`.
  *
- * @param event - The SessionStart event.
+ * @param event - The UserPromptExpansion event.
  * @param env - The hook's environment.
- * @returns Always null: anything this hook printed would be added to Claude's context.
+ * @returns Output that answers the user and stops there, so no request is made to Claude; null
+ *   for any other command, which goes its way.
+ * @throws When the record cannot be written: the project is then left as it was.
  */
-export function onSessionStart(event, env) {
-  // A resumed or compacted session keeps the start it has, or has none: neither is a beginning
-  if (event.source !== "startup" && event.source !== "clear") return null;
-  appendEvent(contextOf(event, env).logFile, { t: "start", source: event.source });
-  return null;
+export function onUserPromptExpansion(event, env) {
+  const isTyped = event.expansion_type === "slash_command" && event.command_source === "plugin" && event.agent_id === undefined;
+  const isOn = event.command_name === ON_COMMAND;
+  // Another plugin's or another source's command of the same name is not this one
+  if (!isTyped || (!isOn && event.command_name !== OFF_COMMAND)) return null;
+  const { root, dir } = contextOf(event, env);
+  if (isOn) turnOn(dir, root);
+  else turnOff(dir, root);
+  const project = readProjectFile(root);
+  return { continue: false, stopReason: message(isOn ? "PUT-ON" : "PUT-OFF", { root, refusedBy: project.state === "off" ? PROJECT_FILE : "" }) };
 }
 
 /**
- * Records the state of a file just before the agent writes it, and guards the opt-in file.
+ * Records the state of a file just before the agent writes it, and keeps the user's word the user's.
  *
- * Runs on PreToolUse for the write tools named in `hooks.json`; called by `cli.mjs`.
+ * Runs on PreToolUse for the write tools and Bash, as named in `hooks.json`; called by `cli.mjs`.
  *
  * @param event - The PreToolUse event.
  * @param env - The hook's environment.
- * @returns Hook output that denies the write, or null to let it through.
+ * @returns Hook output that denies the call, or null to let it through.
  */
 export function onPreToolUse(event, env) {
-  const { root, logFile, prompt } = contextOf(event, env);
+  const { root, dir, logFile, prompt } = contextOf(event, env);
   const deny = {
     hookSpecificOutput: {
       hookEventName: "PreToolUse",
@@ -186,21 +202,28 @@ export function onPreToolUse(event, env) {
     },
   };
   const command = event.tool_input?.command;
-  // Consent to send code belongs to the user: a shell command that names the opt-in file is refused
-  if (typeof command === "string") return command.toLowerCase().includes(PROJECT_FILE) ? deny : null;
+  if (typeof command === "string") {
+    // Only the user turns the plugin on: not a shell command that types it, or that writes the record
+    const isForged = (TYPES_THE_COMMAND.test(command) && COULD_SUBMIT_IT.test(command)) || NAMES_THE_RECORDS.test(command);
+    return isForged ? deny : null;
+  }
   const target = targetOf(event, root);
   if (target === null) return null;
-  // The same for file tools, whatever letter case or link leads to the file
-  const optIn = realPath(join(root, PROJECT_FILE));
-  if (basename(target.absolute).toLowerCase() === PROJECT_FILE || target.absolute.toLowerCase() === optIn.toLowerCase()) return deny;
+  // The same for file tools, whatever letter case or link leads to the records
+  const records = realPath(consentDir(dir)).toLowerCase();
+  const written = target.absolute.toLowerCase();
+  if (written === records || written.startsWith(records + sep)) return deny;
   // Files outside the project are none of this plugin's business
   if (target.path === null) return null;
   const before = fingerprint(target.absolute);
+  // Missing from the working tree but known to git: it is the user's file that Claude is about to
+  // write again. When git cannot say, it is treated the same
+  const isUsers = !before.exists && isTestPath(target.path) && gitTracks(root, target.path) !== "no";
   appendEvent(logFile, {
     t: "pre",
     id: event.tool_use_id ?? null,
     path: target.path,
-    existed: before.exists,
+    existed: before.exists || isUsers,
     sha: before.sha,
     prompt,
   });
@@ -283,28 +306,32 @@ function reasonList(reasons) {
  *
  * @param event - The Stop event.
  * @param env - The hook's environment.
+ * @param canRequest - Whether this Node.js can make the requests.
  * @returns Hook output (`decision: "block"` with the send-back, and/or a `systemMessage`
  *   for the user), or null for silence.
  */
-export async function onStop(event, env) {
+export async function onStop(event, env, canRequest = true) {
   const { root, dir, logFile, prompt } = contextOf(event, env);
   const sessionId = event.session_id ?? "unknown";
   const options = readOptions(env);
   const gateway = resolveGateway(env, options.key);
   const { events, complete } = readEvents(logFile);
   const view = replay(events);
-  const project = readProjectFile(root, view.start);
+  const consent = readConsent(dir, root);
+  const project = readProjectFile(root);
   const say = (text) => ({ systemMessage: text });
   const safeSession = sessionId.replace(/[^A-Za-z0-9_-]/g, "_");
   const finish = (outcome, output) => {
     try {
       writeStatus(dir, root, sessionId, {
         time: new Date().toISOString(),
+        consent,
         project: project.state,
         keyPresent: options.key !== "",
         model: options.model,
         cutoff: options.cutoff,
         mode: options.mode,
+        unknownMode: options.unknownMode,
         gateway: gateway.loopback ? new URL(gateway.url).origin : "production",
         ignoredOverride: gateway.ignoredOverride,
         outcome,
@@ -321,7 +348,8 @@ export async function onStop(event, env) {
     const items = view.sentBackPrompts.get(prompt) ?? [];
     const still = [];
     for (const item of items) {
-      const present = existsSync(join(root, item.path));
+      // A staged or committed copy left in git would still be in the next commit
+      const present = existsSync(join(root, item.path)) || gitTracks(root, item.path) === "yes";
       appendEvent(logFile, { t: "removed", path: item.path, removed: !present });
       if (present) still.push(item.path);
     }
@@ -336,24 +364,24 @@ export async function onStop(event, env) {
   const created = [...view.files.values()].filter((file) => file.created && !file.sentBack && isTestPath(file.path));
   if (created.length === 0) return finish("no new test file", null);
 
-  if (project.state === "malformed") {
-    return finish("project file malformed", say(message("PUT-CONFIG", { detail: `${PROJECT_FILE} could not be used (${project.error})` })));
-  }
-  const refusals = {
-    fresh: `${PROJECT_FILE} was created or changed after this session started, so it counts only in a new session; resuming or continuing this one does not count (this keeps Claude from opting a project in by itself)`,
-    "unknown-start": `the plugin did not see this session start, so it cannot tell whether ${PROJECT_FILE} was there first; start a new session (resuming or continuing this one does not count)`,
-    tracked: `${PROJECT_FILE} is tracked by git, and consent to send code is each person's own: untrack it (git rm --cached ${PROJECT_FILE}) and add it to .gitignore`,
-    "unknown-tracking": `git could not say whether ${PROJECT_FILE} is tracked, and a tracked file is not accepted as consent; check that git works in this project`,
-  };
-  if (Object.hasOwn(refusals, project.state)) {
-    // An opt-in the user may not have made: nothing is sent; said once per session
-    const first = claimOnce(dir, `${projectHash(root)}-${safeSession}-${project.state}`);
-    return finish(`opt-in not accepted (${project.state})`, first ? say(message("PUT-CONFIG", { detail: refusals[project.state] })) : null);
-  }
-  if (project.state !== "on") {
-    // Not opted in: nothing is sent; said once per project
+  const once = (name) => claimOnce(dir, `${projectHash(root)}-${safeSession}-${name}`);
+  if (consent === "none") {
+    // Never turned on: nothing is sent; said once per project
     const first = claimOnce(dir, `${projectHash(root)}-not-enabled`);
-    return finish("project not opted in", first ? say(message("PUT-NOT-ENABLED", { count: created.length })) : null);
+    return finish("project not turned on", first ? say(message("PUT-NOT-ENABLED", { count: created.length })) : null);
+  }
+  if (consent !== "on") {
+    const detail = {
+      moved: `this project was turned on when another directory stood at ${root}; type /${ON_COMMAND} again if you mean this one`,
+      unusable: `the record that this project was turned on cannot be used (it is not a file that only you can write); type /${ON_COMMAND} again`,
+    }[consent];
+    return finish(`turned on for something else (${consent})`, once(consent) ? say(message("PUT-CONFIG", { detail })) : null);
+  }
+  if (project.state === "malformed") {
+    return finish("project file malformed", say(message("PUT-CONFIG", { detail: `${PROJECT_FILE} could not be used (${project.error}). A valid one looks like {"keep": ["test/contract/**"]}` })));
+  }
+  if (project.state === "off") {
+    return finish("refused by the project file", once("refused") ? say(message("PUT-CONFIG", { detail: `${PROJECT_FILE} in this project does not say "enabled": true, which refuses the plugin for everyone` })) : null);
   }
   if (gateway.ignoredOverride) {
     return finish("gateway override refused", say(message("PUT-CONFIG", { detail: `${GATEWAY_URL_ENV} is honoured for a loopback address only, found ${gateway.ignoredOverride}` })));
@@ -362,6 +390,7 @@ export async function onStop(event, env) {
     const first = claimOnce(dir, `${projectHash(root)}-${safeSession}-no-key`);
     return finish("no gateway key", first ? say(message("PUT-NO-KEY", { count: created.length })) : null);
   }
+  if (!canRequest) return finish("Node.js too old", once("node") ? say(message("PUT-NODE", { version: process.versions.node })) : null);
   // At most one send-back per user turn
   if (view.sentBackPrompts.has(prompt)) return finish(null, null);
 
@@ -370,11 +399,11 @@ export async function onStop(event, env) {
     skipped[reason] = (skipped[reason] ?? 0) + 1;
     appendEvent(logFile, { t: kind, path: file.path });
   };
-  // The user may withdraw consent or protect a file while requests are in flight. git was
-  // asked once above; asking it again before every request could outlast the hook's time
+  // The user may turn the project off or protect a file while requests are in flight
   const stillAllowed = (path) => {
-    const current = readProjectFile(root, view.start, { git: false });
-    return current.state === "on" && !current.keep.some((glob) => matchesGlob(glob, path));
+    if (readConsent(dir, root) !== "on") return false;
+    const current = readProjectFile(root);
+    return (current.state === "ok" || current.state === "none") && !current.keep.some((glob) => matchesGlob(glob, path));
   };
   // Scores are stored under a digest of the gateway address, which may carry a credential
   const gatewayId = sha256(gateway.url).slice(0, 16);
@@ -384,7 +413,7 @@ export async function onStop(event, env) {
     .filter((file) => !project.keep.some((glob) => matchesGlob(glob, file.path)))
     .sort((a, b) => a.tries - b.tries || a.path.localeCompare(b.path))
     .slice(0, MAX_FILES_PER_TURN);
-  const candidates = [];
+  const examined = [];
   for (const file of ordered) {
     const absolute = join(root, file.path);
     const now = fingerprint(absolute);
@@ -398,18 +427,24 @@ export async function onStop(event, env) {
       skip(file, "unusual file name");
       continue;
     }
-    // A repository inside the project (a submodule, a nested checkout) did not opt in itself
+    // A repository inside the project (a submodule, a nested checkout) was not turned on itself
     if (insideNestedRepository(root, file.path)) {
       skip(file, "inside a nested repository");
       continue;
     }
-    if (now.sha !== file.lastSha) {
-      // Someone else changed it: it is not the agent's file any more, for the whole session
+    // Someone else changed it, or put a link in place of a directory above it: it is not the
+    // agent's file any more, for the whole session
+    if (now.sha !== file.lastSha || realPath(absolute) !== absolute) {
       skip(file, "changed after Claude wrote it", "foreign");
       continue;
     }
     const text = now.bytes.toString("utf8");
-    if (!hasTestCase(text)) {
+    // Before any pattern runs over the text, so that a huge file cannot hold the turn up
+    if (text.length + QUESTION_CHARS > INPUT_BUDGET_CHARS) {
+      skip(file, "too large to send");
+      continue;
+    }
+    if (!hasTestCase(text, extname(file.path))) {
       skip(file, "no test case found in it");
       continue;
     }
@@ -428,7 +463,20 @@ export async function onStop(event, env) {
       skip(file, "too large to send");
       continue;
     }
-    candidates.push({ file, absolute, input, sha: now.sha, subject, subjectSha: sha256(subject.text) });
+    // Program code can hold a key too
+    if (holdsCredential(input, options.key)) {
+      skip(file, "looks as if it holds a credential");
+      continue;
+    }
+    examined.push({ file, absolute, input, sha: now.sha, subject, subjectSha: sha256(subject.text) });
+  }
+  // A file git ignores is one its author keeps to this machine: local settings, generated code
+  const ignored = gitIgnored(root, examined.flatMap((entry) => [entry.file.path, entry.subject.path]));
+  const candidates = [];
+  for (const entry of examined) {
+    if (ignored === null) skip(entry.file, "git could not say whether it is ignored");
+    else if (ignored.has(entry.file.path) || ignored.has(entry.subject.path)) skip(entry.file, "ignored by git");
+    else candidates.push(entry);
   }
 
   const deadline = AbortSignal.timeout(TURN_TIMEOUT_MS);
@@ -450,7 +498,7 @@ export async function onStop(event, env) {
       return { ...candidate, scores: stored.scores };
     }
     if (!stillAllowed(candidate.file.path)) {
-      skip(candidate.file, "opt-in or keep list changed during the check");
+      skip(candidate.file, "turned off or protected during the check");
       return null;
     }
     const { url, token } = gateway;
@@ -502,13 +550,15 @@ export async function onStop(event, env) {
       continue;
     }
     if (!stillAllowed(entry.file.path)) {
-      skip(entry.file, "opt-in or keep list changed during the check");
+      skip(entry.file, "turned off or protected during the check");
       continue;
     }
     items.push({ path: entry.file.path, sha: entry.sha, question, score });
   }
 
   const lines = [];
+  // A mode this code does not know: said once, because the user meant something by it
+  if (options.unknownMode !== "" && once("mode")) lines.push(message("PUT-MODE", { mode: options.unknownMode }));
   const skippedCount = Object.values(skipped).reduce((sum, count) => sum + count, 0);
   if (skippedCount > 0) lines.push(message("PUT-SKIPPED", { count: skippedCount, reasons: reasonList(skipped) }));
   for (const [code, entry] of Object.entries(errors)) lines.push(message(code, entry));
@@ -543,18 +593,23 @@ export async function onStop(event, env) {
  */
 export function status(env, cwd) {
   const root = realPath(env.CLAUDE_PROJECT_DIR || cwd);
-  const project = readProjectFile(root, OUTSIDE_SESSION);
+  const consentLine = {
+    on: "yes",
+    none: `no (type /${ON_COMMAND} to turn it on)`,
+    moved: `no (it was turned on when another directory stood here; type /${ON_COMMAND} again if you mean this one)`,
+    unusable: `no (the record cannot be used; type /${ON_COMMAND} again)`,
+  }[readConsent(dataDir(env), root)];
+  const project = readProjectFile(root);
   const projectLine = {
-    on: "opted in",
-    off: `not opted in (${PROJECT_FILE} has no "enabled": true)`,
-    missing: `not opted in (no ${PROJECT_FILE})`,
-    malformed: `${PROJECT_FILE} cannot be used (${project.error})`,
-    tracked: `not accepted: ${PROJECT_FILE} is tracked by git (untrack it and add it to .gitignore)`,
-    "unknown-tracking": `not accepted: git could not say whether ${PROJECT_FILE} is tracked (check that git works in this project)`,
+    none: "none",
+    ok: `${project.keep.length} keep pattern${project.keep.length === 1 ? "" : "s"}`,
+    off: 'refuses the plugin (it does not say "enabled": true), so nothing is checked',
+    malformed: `cannot be used (${project.error}), so nothing is checked`,
   }[project.state];
   const lines = [
     "purge-useless-tests status",
     `project: ${root}`,
+    `turned on by you: ${consentLine}`,
     `project file: ${projectLine}`,
   ];
   const snapshot = readLatestStatus(dataDir(env), root);
@@ -570,7 +625,7 @@ export function status(env, cwd) {
     `gateway key: ${snapshot.keyPresent ? "set" : "not set"}`,
     `model: ${snapshot.model}`,
     `cutoff: ${snapshot.cutoff}`,
-    `mode: ${snapshot.mode}`,
+    `mode: ${snapshot.mode}${snapshot.unknownMode ? ` ("${snapshot.unknownMode}" is not a mode)` : ""}`,
     `gateway: ${snapshot.gateway}${snapshot.ignoredOverride ? ` (override ${snapshot.ignoredOverride} refused)` : ""}`,
     `last outcome: ${snapshot.outcome ?? "nothing to do yet"}`,
     "This command sent nothing and changed nothing.",

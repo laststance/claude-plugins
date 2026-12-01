@@ -1,9 +1,11 @@
-import { spawnSync } from "node:child_process";
 import { lstatSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 
-/** Name of the per-project opt-in file, read from the project root. */
+/** Name of the optional per-project file, read from the project root. It can only hold the plugin back. */
 export const PROJECT_FILE = ".purge-useless-tests.json";
+
+/** Largest project file, in bytes, that is read. */
+const MAX_PROJECT_FILE_BYTES = 64 * 1024;
 
 /** The production decision route of the Vercel AI Gateway. */
 export const GATEWAY_URL = "https://ai-gateway.vercel.sh/v1/decisions";
@@ -13,12 +15,6 @@ export const GATEWAY_URL_ENV = "PURGE_USELESS_TESTS_GATEWAY_URL";
 
 /** Token sent to a loopback gateway, so the configured key never leaves for a test address. */
 export const LOOPBACK_TOKEN = "loopback-test-token";
-
-/** Given in place of a session start by the status command, which runs outside any session. */
-export const OUTSIDE_SESSION = Symbol("outside any session");
-
-/** Time allowed for one question to git. */
-const GIT_TIMEOUT_MS = 2000;
 
 /** Defaults live here because Claude Code does not pass an option's default to a hook. */
 export const DEFAULTS = Object.freeze({
@@ -54,7 +50,8 @@ function option(env, key) {
  * hook; called by the hook handlers in `hooks.mjs`.
  *
  * @param env - The hook's environment.
- * @returns `key` (may be empty), `model`, `cutoff` in (0, 1], `mode` (`send-back` or `report`).
+ * @returns `key` (may be empty), `model`, `cutoff` in (0, 1], `mode` (`send-back` or `report`)
+ *   and `unknownMode`, the configured mode when it is neither word (empty otherwise).
  *
  * @example
  * ```js
@@ -67,8 +64,11 @@ export function readOptions(env) {
   const cutoffRaw = Number(option(env, "cutoff"));
   // An unusable cutoff falls back to the default instead of purging at an unintended bar
   const cutoff = cutoffRaw > 0 && cutoffRaw <= 1 ? cutoffRaw : DEFAULTS.cutoff;
-  const mode = option(env, "mode") === "report" ? "report" : DEFAULTS.mode;
-  return { key, model, cutoff, mode };
+  const wanted = option(env, "mode");
+  const known = wanted === "" ? DEFAULTS.mode : wanted.toLowerCase();
+  // A word this code does not know was meant to change something: it never asks for a deletion
+  const isKnown = known === "send-back" || known === "report";
+  return { key, model, cutoff, mode: isKnown ? known : "report", unknownMode: isKnown ? "" : wanted.slice(0, 40) };
 }
 
 /**
@@ -108,129 +108,45 @@ export function resolveGateway(env, key) {
 }
 
 /**
- * Asks git which of its files match the opt-in file's name.
+ * Reads the project's own file.
+ *
+ * Exists so a project can protect test files (`keep`) or refuse the plugin altogether
+ * (`"enabled": false`). It can never turn the plugin on: that is the user's own word, kept
+ * outside the project ({@link readConsent}), so it makes no difference who wrote this file.
+ * Runs at turn end and before every request; called by `onStop` and `status`.
  *
  * @param root - Absolute project root.
- * @param kind - `--cached` (files in git's index) or `--others` (files git does not track).
- * @param pathspec - What to match, relative to the project root.
- * @returns What git listed, or an empty string when git gave no answer.
+ * @returns `state`: `none` (no file), `ok`, `off` (it says `"enabled": false`) or `malformed`
+ *   (with `error`; nothing may be checked then); and the `keep` globs.
  */
-function gitLists(root, kind, pathspec) {
-  const result = spawnSync("git", ["-C", root, "ls-files", kind, "-z", "--", pathspec], {
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "ignore"],
-    timeout: GIT_TIMEOUT_MS,
-  });
-  // Only a clean exit counts: a missing, broken, slow or refusing git says nothing
-  return result.status === 0 && typeof result.stdout === "string" ? result.stdout : "";
-}
-
-/**
- * Says whether something is at a path; only "no such file" proves that nothing is.
- *
- * @param path - Absolute path.
- * @returns False only when the path is confirmed absent.
- */
-function entryExists(path) {
-  try {
-    lstatSync(path);
-    return true;
-  } catch (error) {
-    return error.code !== "ENOENT" && error.code !== "ENOTDIR";
-  }
-}
-
-/**
- * Decides whether git tracks the opt-in file, from what git itself lists.
- *
- * Exists because an exit code proves nothing: a missing or broken git, a repository git
- * refuses to read, and a file tracked under another letter case would all pass for
- * "untracked". Called by {@link readProjectFile}.
- *
- * @param root - Absolute project root.
- * @returns `tracked`, `untracked` (git lists the file as untracked, or no repository is at
- *   or above the project) or `unknown` (a repository is there and git did not answer).
- */
-function gitTracking(root) {
-  // In the index under any letter case: the file came with the repository
-  if (gitLists(root, "--cached", `:(icase)${PROJECT_FILE}`) !== "") return "tracked";
-  // Listed among the files git does not track: the user's own file
-  if (gitLists(root, "--others", PROJECT_FILE) === `${PROJECT_FILE}\0`) return "untracked";
-  for (let directory = root; ; directory = dirname(directory)) {
-    // A repository is there, yet git answered neither question
-    if (entryExists(join(directory, ".git"))) return "unknown";
-    // The top of the filesystem without a repository: nothing can track the file
-    if (dirname(directory) === directory) return "untracked";
-  }
-}
-
-/**
- * Reads the project's opt-in file.
- *
- * Exists because source code may be sent only from a project that opted in: nothing but
- * the boolean `"enabled": true` counts. Runs at turn end; called by `onStop`.
- *
- * Consent must be the user's own. A file created or changed after the session started
- * (`fresh`) could have been written by the agent, and so could any file in a session whose
- * start the plugin did not see (`unknown-start`). A file tracked by git (`tracked`) could
- * have arrived with someone else's repository, and when git cannot say (`unknown-tracking`)
- * that is not ruled out. None of these turns the project on.
- *
- * @param root - Absolute project root.
- * @param sessionStart - When the session began, in milliseconds. Anything that is not a
- *   finite number means the start is unknown. {@link OUTSIDE_SESSION} skips this check
- *   (the status command, which has no session).
- * @param checks - `git: false` skips the question to git, for a repeated read within one
- *   turn end whose first read already asked.
- * @returns `state`: `missing` (no file), `off` (valid JSON without `enabled: true`),
- *   `malformed` (with `error`), `unknown-start`, `fresh`, `tracked`, `unknown-tracking`,
- *   or `on` (with the `keep` globs).
- */
-export function readProjectFile(root, sessionStart, { git = true } = {}) {
+export function readProjectFile(root) {
   const file = join(root, PROJECT_FILE);
+  const malformed = (error) => ({ state: "malformed", keep: [], error });
   let text;
-  let changed;
   try {
     const stats = lstatSync(file);
-    // A link or a directory in the file's place is not the user's own statement
-    if (!stats.isFile()) return { state: "malformed", keep: [], error: "it must be a regular file, not a link" };
-    changed = Math.max(stats.mtimeMs, stats.ctimeMs);
+    // A link or a directory in the file's place protects nothing anyone can rely on
+    if (!stats.isFile()) return malformed("it must be a regular file, not a link");
+    // Read at every turn end, so a huge file would cost every turn
+    if (stats.size > MAX_PROJECT_FILE_BYTES) return malformed("it is larger than 64 KB");
     text = readFileSync(file, "utf8");
-  } catch {
-    return { state: "missing", keep: [] };
+  } catch (error) {
+    // No file protects nothing; a file that cannot be read may protect something
+    return error.code === "ENOENT" ? { state: "none", keep: [] } : malformed("it cannot be read");
   }
   let parsed;
   try {
     parsed = JSON.parse(text);
-  } catch (error) {
-    return { state: "malformed", keep: [], error: String(error.message) };
+  } catch {
+    return malformed("it is not valid JSON");
   }
   // Only a JSON object can carry settings
-  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-    return { state: "malformed", keep: [], error: "the file must hold a JSON object" };
-  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return malformed("the file must hold a JSON object");
   const keep = parsed.keep ?? [];
   // A keep list that is not a list of strings would silently protect nothing
-  if (!Array.isArray(keep) || keep.some((glob) => typeof glob !== "string")) {
-    return { state: "malformed", keep: [], error: '"keep" must be a list of strings' };
-  }
+  if (!Array.isArray(keep) || keep.some((glob) => typeof glob !== "string")) return malformed('"keep" must be a list of strings');
   // Only `**`, `*` and `?` are understood; another pattern would silently protect nothing
-  if (keep.some((glob) => /[{}[\]!]/.test(glob))) {
-    return { state: "malformed", keep: [], error: '"keep" globs may use only **, * and ?' };
-  }
-  // Valid JSON alone grants no consent
-  if (parsed.enabled !== true) return { state: "off", keep };
-  if (sessionStart !== OUTSIDE_SESSION) {
-    // The plugin did not see this session begin, so it cannot tell when the file appeared
-    if (!Number.isFinite(sessionStart)) return { state: "unknown-start", keep };
-    // Written during this session: possibly by the agent, so it counts from a new session
-    if (changed > sessionStart) return { state: "fresh", keep };
-  }
-  if (!git) return { state: "on", keep };
-  const tracking = gitTracking(root);
-  // Committed to the repository: possibly someone else's choice, not this user's
-  if (tracking === "tracked") return { state: "tracked", keep };
-  // git could not rule that out
-  if (tracking === "unknown") return { state: "unknown-tracking", keep };
-  return { state: "on", keep };
+  if (keep.some((glob) => /[{}[\]!]/.test(glob))) return malformed('"keep" globs may use only **, * and ?');
+  // Anything but `true` or nothing at all reads as a refusal
+  return { state: (parsed.enabled ?? true) === true ? "ok" : "off", keep };
 }

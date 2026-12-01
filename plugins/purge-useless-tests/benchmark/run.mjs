@@ -9,7 +9,8 @@
  * Needs AI_GATEWAY_API_KEY unless --dry-run. Sends each item's test file and subject to
  * the Vercel AI Gateway.
  */
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { DEFAULTS, GATEWAY_URL } from "../lib/config.mjs";
 import { buildInput, judge } from "../lib/judge.mjs";
 
@@ -45,6 +46,21 @@ export function tally(results, cutoff) {
   return counts;
 }
 
+/**
+ * Reads the cutoff from the command line.
+ *
+ * Exists because a cutoff that is not a number compares as false with every score, which
+ * would count every item as kept and make any model look safe. Called by {@link main}.
+ *
+ * @param value - The text given after `--cutoff`, or undefined when it was not given.
+ * @returns The cutoff, the plugin's default when none was given, or null when it is unusable.
+ */
+export function readCutoff(value) {
+  if (value === undefined) return DEFAULTS.cutoff;
+  const cutoff = value.trim() === "" ? Number.NaN : Number(value);
+  return cutoff > 0 && cutoff <= 1 ? cutoff : null;
+}
+
 /** Reads `--name value` from the command line. */
 function flag(args, name) {
   const at = args.indexOf(name);
@@ -57,7 +73,12 @@ async function main(args) {
   const smoke = args.includes("--smoke");
   const items = smoke ? allItems.slice(0, 2) : allItems;
   const models = smoke ? [DEFAULTS.model] : (flag(args, "--models")?.split(",") ?? CANDIDATE_MODELS);
-  const cutoff = Number(flag(args, "--cutoff") ?? DEFAULTS.cutoff);
+  const cutoff = readCutoff(args.includes("--cutoff") ? (flag(args, "--cutoff") ?? "") : undefined);
+  if (cutoff === null) {
+    console.error("--cutoff must be a number above 0 and at most 1.");
+    process.exitCode = 2;
+    return;
+  }
   console.log(`labels: ${labelledBy}`);
   console.log(`items: ${items.length} (${items.map((item) => `${item.id}=${item.label}`).join(", ")})`);
   console.log(`models: ${models.join(", ")}`);
@@ -85,5 +106,18 @@ async function main(args) {
   }
 }
 
+/**
+ * Says whether this file is the program being run, whatever path or link led to it.
+ *
+ * @returns False when another module imported it.
+ */
+function isProgram() {
+  try {
+    return process.argv[1] !== undefined && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
 // Run only as a script, so the test can import tally without starting a run
-if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) await main(process.argv.slice(2));
+if (isProgram()) await main(process.argv.slice(2));

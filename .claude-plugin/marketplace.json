@@ -36,7 +36,7 @@
     {
       "name": "purge-useless-tests",
       "source": "./plugins/purge-useless-tests",
-      "description": "At the end of a turn, asks Claude once to delete the test files it just created that a decision model finds low-value as a whole; opt-in per project, sends code to the Vercel AI Gateway"
+      "description": "At the end of a turn, asks Claude once to delete the test files it just created that a decision model finds low-value as a whole; off until you turn it on in a project, sends code to the Vercel AI Gateway"
     },
     {
       "name": "secret-guard",

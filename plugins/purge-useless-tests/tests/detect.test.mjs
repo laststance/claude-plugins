@@ -37,6 +37,39 @@ test("does not take source files with test-like letters in their name for tests"
   assert.deepEqual(results, [false, false, false, false]);
 });
 
+test("documents, data and helpers are not tests, whatever directory or name they have", () => {
+  // Arrange
+  const paths = ["tests/notes.md", "src/report.test.json", "src/a.test.snap", "tests/conftest.py", "spec/spec_helper_data.yml", "tests/support/database.rb", "tests/Dockerfile"];
+
+  // Act
+  const results = paths.map(isTestPath);
+
+  // Assert
+  assert.deepEqual(results, [false, false, false, false, false, false, false]);
+});
+
+test("a JavaScript, TypeScript or Rust file is a test by its directory alone", () => {
+  // Arrange
+  const paths = ["src/__tests__/parser.js", "test/parser.ts", "tests/parser.rs"];
+
+  // Act
+  const results = paths.map(isTestPath);
+
+  // Assert
+  assert.deepEqual(results, [true, true, true]);
+});
+
+test("a keep glob protects a file however its letters are cased or composed", () => {
+  // Arrange: é as one character in the glob, as e and an accent in the path
+  const composed = "caf\u00e9/**";
+  const decomposed = "cafe\u0301/menu.test.ts";
+
+  // Act / Assert
+  assert.equal(matchesGlob("test/contract/**", "Test/Contract/api.test.ts"), true);
+  assert.equal(matchesGlob("Test/Contract/**", "test/contract/api.test.ts"), true);
+  assert.equal(matchesGlob(composed, decomposed), true);
+});
+
 test("keep globs match whole paths with **, * and ?", () => {
   // Arrange / Act / Assert
   assert.equal(matchesGlob("test/contract/**", "test/contract/api/users.test.ts"), true);
@@ -49,15 +82,108 @@ test("keep globs match whole paths with **, * and ?", () => {
 test("a fixture without any test case is not treated as a test", () => {
   // Arrange
   const fixture = 'export const users = [{ id: 1, name: "Ada" }];\nexport const isSlug = (value) => /^[a-z-]+$/.test(value);\n';
-  const withCases = ['test("x", () => {})', "it.each([1])('x', () => {})", "def test_parse():\n    pass", "func TestParse(t *testing.T) {}", "@Test\nvoid parses() {}", "#[test]\nfn parses() {}", 'it "parses" do\nend', 'Deno.test("x", () => {})', 'QUnit.test("x", (assert) => {})'];
+  const withCases = [
+    ['test("x", () => {})', ".ts"],
+    ["it.each([1])('x', () => {})", ".js"],
+    ["describe('a', () => {\n  it(\n    `does ${thing(`x`)}`, () => {})\n})", ".tsx"],
+    ["def test_parse():\n    pass", ".py"],
+    ["func TestParse(t *testing.T) {}", ".go"],
+    ["@Test\nvoid parses() {}", ".java"],
+    ["#[test]\nfn parses() {}", ".rs"],
+    ["#[tokio::test]\nasync fn parses<'a>() {}", ".rs"],
+    ['it "parses" do\nend', ".rb"],
+    ['Deno.test("x", () => {})', ".ts"],
+    ['QUnit.test("x", (assert) => {})', ".js"],
+    ['const quote = /["\']/;\ntest("x", () => {})', ".js"],
+  ];
 
   // Act
-  const fixtureResult = hasTestCase(fixture);
-  const caseResults = withCases.map(hasTestCase);
+  const fixtureResult = hasTestCase(fixture, ".js");
+  const caseResults = withCases.map(([text, extension]) => hasTestCase(text, extension));
 
   // Assert
   assert.equal(fixtureResult, false);
-  assert.deepEqual(caseResults, [true, true, true, true, true, true, true, true, true]);
+  assert.deepEqual(caseResults, [true, true, true, true, true, true, true, true, true, true, true, true]);
+});
+
+test("words that look like a test case inside comments and texts do not make a file a test", () => {
+  // Arrange
+  const helpers = [
+    ["// Wrap it (and its children)\nexport const wrap = (node) => node;", ".ts"],
+    ['/* test("x", () => {}) */\nexport const a = 1;', ".js"],
+    ["export const help = \"write it('does x', run)\";", ".ts"],
+    ["export const sample = `\ntest('x', () => {})\n`;", ".js"],
+    ["# def test_parse(): the runner finds these\ndef load():\n    pass", ".py"],
+    ['"""\ndef test_parse():\n"""\ndef load():\n    pass', ".py"],
+    ["TEMPLATE = <<~SPEC\n  it \"parses\" do\nSPEC", ".rb"],
+    ['const RULE: &str = r"it \\"; // #[test]', ".rs"],
+  ];
+
+  // Act
+  const results = helpers.map(([text, extension]) => hasTestCase(text, extension));
+
+  // Assert
+  assert.deepEqual(results, [false, false, false, false, false, false, false, false]);
+});
+
+test("a helper that passes a title on to the runner is not a test", () => {
+  // Arrange
+  const helper = "export function eachRole(name, run) {\n  for (const role of roles) it(name, () => run(role));\n}\n";
+
+  // Act
+  const result = hasTestCase(helper, ".ts");
+
+  // Assert
+  assert.equal(result, false);
+});
+
+test("a file in a language whose comments are not known is kept rather than guessed at", () => {
+  // Arrange
+  const clojure = '; (test "x")\n(test "x")';
+
+  // Act
+  const result = hasTestCase(clojure, ".clj");
+
+  // Assert
+  assert.equal(result, false);
+});
+
+test("a Python test that imports a name from a package gets no local file with that name", () => {
+  // Arrange: lib/test_config.py tests vendor.config; a local config.py sits beside it
+  const root = project({ "lib/config.py": "x = 1\n", "lib/test_config.py": "" });
+  const texts = ["from vendor import config\n", "from vendor import (\n    other,\n    config as settings,\n)\n", "import vendor.config as settings\n"];
+
+  // Act
+  const subjects = texts.map((text) => findSubject(root, "lib/test_config.py", text, []));
+
+  // Assert
+  assert.deepEqual(subjects, [{ status: "ambiguous" }, { status: "ambiguous" }, { status: "ambiguous" }]);
+});
+
+test("a namesake in another language is never the code under test", () => {
+  // Arrange: beside the test, in the mirrored directory, and written by Claude this session
+  const root = project({ "lib/config.mjs": "export const a = 1;\n", "lib/test_config.py": "", "src/totals.go": "package totals\n", "tests/totals.test.ts": "", "app/invoiceTotals.rb": "x = 1\n", "checks/invoiceTotals.test.ts": "" });
+
+  // Act
+  const beside = findSubject(root, "lib/test_config.py", "def test_a():\n    pass\n", []);
+  const mirrored = findSubject(root, "tests/totals.test.ts", "test('x', () => {});", []);
+  const written = findSubject(root, "checks/invoiceTotals.test.ts", "test('x', () => {});", ["app/invoiceTotals.rb"]);
+
+  // Assert
+  assert.deepEqual([beside, mirrored, written], [{ status: "none" }, { status: "none" }, { status: "none" }]);
+});
+
+test("a test file of blank lines does not hold the turn up", () => {
+  // Arrange: a pattern that backtracks over line breaks needs minutes for this text
+  const root = project({ "a.test.py": "" });
+  const text = `${"\n".repeat(200000)}def test_a(): pass`;
+  const started = Date.now();
+
+  // Act
+  findSubject(root, "a.test.py", text, []);
+
+  // Assert
+  assert.equal(Date.now() - started < 2000, true);
 });
 
 test("derives the subject's name from each language's test file name", () => {
@@ -255,7 +381,7 @@ test("a data file Claude wrote this session is never the code under test, whatev
 test("key files and files without an extension are never the code under test", () => {
   // Arrange: a signing key and an extensionless file, each beside a test that shares its name
   const root = project({
-    "src/signing.p8": "-----BEGIN PRIVATE KEY-----\n",
+    "src/signing.p8": `${"-".repeat(5)}BEGIN PRIVATE KEY${"-".repeat(5)}\n`,
     "src/signing.test.ts": "",
     "src/deploy": "TOKEN=abc\n",
     "src/deploy.test.ts": "",

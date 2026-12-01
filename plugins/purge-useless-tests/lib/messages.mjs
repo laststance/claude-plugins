@@ -1,8 +1,9 @@
 /** Where every message code is explained. */
 export const MESSAGES_URL = "https://github.com/laststance/claude-plugins/tree/main/plugins/purge-useless-tests#messages";
 
-/** The one command that opts a project in without replacing an existing file. */
-export const OPT_IN_COMMAND = `[ -f .purge-useless-tests.json ] || echo '{"enabled": true}' > .purge-useless-tests.json`;
+/** The commands with which the user turns a project on and off, as Claude Code names them. */
+export const ON_COMMAND = "purge-useless-tests:on";
+export const OFF_COMMAND = "purge-useless-tests:off";
 
 /** What each purge question means, in the words shown beside a listed file. */
 const REASONS = Object.freeze({
@@ -33,8 +34,12 @@ function itemLine(item) {
  * it is a documented outcome that deliberately prints nothing.
  */
 export const MESSAGES = Object.freeze({
+  "PUT-ON": ({ root, refusedBy }) =>
+    `${PREFIX} (PUT-ON): on for ${root}. At the end of a turn in which Claude creates a test file, that file and the code it tests are sent to the Vercel AI Gateway. Type /${OFF_COMMAND} to turn it off.${refusedBy ? ` Nothing is checked for now: ${refusedBy} in this project refuses the plugin.` : ""}`,
+  "PUT-OFF": ({ root }) =>
+    `${PREFIX} (PUT-OFF): off for ${root}. Nothing is sent from it.`,
   "PUT-NOT-ENABLED": ({ count }) =>
-    `${PREFIX} (PUT-NOT-ENABLED): ${files(count)} not checked, because this project has not opted in. Checking sends each new test file and the code it tests to the Vercel AI Gateway. To opt in, run this yourself in the project root, keep the file out of git, and start a new session (resuming or continuing this one does not count): ${OPT_IN_COMMAND} (said once per project)`,
+    `${PREFIX} (PUT-NOT-ENABLED): ${files(count)} not checked, because you have not turned the plugin on for this project. Checking sends each new test file and the code it tests to the Vercel AI Gateway. To turn it on, type /${ON_COMMAND} (said once per project)`,
   "PUT-NO-KEY": ({ count }) =>
     `${PREFIX} (PUT-NO-KEY): ${files(count)} not checked, because no gateway key is set. Set the plugin option "gateway_api_key" or export AI_GATEWAY_API_KEY, then start a new session and ask for a fresh test file: files from this session are not checked again in a new one.`,
   "PUT-GATEWAY": ({ count, detail }) =>
@@ -45,17 +50,19 @@ export const MESSAGES = Object.freeze({
     `${PREFIX} (PUT-SKIPPED): ${files(count)} kept without checking (${reasons}).`,
   "PUT-KEPT": () => "",
   "PUT-STILL-THERE": ({ paths }) =>
-    `${PREFIX} (PUT-STILL-THERE): asked for removal but still present: ${paths.join(", ")}. Nothing more is asked for these files; delete them yourself if you agree.`,
+    `${PREFIX} (PUT-STILL-THERE): asked for removal but still present in the working tree or in git: ${paths.join(", ")}. Nothing more is asked for these files; remove them yourself if you agree.`,
   "PUT-INTERNAL": ({ detail }) =>
     `${PREFIX} (PUT-INTERNAL): the plugin failed and did nothing (${detail}). No file was checked or listed. Run /purge-useless-tests:status; if it happens again, report this line at https://github.com/laststance/claude-plugins/issues.`,
   "PUT-GUARD": () =>
-    `${PREFIX} (PUT-GUARD): .purge-useless-tests.json decides whether this project's code may be sent to an API, so only the user edits it, in their own terminal, before a new session starts. Ask the user to change it; do not write or run anything that touches it.`,
+    `${PREFIX} (PUT-GUARD): only the user turns this plugin on or off, by typing /${ON_COMMAND} or /${OFF_COMMAND} themselves, because it decides whether this project's code may be sent to an API. Tell them; do not run, write or imitate it.`,
   "PUT-REPORT": ({ items }) =>
     `${PREFIX} (PUT-REPORT): report mode. Would request deletion of:\n${items.map(itemLine).join("\n")}\nNo file was touched and nothing was asked of Claude.`,
   "PUT-CONFIG": ({ detail }) =>
-    `${PREFIX} (PUT-CONFIG): nothing was checked: ${detail}. A valid project file looks like {"enabled": true, "keep": ["test/contract/**"]}.`,
+    `${PREFIX} (PUT-CONFIG): nothing was checked: ${detail}.`,
+  "PUT-MODE": ({ mode }) =>
+    `${PREFIX} (PUT-MODE): the option "mode" is set to "${mode}", which is neither send-back nor report. It is treated as report: files are named to you and nothing is asked of Claude.`,
   "PUT-NODE": ({ version }) =>
-    `${PREFIX} (PUT-NODE): Node.js 20.3 or later is needed, found ${version}. Nothing was checked.`,
+    `${PREFIX} (PUT-NODE): Node.js 20.3 or later is needed to check files, found ${version}. Nothing was checked.`,
   "PUT-STATE": () =>
     `${PREFIX} (PUT-STATE): this session's record could not be read completely, so no file is checked in this session. Start a new session to check new test files.`,
   "PUT-SENDBACK": ({ items, root }) =>
