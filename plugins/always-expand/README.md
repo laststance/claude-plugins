@@ -43,9 +43,10 @@ When an organization's managed settings fix Verbose output, `/expand` says it co
 
 Turn the mod off in `/plugin` (or turn it off or uninstall it elsewhere and run `/reload-plugins`), and the rows `/expand` unfolded fold again. Verbose output is saved as off, and every session that has the mod loaded folds its own rows as it lets the mod go. Verbose output you turned on yourself in `/config` stays on.
 
-- This needs Claude Code 2.1.333 or later. Earlier versions do not tell a mod that it is being turned off.
-- A mod turned off while no session has it loaded cannot undo anything. Run `/expand` first, or turn **Verbose output** off in `/config` afterwards. What you choose in `/config` while the mod is off is not seen either: if Verbose output is still saved as on when the mod is turned on again, it counts as `/expand`'s.
-- Version 0.1.0 left Verbose output on when it was turned off. While it is on, Claude Code shows thinking and every tool call in full by itself, so other mods that show them seem to be still on too. Turn **Verbose output** off in `/config`.
+- This needs Claude Code 2.1.333 or later. Earlier versions do not tell a mod that it is being turned off, and no version does when an organization's policy or a crash takes the mod away.
+- A session also lets the mod go when the mod is turned off for one project only, or when `/cd` takes it to such a project. If you use the mod in some projects only, run `/expand` again where you want rows unfolded.
+- A mod turned off while no session has it loaded cannot undo anything. Run `/expand` first, or turn **Verbose output** off in `/config` afterwards. What you choose in `/config` while the mod is off is not seen: what `/expand` left to undo counts again when the mod is turned on.
+- Rows that version 0.1.0 unfolded are not undone, by 0.1.0 or a later version. While Verbose output is on, Claude Code shows thinking and every tool call in full by itself, so other mods that show them seem to be still on too. Run `/expand`, or turn **Verbose output** off in `/config`, once in each open session.
 
 ## Development
 

@@ -3,12 +3,16 @@ import type { EngineInterface, Register } from 'claude-code'
 import { EXPAND_COMMAND, EXPANDED_BY_MOD_KEY, VERBOSE_CONFIG_KEY } from './constants'
 
 /**
- * Whether this session's rows are unfolded because of `/expand`.
+ * Whether this session's rows are unfolded because of `/expand`, run in it or before it began.
  *
  * Kept per session because each session draws by its own copy of the setting, read as it starts: the saved setting and
- * its record, which all sessions share, say nothing about the rows of this one.
+ * its record, which all sessions share, say nothing about the rows of this one. Kept twice, because each copy survives
+ * what the other does not: this one /clear and /resume, the one at {@link UNFOLDED_HERE} a reload of the module.
  */
-const UNFOLDED_BY_MOD = { plugin: 'always-expand', key: 'isUnfoldedByMod' } as const
+let isUnfoldedHere = false
+
+/** Where the session holds {@link isUnfoldedHere} for a module that is loaded anew. */
+const UNFOLDED_HERE = { plugin: 'always-expand', key: 'isUnfoldedHere' } as const
 
 /** The `/expand` output line for each way a toggle can end. */
 type ToggleExpandResultText =
@@ -34,8 +38,8 @@ async function readIsExpanded($: EngineInterface): Promise<boolean> {
 }
 
 /**
- * Reads whether Verbose output is saved as on, whatever this session draws; called by {@link undoExpand} and
- * {@link adoptRecord}.
+ * Reads whether Verbose output is saved as on, whatever this session draws; called by {@link recordExpand} and
+ * {@link undoExpand}.
  *
  * @param $ - The engine interface, for `$.settings.read`.
  * @returns
@@ -51,6 +55,42 @@ async function readIsSavedOn($: EngineInterface): Promise<boolean> {
 }
 
 /**
+ * Records, before `/expand` unfolds rows, that turning the mod off has to fold them; called by {@link toggleExpand}.
+ *
+ * @param $ - The engine interface.
+ * @returns
+ * - the version of the record this call wrote
+ * - `undefined` when there was nothing to record: Verbose output is saved as on already, by `/expand` in another
+ *   session, which has recorded it, or by the person, whose choice it stays
+ * @example
+ * await recordExpand($) // Verbose output was off everywhere
+ * // => 1
+ */
+async function recordExpand($: EngineInterface): Promise<number | undefined> {
+  if (await readIsSavedOn($)) return undefined
+
+  const { isSet, version } = await $.store.set(EXPANDED_BY_MOD_KEY, true, { ifVersion: 0 })
+  // Not set: the record is there, of `/expand` in another session
+  return isSet ? version : undefined
+}
+
+/**
+ * Notes whether this session's rows are unfolded because of `/expand`; called by {@link toggleExpand},
+ * {@link forgetExpand} and the `session.start` hook of {@link register}.
+ *
+ * @param $ - The engine interface.
+ * @param isUnfolded - What to note.
+ * @returns Nothing.
+ * @example
+ * await markRows($, true) // `/expand` unfolded them
+ * // => turning the mod off folds them, even when another session has turned the saved setting off first
+ */
+async function markRows($: EngineInterface, isUnfolded: boolean): Promise<void> {
+  isUnfoldedHere = isUnfolded
+  await $.state.set(UNFOLDED_HERE, isUnfolded)
+}
+
+/**
  * Forgets that `/expand` unfolded rows, so turning the mod off has nothing to undo; called by {@link toggleExpand},
  * {@link undoExpand} and the `config.set` hook of {@link register}.
  *
@@ -61,8 +101,8 @@ async function readIsSavedOn($: EngineInterface): Promise<boolean> {
  * // => turning the mod off leaves it on
  */
 async function forgetExpand($: EngineInterface): Promise<void> {
+  await markRows($, false)
   await $.store.delete(EXPANDED_BY_MOD_KEY)
-  await $.state.set(UNFOLDED_BY_MOD, false)
 }
 
 /**
@@ -84,21 +124,19 @@ async function forgetExpand($: EngineInterface): Promise<void> {
 async function toggleExpand($: EngineInterface): Promise<ToggleExpandResultText> {
   const shouldExpand = !(await readIsExpanded($))
   // Recorded before the change: if recording fails, the setting is not left on with nothing to undo it
-  if (shouldExpand) await $.store.set(EXPANDED_BY_MOD_KEY, true)
+  const version = shouldExpand ? await recordExpand($) : undefined
 
   const written = await $.config.set({ key: VERBOSE_CONFIG_KEY, value: shouldExpand })
-  // A refused change leaves the rows as they were, and another mod may have changed the value on its way
-  const isExpanded = written.deny === undefined ? written.value === true : !shouldExpand
-  if (!isExpanded) await forgetExpand($)
-  // Rows that a refused fold leaves unfolded may be the person's own: only /expand's are recorded
-  if (isExpanded && shouldExpand) {
-    // Again: a session that started in between saw the record without its setting, and dropped it
-    await $.store.set(EXPANDED_BY_MOD_KEY, true)
-    await $.state.set(UNFOLDED_BY_MOD, true)
+  // Refused, or answered by another mod with a value of its own: the rows are as they were
+  if (written.deny !== undefined || written.value !== shouldExpand) {
+    // So is the record: what this call wrote goes, unless `/expand` in another session has written it since
+    if (version !== undefined) await $.store.delete(EXPANDED_BY_MOD_KEY, { ifVersion: version })
+    const reason = written.deny ?? `another mod keeps Verbose output ${shouldExpand ? 'off' : 'on'}.`
+    return `Could not turn always-expand ${shouldExpand ? 'on' : 'off'}: ${reason}`
   }
-  const failed = `Could not turn always-expand ${shouldExpand ? 'on' : 'off'}` as const
-  if (written.deny !== undefined) return `${failed}: ${written.deny}`
-  if (isExpanded !== shouldExpand) return `${failed}: another mod keeps Verbose output ${isExpanded ? 'on' : 'off'}.`
+  if (shouldExpand) await markRows($, true)
+  // The rows are folded even if the record cannot be deleted; turning the mod off then folds them once more
+  else await forgetExpand($).catch(() => undefined)
 
   return shouldExpand
     ? 'Always expand: on. Tool output and thinking are shown in full, as ctrl+o shows them.'
@@ -119,37 +157,17 @@ async function toggleExpand($: EngineInterface): Promise<ToggleExpandResultText>
  * // => /config shows Verbose output: false
  */
 async function undoExpand($: EngineInterface): Promise<void> {
-  const isRecorded = (await $.store.get(EXPANDED_BY_MOD_KEY)) === true
-  const { value: isUnfoldedHere = false } = await $.state.get(UNFOLDED_BY_MOD)
+  // A record that cannot be read is taken to be there if this session knows of it
+  const isRecorded = (await $.store.get(EXPANDED_BY_MOD_KEY).catch(() => isUnfoldedHere)) === true
   if (!isRecorded && !isUnfoldedHere) return
-  // Another session undid it or the person chose in /config there: saved as on now, it is the person's own
+  // Undone by another session, or changed there in /config: saved as on now, it is the person's own choice
   if (!isRecorded && (await readIsSavedOn($))) return
 
   // Written even if this session draws its rows folded: the saved setting is the one that outlives the mod
   const written = await $.config.set({ key: VERBOSE_CONFIG_KEY, value: false })
-  // Refused (a managed setting, for one): the record stays, so the mod can still undo it when it is on again
-  if (written.deny !== undefined) return
+  // Refused, or kept on by another mod: the record stays, so the mod can still undo it when it is on again
+  if (written.deny !== undefined || written.value === true) return
   await forgetExpand($)
-}
-
-/**
- * Takes over, as a session starts, what `/expand` did before it: run by the `session.start` hook of {@link register}.
- *
- * Exists because a session that starts with Verbose output saved as on draws its rows unfolded, and has to fold them
- * itself when the mod is turned off. A record without its setting is left over from a time when the mod was off.
- *
- * @param $ - The engine interface of the `session.start` hook.
- * @returns Nothing.
- * @example
- * await adoptRecord($) // `/expand` was run in an earlier session
- * // => turning the mod off folds this session's rows too
- */
-async function adoptRecord($: EngineInterface): Promise<void> {
-  if ((await $.store.get(EXPANDED_BY_MOD_KEY)) !== true) return
-
-  // The person folded the rows in /config while the mod was off: there is nothing left to undo
-  if (await readIsSavedOn($)) await $.state.set(UNFOLDED_BY_MOD, true)
-  else await $.store.delete(EXPANDED_BY_MOD_KEY)
 }
 
 /**
@@ -169,8 +187,10 @@ export const register: Register = on => {
       // Flipping a display setting touches nothing of the turn, so it need not wait for it
       immediate: true,
     })
-    // After the command: a store or a setting that cannot be read does not take `/expand` away
-    await adoptRecord($)
+    // After the command: a store that cannot be read does not take `/expand` away. A session that starts while the
+    // record is there draws its rows unfolded, and has to fold them itself when the mod is turned off
+    const isRecorded = (await $.store.get(EXPANDED_BY_MOD_KEY)) === true
+    await markRows($, isRecorded || (await $.state.get(UNFOLDED_HERE)).value === true)
 
     return next(e)
   }).catch(($, e, next) => next(e))
@@ -179,6 +199,9 @@ export const register: Register = on => {
     text: await toggleExpand($),
     // The model has no use for this line, so it stays out of requests
     isTextDisplayOnly: true,
+  })).catch(() => ({
+    text: 'Could not turn always-expand on or off: Claude Code could not read or write its settings or the mod\'s store.',
+    isTextDisplayOnly: true,
   }))
 
   // A change the person made in /config is theirs to keep: turning the mod off must not undo it
@@ -186,12 +209,15 @@ export const register: Register = on => {
     const result = await next(e)
     // `composer` is the person at the terminal, `bridge` a phone or the web. A write of this mod's own carries neither
     const isChosenByPerson = e.origin?.kind === 'composer' || e.origin?.kind === 'bridge'
-    if (isChosenByPerson && result.deny === undefined) await forgetExpand($)
+    // Refused, or answered by another mod with a value of its own: nothing was chosen
+    const isDone = result.deny === undefined && result.value === e.value
+    if (isChosenByPerson && isDone) await forgetExpand($)
 
     return result
   }).catch(($, e, next) => next(e))
 
-  // `unload` is raised for a mod turned off or uninstalled, never for a reload, an update or the end of the session
+  // `unload` is raised as the session lets the mod go: turned off, uninstalled, or moved (/cd) to a folder where it is
+  // off. Never for a reload, an update or the end of the session
   on('session.end', { reason: 'unload' }, async ($, e, next) => {
     await undoExpand($)
 
