@@ -25,7 +25,7 @@ From a shell:
 claude plugin install always-expand --marketplace laststance/claude-plugins
 ```
 
-Requires Claude Code 2.1.287 or later (tested with 2.1.333).
+Requires Claude Code 2.1.287 or later (tested with 2.1.333). Folding the rows when the mod is turned off needs 2.1.333.
 
 ## Usage
 
@@ -41,9 +41,10 @@ When an organization's managed settings fix Verbose output, `/expand` says it co
 
 ## Turning it off
 
-Turn the mod off in `/plugin` (or turn it off or uninstall it elsewhere and run `/reload-plugins`), and the rows `/expand` unfolded fold again. Verbose output you turned on yourself in `/config` stays on.
+Turn the mod off in `/plugin` (or turn it off or uninstall it elsewhere and run `/reload-plugins`), and the rows `/expand` unfolded fold again. Verbose output is saved as off, and every session that has the mod loaded folds its own rows as it lets the mod go. Verbose output you turned on yourself in `/config` stays on.
 
-- A mod turned off while no session has it loaded cannot undo anything. Run `/expand` first, or turn **Verbose output** off in `/config` afterwards.
+- This needs Claude Code 2.1.333 or later. Earlier versions do not tell a mod that it is being turned off.
+- A mod turned off while no session has it loaded cannot undo anything. Run `/expand` first, or turn **Verbose output** off in `/config` afterwards. What you choose in `/config` while the mod is off is not seen either: if Verbose output is still saved as on when the mod is turned on again, it counts as `/expand`'s.
 - Version 0.1.0 left Verbose output on when it was turned off. While it is on, Claude Code shows thinking and every tool call in full by itself, so other mods that show them seem to be still on too. Turn **Verbose output** off in `/config`.
 
 ## Development
