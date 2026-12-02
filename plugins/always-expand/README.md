@@ -35,7 +35,7 @@ Requires Claude Code 2.1.287 or later (tested with 2.1.334). Folding the rows wh
 
 ## How it works
 
-`/expand` flips Claude Code's own **Verbose output** setting (the `verbose` row of `/config`), which draws tool output and thinking in full. Because the setting is Claude Code's, the choice lasts across sessions until you run `/expand` again, and changing it in `/config` does the same thing. Verbose output can show a little more detail than tool output and thinking alone.
+`/expand` flips Claude Code's own **Verbose output** setting (the `verbose` row of `/config`), which draws tool output and thinking in full. Because the setting is Claude Code's, the choice lasts across sessions until you run `/expand` again or turn the mod off, and changing it in `/config` does the same thing. Verbose output can show a little more detail than tool output and thinking alone.
 
 When an organization's managed settings fix Verbose output, `/expand` says it could not change it, with the reason.
 
