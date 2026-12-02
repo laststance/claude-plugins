@@ -11,9 +11,10 @@ const PASSED_ON = ["PATH", "HOME", "USERPROFILE", "XDG_CONFIG_HOME", "SystemRoot
 /**
  * Asks git one question about a project.
  *
- * Exists so every question is asked the same careful way: without the hook's environment,
- * which holds the gateway key, and with the setting off that makes git run a program named
- * in the repository's own configuration. Called by {@link gitTracks} and {@link gitIgnored}.
+ * Exists so every question is asked the same careful way: never by a program called `git` that
+ * lies in the project, without the hook's environment, which holds the gateway key, and with
+ * the setting off that makes git run a program named in the repository's own configuration.
+ * Called by {@link gitTracks} and {@link gitIgnored}.
  *
  * @param root - Absolute project root.
  * @param args - The git command and its arguments.
@@ -27,6 +28,8 @@ function askGit(root, args, input = "") {
     if (typeof process.env[name] === "string") env[name] = process.env[name];
   }
   const result = spawnSync("git", ["-C", root, "-c", "core.fsmonitor=false", ...args], {
+    // Not the project: Windows looks for a program there first, and a relative PATH entry leads there
+    cwd: dirname(process.execPath),
     encoding: "utf8",
     env,
     input,

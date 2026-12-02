@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -77,6 +78,29 @@ test("keep globs match whole paths with **, * and ?", () => {
   assert.equal(matchesGlob("src/*.test.ts", "src/deep/a.test.ts"), false);
   assert.equal(matchesGlob("src/a?.test.ts", "src/ab.test.ts"), true);
   assert.equal(matchesGlob("src/a.test.ts", "src/axtest.ts"), false);
+  // `**/` is whole directories or none, `*` and `?` stop at a slash, and nothing may be left over
+  assert.equal(matchesGlob("src/**/a.test.ts", "src/a.test.ts"), true);
+  assert.equal(matchesGlob("src/**/a.test.ts", "src/b/c/a.test.ts"), true);
+  assert.equal(matchesGlob("src/**/a.test.ts", "src/ba.test.ts"), false);
+  assert.equal(matchesGlob("src?a.test.ts", "src/a.test.ts"), false);
+  assert.equal(matchesGlob("src/a", "src/a.test.ts"), false);
+  assert.equal(matchesGlob("a.test.ts", "src/a.test.ts"), false);
+  assert.equal(matchesGlob("**", "src/deep/a.test.ts"), true);
+  assert.equal(matchesGlob("src/**a.test.ts", "src/a.test.ts"), true);
+});
+
+test("a keep glob made to be slow cannot hold up the end of a turn", () => {
+  // Arrange: patterns a matcher that tries every way of dividing the path would need years for
+  const script = `import { matchesGlob } from ${JSON.stringify(new URL("../lib/detect.mjs", import.meta.url).href)};
+    const path = "a".repeat(200);
+    console.log(JSON.stringify(["**a".repeat(90) + "b", "*a".repeat(90) + "b", "**/".repeat(90) + "b", "**a".repeat(90)].map((glob) => matchesGlob(glob, path))));`;
+
+  // Act: in a process of its own, because a matcher that hangs cannot be interrupted from within
+  const { stdout, error } = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", timeout: 10000 });
+
+  // Assert
+  assert.equal(error, undefined);
+  assert.equal(stdout.trim(), "[false,false,false,true]");
 });
 
 test("a fixture without any test case is not treated as a test", () => {

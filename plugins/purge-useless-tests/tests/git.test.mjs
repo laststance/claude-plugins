@@ -111,6 +111,28 @@ test("git is asked without the plugin's key and without running a program the re
   assert.equal(existsSync(seen), false);
 });
 
+test("a program called git that lies in the project is never run, even when the PATH leads there", () => {
+  // Arrange: the hook runs in the project, and the PATH has an entry for "wherever I am"
+  const root = repository();
+  const seen = join(root, "seen.txt");
+  writeFileSync(join(root, "git"), `#!/bin/sh\necho ran >> '${seen}'\n`, { mode: 0o755 });
+  const path = process.env.PATH;
+  const before = process.cwd();
+  process.chdir(root);
+  process.env.PATH = `.:${path}`;
+
+  // Act
+  const tracked = gitTracks(root, "src/kept.test.ts");
+  const ignored = gitIgnored(root, ["src/kept.test.ts"]);
+  process.env.PATH = path;
+  process.chdir(before);
+
+  // Assert
+  assert.equal(existsSync(seen), false);
+  assert.equal(tracked, "yes");
+  assert.deepEqual([...ignored], []);
+});
+
 test("git is given no variable of the hook's environment beyond what it needs to run", () => {
   // Arrange: a stand-in for git that notes the names of the variables it was given
   const root = repository();

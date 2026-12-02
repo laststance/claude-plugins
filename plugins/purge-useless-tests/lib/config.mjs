@@ -7,6 +7,10 @@ export const PROJECT_FILE = ".purge-useless-tests.json";
 /** Largest project file, in bytes, that is read. */
 const MAX_PROJECT_FILE_BYTES = 64 * 1024;
 
+/** Most `keep` patterns a project file may hold, and the longest of them in characters. */
+const MAX_KEEP_GLOBS = 200;
+const MAX_KEEP_GLOB_CHARS = 300;
+
 /** The production decision route of the Vercel AI Gateway. */
 export const GATEWAY_URL = "https://ai-gateway.vercel.sh/v1/decisions";
 
@@ -145,6 +149,10 @@ export function readProjectFile(root) {
   const keep = parsed.keep ?? [];
   // A keep list that is not a list of strings would silently protect nothing
   if (!Array.isArray(keep) || keep.some((glob) => typeof glob !== "string")) return malformed('"keep" must be a list of strings');
+  // Every pattern is compared with every new test file at every turn end
+  if (keep.length > MAX_KEEP_GLOBS || keep.some((glob) => glob.length > MAX_KEEP_GLOB_CHARS)) {
+    return malformed(`"keep" may hold ${MAX_KEEP_GLOBS} patterns of ${MAX_KEEP_GLOB_CHARS} characters at most`);
+  }
   // Only `**`, `*` and `?` are understood; another pattern would silently protect nothing
   if (keep.some((glob) => /[{}[\]!]/.test(glob))) return malformed('"keep" globs may use only **, * and ?');
   // Anything but `true` or nothing at all reads as a refusal

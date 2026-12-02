@@ -142,25 +142,34 @@ export function isTestPath(path) {
  */
 export function matchesGlob(rawGlob, path) {
   // `./tests/**` and `tests/` mean what they look like
-  let glob = rawGlob.normalize("NFC").replace(/^\.\//, "");
+  let glob = rawGlob.normalize("NFC").replace(/^\.\//, "").toLowerCase();
   if (glob.endsWith("/")) glob += "**";
-  let pattern = "";
+  const text = path.normalize("NFC").toLowerCase();
+  // reached[n]: the pattern read so far can match exactly the first n characters. Every part of the pattern
+  // moves over the path once, so no pattern a project brings can make the turn end wait
+  let reached = Array.from({ length: text.length + 1 }, (_, count) => count === 0);
   for (let index = 0; index < glob.length; index += 1) {
+    // `**/` also matches no directory at all
+    const isDirectories = glob.startsWith("**/", index);
+    const isAnything = !isDirectories && glob.startsWith("**", index);
     const character = glob[index];
-    if (character === "*" && glob[index + 1] === "*") {
-      // `**/` also matches no directory at all
-      if (glob[index + 2] === "/") {
-        pattern += "(?:.*/)?";
-        index += 2;
-      } else {
-        pattern += ".*";
-        index += 1;
-      }
-    } else if (character === "*") pattern += "[^/]*";
-    else if (character === "?") pattern += "[^/]";
-    else pattern += character.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+    const next = new Array(text.length + 1).fill(false);
+    // Whether the pattern so far can end anywhere before the character at hand
+    let isOpen = false;
+    for (let count = 0; count <= text.length; count += 1) {
+      const last = text[count - 1];
+      if (isDirectories) next[count] = reached[count] || (last === "/" && isOpen);
+      else if (isAnything) next[count] = reached[count] || isOpen;
+      else if (character === "*") next[count] = reached[count] || (count > 0 && next[count - 1] && last !== "/");
+      else next[count] = count > 0 && reached[count - 1] && (character === "?" ? last !== "/" : last === character);
+      isOpen ||= reached[count];
+    }
+    reached = next;
+    // The signs already read as one part of the pattern
+    if (isDirectories) index += 2;
+    else if (isAnything) index += 1;
   }
-  return new RegExp(`^${pattern}$`, "si").test(path.normalize("NFC"));
+  return reached[text.length];
 }
 
 /**

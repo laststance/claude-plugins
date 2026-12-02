@@ -46,6 +46,25 @@ test("a project file that cannot be used is reported, not ignored", () => {
   ]);
 });
 
+test("a project file with more or longer keep patterns than a project needs is reported, not worked through at every turn end", () => {
+  // Arrange: one pattern too many, one character too many, and as much as is allowed
+  const roots = [
+    projectWith(JSON.stringify({ keep: Array.from({ length: 201 }, () => "a") })),
+    projectWith(JSON.stringify({ keep: ["a".repeat(301)] })),
+    projectWith(JSON.stringify({ keep: [...Array.from({ length: 199 }, () => "a"), "a".repeat(300)] })),
+  ];
+
+  // Act
+  const results = roots.map(readProjectFile);
+
+  // Assert
+  assert.deepEqual(results.map(({ state, error }) => [state, error]), [
+    ["malformed", '"keep" may hold 200 patterns of 300 characters at most'],
+    ["malformed", '"keep" may hold 200 patterns of 300 characters at most'],
+    ["ok", undefined],
+  ]);
+});
+
 test("options fall back to the plugin's own defaults when nothing is configured", () => {
   // Arrange
   const env = {};
