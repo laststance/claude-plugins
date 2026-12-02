@@ -1898,63 +1898,76 @@ describe('register', () => {
     expect([saved, row]).toEqual([true, true])
   })
 
-  test('a session that lets the mod go just after another one folds its rows, though its copy of the settings still says on', async ($, on) => {
-    // Arrange
-    mock.clock(on, { now: 1_764_590_400_000 })
-    // The record as every session sees it
-    let record: unknown
-    on('store.get', () => ({ value: record }))
-    on('store.set', (_, e) => {
-      record = e.value
-      return { value: undefined }
-    })
-    on('store.delete', () => {
-      record = undefined
-      return { value: undefined }
-    })
-    // What settings.json holds; this session's copy of it, which shows another session's write 1 to 1.5 s late; and what
-    // this session draws by, read as it starts
-    let saved = false
-    let cached = false
-    let row = false
-    on('session.start', (_, e) => ({ cwd: e.cwd }))
-    on('session.end', (_, e) => ({ sessionId: e.sessionId }))
-    on('command.register', (_, e) => ({ value: { command: e.name } }))
-    on('settings.read', (_, e) => ({ value: { verbose: e.source === 'user' ? cached : !cached } }))
-    on('config.list', () => ({
-      value: [
-        {
-          key: 'verbose',
-          label: 'Verbose output',
-          kind: 'boolean',
-          value: row,
-          provider: { plugin: 'engine', tier: 'core' },
-          isLocked: false,
-        },
-      ],
-    }))
-    on('config.set', (_, e) => {
-      saved = e.value === true
-      cached = saved
-      row = saved
-      return { value: e.value }
-    })
-    // /expand ran in an earlier session
-    record = true
-    saved = true
-    cached = true
-    row = true
-    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
-    // Another session let the mod go 300 ms ago and saved the setting as off, which this session's copy does not show yet
-    record = { foldedAt: 1_764_590_399_700 }
-    saved = false
+  // How long before the turn-off another session folded the rows, and the time it saved: this very instant, a moment, and the
+  // longest this session's copy of the settings lags
+  //
+  // Value: protects=a fold saved this very instant, or 1.5 s earlier (the longest the settings copy lags), still counts at turn-off;
+  // fails_when=the trust window starts after 0 ms or ends before 1.5 s, so a lagging copy passes the fold off as the person's;
+  // why_new=the window tests use folds of 300 and 500 ms, so a window of 600 ms, or one that skips the same instant, passes;
+  // seam=none; no_claim=the lag is a stale copy of the settings; the kit has no watcher with the real 1 to 1.5 s delay
+  for (const { foldAgeMs, foldedAt } of [
+    { foldAgeMs: 0, foldedAt: 1_764_590_400_000 },
+    { foldAgeMs: 300, foldedAt: 1_764_590_399_700 },
+    { foldAgeMs: 1_500, foldedAt: 1_764_590_398_500 },
+  ] as const) {
+    test(`a session that lets the mod go ${foldAgeMs} ms after another one folded the rows folds its own, though its copy of the settings still says on`, async ($, on) => {
+      // Arrange
+      mock.clock(on, { now: 1_764_590_400_000 })
+      // The record as every session sees it
+      let record: unknown
+      on('store.get', () => ({ value: record }))
+      on('store.set', (_, e) => {
+        record = e.value
+        return { value: undefined }
+      })
+      on('store.delete', () => {
+        record = undefined
+        return { value: undefined }
+      })
+      // What settings.json holds; this session's copy of it, which shows another session's write 1 to 1.5 s late; and what
+      // this session draws by, read as it starts
+      let saved = false
+      let cached = false
+      let row = false
+      on('session.start', (_, e) => ({ cwd: e.cwd }))
+      on('session.end', (_, e) => ({ sessionId: e.sessionId }))
+      on('command.register', (_, e) => ({ value: { command: e.name } }))
+      on('settings.read', (_, e) => ({ value: { verbose: e.source === 'user' ? cached : !cached } }))
+      on('config.list', () => ({
+        value: [
+          {
+            key: 'verbose',
+            label: 'Verbose output',
+            kind: 'boolean',
+            value: row,
+            provider: { plugin: 'engine', tier: 'core' },
+            isLocked: false,
+          },
+        ],
+      }))
+      on('config.set', (_, e) => {
+        saved = e.value === true
+        cached = saved
+        row = saved
+        return { value: e.value }
+      })
+      // /expand ran in an earlier session
+      record = true
+      saved = true
+      cached = true
+      row = true
+      await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+      // Another session let the mod go just before and saved the setting as off, which this session's copy does not show yet
+      record = { foldedAt }
+      saved = false
 
-    // Act
-    await $.session.end({ reason: 'unload', sessionId: 'session-1', resume: { id: 'session-1' } })
+      // Act
+      await $.session.end({ reason: 'unload', sessionId: 'session-1', resume: { id: 'session-1' } })
 
-    // Assert
-    expect([saved, row]).toEqual([false, false])
-  })
+      // Assert
+      expect([saved, row]).toEqual([false, false])
+    })
+  }
 
   test('turning the mod off leaves Verbose output on when the person turned it on more than a few seconds after another session folded the rows', async ($, on) => {
     // Arrange
@@ -2646,5 +2659,251 @@ describe('register', () => {
     // Assert
     expect(record).toEqual({ foldedAt: 1_764_590_400_000, isPersons: true })
     expect([saved, row]).toEqual([false, false])
+  })
+
+  // Value: protects=turning the mod off in a session that started after /expand folded the rows writes nothing and says nothing;
+  // fails_when=a fold record at session start counts as unfolded rows, so the turn-off saves Verbose output off again;
+  // why_new=no test starts a session on a fold record and then turns the mod off; those that start on a record use /expand's true;
+  // seam=none; no_claim=the kit stands in for the engine's settings and the plugin store, not for a real session start
+  test('turning the mod off in a session that started after /expand folded the rows leaves Verbose output alone', async ($, on) => {
+    // Arrange
+    mock.clock(on, { now: 1_764_590_400_000 })
+    // /expand folded the rows a minute ago, in an earlier session
+    let record: unknown = { foldedAt: 1_764_590_340_000 }
+    on('store.get', () => ({ value: record }))
+    on('store.set', (_, e) => {
+      record = e.value
+      return { value: undefined }
+    })
+    on('store.delete', () => {
+      record = undefined
+      return { value: undefined }
+    })
+    const transcriptLines: string[] = []
+    on('ui.log', (_, e) => {
+      transcriptLines.push(e.text)
+      return { value: undefined }
+    })
+    // What settings.json holds, and what this session draws by: its own copy, read as it starts
+    let saved = false
+    let row = false
+    const configWrites: unknown[] = []
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    on('session.end', (_, e) => ({ sessionId: e.sessionId }))
+    on('command.register', (_, e) => ({ value: { command: e.name } }))
+    on('settings.read', (_, e) => ({ value: { verbose: e.source === 'user' ? saved : !saved } }))
+    on('config.list', () => ({
+      value: [
+        {
+          key: 'verbose',
+          label: 'Verbose output',
+          kind: 'boolean',
+          value: row,
+          provider: { plugin: 'engine', tier: 'core' },
+          isLocked: false,
+        },
+      ],
+    }))
+    on('config.set', (_, e) => {
+      configWrites.push(e.value)
+      saved = e.value === true
+      row = saved
+      return { value: e.value }
+    })
+    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+
+    // Act
+    await $.session.end({ reason: 'unload', sessionId: 'session-1', resume: { id: 'session-1' } })
+
+    // Assert
+    expect(configWrites).toEqual([])
+    expect(transcriptLines).toEqual([])
+  })
+
+  // Value: protects=/expand run just after the mod was turned off is still undone when it is turned off again;
+  // fails_when=the turn-off deletes its fold record or saves a wrong time, so a lagging copy passes the rows off as the person's;
+  // why_new=the lagging-copy tests write the fold record by hand, so a turn-off that saves none, or a wrong one, still passes;
+  // seam=none; no_claim=one mod instance plays both sessions; the settings lag of 1 to 1.5 s is stood in by a stale copy
+  test('/expand right after the mod was turned off is still undone when it is turned off again', async ($, on) => {
+    // Arrange
+    const clock = mock.clock(on, { now: 1_764_590_400_000 })
+    // The record as every session sees it
+    let record: unknown
+    on('store.get', () => ({ value: record }))
+    on('store.set', (_, e) => {
+      record = e.value
+      return { value: undefined }
+    })
+    on('store.delete', () => {
+      record = undefined
+      return { value: undefined }
+    })
+    // What settings.json holds; this session's copy of it, which shows another session's write 1 to 1.5 s late; and what
+    // this session draws by, read as it starts
+    let saved = false
+    let cached = false
+    let row = false
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    on('session.end', (_, e) => ({ sessionId: e.sessionId }))
+    on('command.register', (_, e) => ({ value: { command: e.name } }))
+    on('settings.read', (_, e) => ({ value: { verbose: e.source === 'user' ? cached : !cached } }))
+    on('config.list', () => ({
+      value: [
+        {
+          key: 'verbose',
+          label: 'Verbose output',
+          kind: 'boolean',
+          value: row,
+          provider: { plugin: 'engine', tier: 'core' },
+          isLocked: false,
+        },
+      ],
+    }))
+    on('config.set', (_, e) => {
+      saved = e.value === true
+      cached = saved
+      row = saved
+      return { value: e.value }
+    })
+    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+    // /expand unfolds the rows
+    await $.command.run({
+      command: 'expand',
+      args: '',
+      origin: { kind: 'composer' },
+      presentation: { isFullscreen: false, columns: 120 },
+    })
+    // The mod is turned off: the rows fold, and the fold is saved
+    await $.session.end({ reason: 'unload', sessionId: 'session-1', resume: { id: 'session-1' } })
+    // Another session's copy of the settings still shows what they were before that write, 500 ms on
+    cached = true
+    await clock.advance(500)
+    // /expand in that session unfolds its rows
+    await $.command.run({
+      command: 'expand',
+      args: '',
+      origin: { kind: 'composer' },
+      presentation: { isFullscreen: false, columns: 120 },
+    })
+    // The mod is turned off there a minute later
+    await clock.advance(60_000)
+
+    // Act
+    await $.session.end({ reason: 'unload', sessionId: 'session-2', resume: { id: 'session-2' } })
+
+    // Assert
+    expect([saved, row]).toEqual([false, false])
+  })
+
+  // Value: protects=turning the mod off says in the transcript, and why, when another mod keeps Verbose output on;
+  // fails_when=the kept-on ending logs no line, or a line without the reason, so the rows stay unfolded without a word;
+  // why_new=the transcript lines tested are for a refused or a failed write; the kept-on cases only check the writes;
+  // seam=none; no_claim=the kit stands in for the other mod and the transcript, not for how the engine shows the line
+  test('turning the mod off says in the transcript when another mod keeps Verbose output on', async ($, on) => {
+    // Arrange
+    mock.clock(on)
+    mock.store(on)
+    const transcriptLines: string[] = []
+    on('ui.log', (_, e) => {
+      transcriptLines.push(e.text)
+      return { value: undefined }
+    })
+    // What settings.json holds, and what this session draws by: its own copy, read as it starts
+    let saved = false
+    let row = false
+    let isKeptOn = false
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    on('session.end', (_, e) => ({ sessionId: e.sessionId }))
+    on('command.register', (_, e) => ({ value: { command: e.name } }))
+    on('settings.read', (_, e) => ({ value: { verbose: e.source === 'user' ? saved : !saved } }))
+    on('config.list', () => ({
+      value: [
+        {
+          key: 'verbose',
+          label: 'Verbose output',
+          kind: 'boolean',
+          value: row,
+          provider: { plugin: 'engine', tier: 'core' },
+          isLocked: false,
+        },
+      ],
+    }))
+    on('config.set', (_, e) => {
+      // Another mod answers with a value of its own
+      saved = isKeptOn || e.value === true
+      row = saved
+      return { value: saved }
+    })
+    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+    await $.command.run({
+      command: 'expand',
+      args: '',
+      origin: { kind: 'composer' },
+      presentation: { isFullscreen: false, columns: 120 },
+    })
+    isKeptOn = true
+
+    // Act
+    await $.session.end({ reason: 'unload', sessionId: 'session-1', resume: { id: 'session-1' } })
+
+    // Assert
+    expect(transcriptLines).toEqual([
+      'always-expand could not fold the rows /expand unfolded (another mod keeps Verbose output on). Turn Verbose output off in /config to fold them.',
+    ])
+    expect([saved, row]).toEqual([true, true])
+  })
+
+  // Value: protects=the engine still sees a session's start and its end when the mod handles them;
+  // fails_when=the session.start or session.end hook answers for the engine instead of handing its event on to it;
+  // why_new=no test checks that the engine's session.start and session.end handlers run; the tests only read the mod's own writes;
+  // seam=none; no_claim=the kit's stand-ins play the engine; its real start and teardown, and their order, are not shown
+  test('the engine still sees a session start and the unload when the mod handles them', async ($, on) => {
+    // Arrange
+    mock.clock(on)
+    mock.store(on)
+    const engineEvents: string[] = []
+    // What settings.json holds, and what this session draws by: its own copy, read as it starts
+    let saved = false
+    let row = false
+    on('session.start', (_, e) => {
+      engineEvents.push('session.start')
+      return { cwd: e.cwd }
+    })
+    on('session.end', (_, e) => {
+      engineEvents.push(`session.end ${e.sessionId}`)
+      return { sessionId: e.sessionId }
+    })
+    on('command.register', (_, e) => ({ value: { command: e.name } }))
+    on('settings.read', (_, e) => ({ value: { verbose: e.source === 'user' ? saved : !saved } }))
+    on('config.list', () => ({
+      value: [
+        {
+          key: 'verbose',
+          label: 'Verbose output',
+          kind: 'boolean',
+          value: row,
+          provider: { plugin: 'engine', tier: 'core' },
+          isLocked: false,
+        },
+      ],
+    }))
+    on('config.set', (_, e) => {
+      saved = e.value === true
+      row = saved
+      return { value: e.value }
+    })
+    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+    await $.command.run({
+      command: 'expand',
+      args: '',
+      origin: { kind: 'composer' },
+      presentation: { isFullscreen: false, columns: 120 },
+    })
+
+    // Act
+    await $.session.end({ reason: 'unload', sessionId: 'session-1', resume: { id: 'session-1' } })
+
+    // Assert
+    expect(engineEvents).toEqual(['session.start', 'session.end session-1'])
   })
 })
