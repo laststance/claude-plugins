@@ -2367,3 +2367,41 @@ test("the status text shows a planted snapshot without control characters, and a
   assert.match(shown.output.stopReason, /last outcome: line one\?line two/);
   assert.match(unreadable.output.stopReason, /hooks: no turn has ended in this project/);
 });
+
+// Value: protects=a request is not sent when the user turns the plugin off, or protects the file, while git is being asked just before it;
+//   fails_when=the consent and the keep patterns are read before the question to git only, and a request starts after the user's word changed;
+//   why_new=the existing tests change the user's word while a request is being answered, or before git is asked, never in between;
+//   seam=none;
+//   no_claim=how long git takes in a real project (a stand-in git waits for the change)
+test("a file the user protects while git is being asked just before its request is not sent", async (t) => {
+  // Arrange: a git that answers at once the first time and waits the second time, while the user's file is written
+  const gateway = await startGateway();
+  t.after(gateway.close);
+  const world = setup();
+  spawnSync("git", ["init", "-q"], { cwd: world.root });
+  await agentWrites(world, "src/isBoolean.ts", IS_BOOLEAN);
+  await agentWrites(world, "src/isBoolean.test.ts", IS_BOOLEAN_TEST);
+  const real = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
+  const bin = mkdtempSync(join(tmpdir(), "put-slow-git-"));
+  const counter = join(bin, "count");
+  const signal = join(bin, "asked-again");
+  const script = [
+    "#!/bin/sh",
+    `n=$(cat '${counter}' 2>/dev/null || echo 0)`,
+    `echo $((n+1)) > '${counter}'`,
+    `if [ "$n" -ge 1 ]; then touch '${signal}'; sleep 1; fi`,
+    `exec '${real}' "$@"`,
+    "",
+  ].join("\n");
+  writeFileSync(join(bin, "git"), script, { mode: 0o755 });
+
+  // Act
+  const turnEnd = turnEnds(world, { PURGE_USELESS_TESTS_GATEWAY_URL: gateway.url, PATH: `${bin}:${process.env.PATH}` });
+  await until(() => existsSync(signal));
+  writeFileSync(join(world.root, ".purge-useless-tests.json"), JSON.stringify({ keep: ["src/*.test.ts"] }));
+  const result = await turnEnd;
+
+  // Assert
+  assert.equal(gateway.requests.length, 0);
+  assert.match(result.output.systemMessage, /^purge-useless-tests \(PUT-SKIPPED\): 1 new test file kept without checking \(1 turned off or protected during the check\)\./);
+});

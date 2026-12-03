@@ -7,8 +7,8 @@ const NAMES_THE_RECORDS = /purge-useless-tests[\w@.-]{0,80}["']?[\\/]+["']?conse
 /** A word that is one part of a path: `consent`, `consent/x`, `data/consent`. */
 const CONSENT_PATH_PART = /(?:^|[\\/])consent(?:[\\/]|$)/i;
 
-/** The plugin's own code that writes the record of your word, named in the code a command hands to an interpreter. */
-const CONSENT_API = /consent\.mjs|\bturn(?:On|Off)\b|\bonUserPromptExpansion\b/;
+/** The plugin's own code that writes the record of your word (`lib/consent.mjs`, `lib/hooks.mjs`), named in the code a command hands to an interpreter. */
+const CONSENT_API = /(?<![\w-])consent\.mjs|(?<![\w-])lib\/hooks\.mjs|\bonUserPromptExpansion\b/;
 
 /** The field of the event Claude Code raises for a typed command, written out as JSON, a dictionary or an object. */
 const WRITES_THE_EVENT = /hook_event_name\W{1,40}UserPromptExpansion/i;
@@ -26,13 +26,13 @@ const FEEDS_INPUT = (word) => word === "<<<" || word === "<()" || word === "/dev
  * `claude` started as a program in the code a command hands to an interpreter: `claude -p`, `claude /purge-...`,
  * `"claude", "-p"`. The word in prose (`Type it in Claude Code`) is not a start.
  */
-const CLAUDE_AS_COMMAND = /(?<![\w.@/\\-])claude(?:-code)?["'`,\s\[\]()]+(?:-[A-Za-z-]|\/purge-useless-tests|\\?["'`]\/purge-useless-tests)/i;
+const CLAUDE_AS_COMMAND = /(?<![\w.@-])claude(?:-code)?["'`,\s\[\]()]+(?:-[A-Za-z-]|\/purge-useless-tests|\\?["'`]\/purge-useless-tests)/i;
 
 /** This plugin's own script or event, named in the code a command hands to an interpreter. */
 const PLUGIN_IN_CODE = /cli\.mjs|UserPromptExpansion/;
 
 /** The word `claude` standing alone in the code a command hands to an interpreter. */
-const CLAUDE_IN_CODE = /(?<![\w.@/\\-])claude(?:-code)?(?![\w-]|\.md\b)/i;
+const CLAUDE_IN_CODE = /(?<![\w.@-])claude(?:-code)?(?![\w-]|\.md\b|\.ai\b|[\\/])/i;
 
 /** Words that open a command without being one: `if x; then claude ...`, `! claude ...`. */
 const KEYWORDS = new Set(["!", "{", "}", "if", "then", "else", "elif", "while", "until", "do", "coproc"]);
@@ -394,6 +394,17 @@ function programName(word) {
 }
 
 /**
+ * Says whether a word is the program `claude` or this plugin's script, by the last part of its path.
+ *
+ * @param word - A word of a command.
+ * @returns True for `claude`, `/usr/local/bin/claude` and `claude.exe`, not for `/home/me/claude/notes`.
+ */
+function isTheProgram(word) {
+  const name = programName(word);
+  return CLAUDE_NAME.test(name) || name === "cli.mjs";
+}
+
+/**
  * Says whether a word names Claude Code or this plugin's own script, by any part of its path.
  *
  * @param word - A program or script path, or a package name such as `@anthropic-ai/claude-code`.
@@ -513,11 +524,11 @@ function startsTheProgram(words, raw, mayHandOver = true) {
   // `git` and `gh` take the words of a message, a title, a body or a search as text; every other word may be run (`bisect run`, `rebase -x`, `-c core.pager=`, an alias)
   if (name === "git" || name === "gh" || name === "glab") {
     const rest = later.filter((word, at) => !INERT_OPTIONS.has(word) && !INERT_OPTION_WITH_VALUE.test(word) && !(at > 0 && INERT_OPTIONS.has(later[at - 1])));
-    return rest.some((word) => namesTheProgram(word) || CLAUDE_IN_CODE.test(word));
+    return rest.some((word) => isTheProgram(word) || CLAUDE_IN_CODE.test(word));
   }
   if (TEXT_ONLY.has(name)) return false;
-  // Any other program may run a word it is given
-  return later.some((word) => namesTheProgram(word) || CLAUDE_IN_CODE.test(word));
+  // Any other program may run a word it is given: a word that is the program, or a command line that starts it
+  return later.some((word) => isTheProgram(word) || CLAUDE_IN_CODE.test(word));
 }
 
 /**

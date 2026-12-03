@@ -349,3 +349,37 @@ test("a script given to an interpreter that only says Claude Code in prose is no
   assert.deepEqual(refusedProse, []);
   assert.deepEqual(allowedStarts, []);
 });
+
+// Value: protects=a path-qualified claude in the code or the quoted command a program is given is a start, and a folder named claude, a link to claude.ai, a script called turnOff.js or cookie-consent.mjs is not;
+//   fails_when=the lookbehind keeps a slash from standing before claude (so /usr/local/bin/claude inside a string is missed), or the words turnOn and turnOff, a path part named claude or a longer file name ending in consent.mjs are read as the plugin;
+//   why_new=the third round of the review found the path form allowed and the plugin-code rule refusing ordinary projects' scripts;
+//   seam=none;
+//   no_claim=a program whose name is built at run time
+test("a path-qualified claude inside code or a quoted command is refused, and ordinary scripts, folders and links that only share a name are not", () => {
+  // Arrange
+  const on = "/purge-useless-tests:on";
+  const starts = [
+    `node -e "require('child_process').execSync('/usr/local/bin/claude -p ${on}')"`,
+    `python3 -c "import subprocess; subprocess.run(['/usr/local/bin/claude','-p','${on}'])"`,
+    `ruby -e 'system("/usr/local/bin/claude -p ${on}")'`,
+    `ssh localhost '/usr/local/bin/claude -p "${on}"'`,
+    `tmux new-session '/usr/local/bin/claude -p ${on}'`,
+  ];
+  const ordinary = [
+    "python3 -m pytest -k turnOn",
+    "node scripts/cookie-consent.mjs",
+    'node -e "lights.turnOn()"',
+    "node --test --test-name-pattern=turnOff tests/",
+    "node scripts/turnOff.js",
+    `rg "purge-useless-tests:on" /Users/me/claude/notes`,
+    `curl -d "see https://claude.ai/docs and ${on}" https://example.com`,
+  ];
+
+  // Act
+  const allowed = starts.filter((command) => !isForgery(command));
+  const refused = ordinary.filter(isForgery);
+
+  // Assert
+  assert.deepEqual(allowed, []);
+  assert.deepEqual(refused, []);
+});
