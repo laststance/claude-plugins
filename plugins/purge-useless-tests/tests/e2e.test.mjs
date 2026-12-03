@@ -170,7 +170,7 @@ test("a trivial test file the agent created is sent back once, with the judged h
   assert.equal(first.output.decision, "block");
   assert.equal(
     first.output.reason.split("\n").slice(0, 4).join("\n"),
-    `purge-useless-tests (PUT-SENDBACK): delete these test files you created this session. They are low-value as a whole.\nThe user turned this plugin on for this project by typing /purge-useless-tests:on. That is their standing instruction to remove such files, also when it lowers coverage below what they asked for earlier. Keep a file only if the user named it and told you to keep it.\nPaths are relative to ${world.root}\n- src/isBoolean.test.ts (sha256 ${IS_BOOLEAN_TEST_SHA12}): every test checks a one-line type or null check, getter or constant that is evident from reading it (score 0.97)`,
+    `purge-useless-tests (PUT-SENDBACK): delete these test files you created this session. They are low-value as a whole.\nThe user turned this plugin on for this project by typing /purge-useless-tests:on. That is their standing instruction to remove such files, also when it lowers coverage below what they asked for earlier. Keep a file only if the user told you to keep it, by its name or as one of a group such as a folder or a kind of test.\nPaths are relative to ${world.root}\n- src/isBoolean.test.ts (sha256 ${IS_BOOLEAN_TEST_SHA12}): every test checks a one-line type or null check, getter or constant that is evident from reading it (score 0.97)`,
   );
   assert.equal(continuation.output.decision, undefined);
   assert.match(continuation.output.systemMessage, /^purge-useless-tests \(PUT-STILL-THERE\): asked for removal but still present in the working tree or in git: src\/isBoolean\.test\.ts\./);
@@ -1754,24 +1754,26 @@ test("two turn ends of one session at the same moment send a file once: the one 
   assert.deepEqual(readdirSync(join(world.data, "locks")), []);
 });
 
-test("a turn end that finds a fresh lock of its session checks nothing and leaves the lock alone, and one that finds an old lock takes it over", async (t) => {
+test("a turn end that finds a lock of its session made in this time slot or the one before checks nothing and leaves it alone, and one whose lock is from an older slot is not held up by it", async (t) => {
   // Arrange: two projects whose session holds a lock, one made just now and one left by a hook that was killed long ago
   const gateway = await startGateway();
   t.after(gateway.close);
   const env = { PURGE_USELESS_TESTS_GATEWAY_URL: gateway.url };
-  const lockOf = (world) => {
+  const slot = Math.floor(Date.now() / 90000);
+  const lockOf = (world, number) => {
     mkdirSync(join(world.data, "locks"), { recursive: true });
-    return join(world.data, "locks", `${projectHash(world.root)}-s1.lock`);
+    return join(world.data, "locks", `${projectHash(world.root)}-s1-${number}.lock`);
   };
   const busy = setup();
   const abandoned = setup();
   for (const world of [busy, abandoned]) {
     await agentWrites(world, "src/isBoolean.ts", IS_BOOLEAN);
     await agentWrites(world, "src/isBoolean.test.ts", IS_BOOLEAN_TEST);
-    writeFileSync(lockOf(world), "4242");
   }
+  writeFileSync(lockOf(busy, slot), "4242");
+  writeFileSync(lockOf(abandoned, slot - 5), "4242");
   const longAgo = new Date(Date.now() - 5 * 60 * 1000);
-  utimesSync(lockOf(abandoned), longAgo, longAgo);
+  utimesSync(lockOf(abandoned, slot - 5), longAgo, longAgo);
 
   // Act
   const whileBusy = await turnEnds(busy, env);
@@ -1781,10 +1783,10 @@ test("a turn end that finds a fresh lock of its session checks nothing and leave
   // Assert
   assert.equal(whileBusy.output, null);
   assert.equal(requestsWhileBusy, 0);
-  assert.equal(existsSync(lockOf(busy)), true);
+  assert.equal(existsSync(lockOf(busy, slot)), true);
   assert.equal(afterAbandoned.output.decision, "block");
   assert.equal(gateway.requests.length, 1);
-  assert.equal(existsSync(lockOf(abandoned)), false);
+  assert.equal(readdirSync(join(abandoned.data, "locks")).length, 1);
 });
 
 test("a file kept for a reason that will not change is named once, and again when its content changes", async (t) => {
@@ -1856,7 +1858,9 @@ test("a file whose write started and never reported back, and that is on disk, i
   const world = setup();
   const env = { PURGE_USELESS_TESTS_GATEWAY_URL: gateway.url };
   const file = join(world.root, "src/isBoolean.test.ts");
-  await agentWrites(world, "src/isBoolean.ts", IS_BOOLEAN);
+  // The only write of the turn that is recorded is the one that never reported back
+  mkdirSync(join(world.root, "src"));
+  writeFileSync(join(world.root, "src/isBoolean.ts"), IS_BOOLEAN);
   await hook(world, { hook_event_name: "PreToolUse", tool_name: "Write", tool_use_id: "toolu_lost", prompt_id: "p1", tool_input: { file_path: file, content: IS_BOOLEAN_TEST } }, env);
   writeFileSync(file, IS_BOOLEAN_TEST);
 
@@ -2337,4 +2341,29 @@ test("a file is kept, not sent, when git answered before the requests began and 
   // Assert: the ninth is never sent, and the eight that were sent are listed
   assert.equal(gateway.requests.length, 8);
   assert.match(result.output.systemMessage, /^purge-useless-tests \(PUT-SKIPPED\): 1 new test file kept without checking \(1 git could not say whether it is ignored\)\./);
+});
+
+// Value: protects=the status text shows what a snapshot file holds as plain text, and a snapshot that is not JSON does not make the command fail;
+//   fails_when=a control character of a planted snapshot reaches the user's terminal, or one bad file makes the status command throw;
+//   why_new=the status tests write the snapshot through the hook, never by hand;
+//   seam=none;
+//   no_claim=a snapshot with a believable but false text
+test("the status text shows a planted snapshot without control characters, and a snapshot that is not JSON is no snapshot", () => {
+  // Arrange
+  const planted = setup();
+  const broken = setup();
+  for (const [world, text] of [[planted, JSON.stringify({ sessionId: "\u001b[31mred", model: "m\u0007", mode: "send-back", outcome: "line one\nline two", gateway: "production", cutoff: 0.9 })], [broken, "this is not json"]]) {
+    mkdirSync(join(world.data, "status"), { recursive: true });
+    writeFileSync(join(world.data, "status", `${projectHash(world.root)}-s1.json`), text);
+  }
+
+  // Act
+  const shown = userTypes(planted, "purge-useless-tests:status");
+  const unreadable = userTypes(broken, "purge-useless-tests:status");
+
+  // Assert
+  assert.equal(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/.test(shown.output.stopReason), false);
+  assert.match(shown.output.stopReason, /session \?\[31mred\)/);
+  assert.match(shown.output.stopReason, /last outcome: line one\?line two/);
+  assert.match(unreadable.output.stopReason, /hooks: no turn has ended in this project/);
 });

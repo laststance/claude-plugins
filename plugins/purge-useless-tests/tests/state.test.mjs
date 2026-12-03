@@ -474,30 +474,52 @@ test("a file that was there when the retry of a failed write began is not the ag
   assert.equal(stillAbsent.created, true);
 });
 
-// Value: protects=a hook that took longer than the stale limit cannot release the lock of the hook that took over, and only one of two hooks takes over a stale lock;
-//   fails_when=release deletes whatever file stands at the path, or the takeover deletes a lock without checking that it is the one judged stale, and two hooks check the same turn;
+// Value: protects=a lock left by a hook that was killed never holds up a later turn end for longer than its time slot, a young lock of the slot before still holds, and a hook cannot release a lock that is not its own;
+//   fails_when=an old lock is taken over by deleting it (two hooks can then both take it), the slot before is not looked at (a check that began just before a slot ended is run twice), or release deletes whatever stands at the path;
 //   why_new=the one lock test has a lock that is released by its own holder only;
 //   seam=none;
-//   no_claim=two processes racing for the same stale file at the same instant (a rename is atomic, but the test runs the two in turn)
-test("a hook that outlived the stale limit cannot release the lock of the one that took over, and the stale file is not left behind", () => {
-  // Arrange: a lock that was left long enough to be stale
+//   no_claim=two processes racing for the same instant at the end of a slot
+test("a lock of an older time slot is not held up by, a young one of the slot before still holds, and release removes only its own lock", () => {
+  // Arrange: the time is given, so the slots are known: one slot lasts 90 seconds
   const dir = mkdtempSync(join(tmpdir(), "put-state-"));
   const root = "/work/app";
-  const first = lockTurnEnd(dir, root, "session-1");
-  const old = new Date(Date.now() - 200_000);
-  utimesSync(join(dir, "locks", readdirSync(join(dir, "locks"))[0]), old, old);
+  const start = 90000 * 20000;
+  const first = lockTurnEnd(dir, root, "session-1", start + 10000);
+  const lockFile = join(dir, "locks", readdirSync(join(dir, "locks"))[0]);
+  utimesSync(lockFile, new Date(start + 10000), new Date(start + 10000));
 
   // Act
-  const second = lockTurnEnd(dir, root, "session-1");
+  const sameSlot = lockTurnEnd(dir, root, "session-1", start + 80000);
+  const nextSlotWhileYoung = lockTurnEnd(dir, root, "session-1", start + 95000);
+  const nextSlotAfterLimit = lockTurnEnd(dir, root, "session-1", start + 101000);
   first();
-  const whileSecondHolds = lockTurnEnd(dir, root, "session-1");
-  second();
-  const afterSecond = lockTurnEnd(dir, root, "session-1");
+  const afterTheOneThatTookOver = lockTurnEnd(dir, root, "session-1", start + 102000);
 
   // Assert
-  assert.equal(typeof second, "function");
-  assert.equal(whileSecondHolds, null);
-  assert.equal(typeof afterSecond, "function");
+  assert.equal(sameSlot, null);
+  assert.equal(nextSlotWhileYoung, null);
+  assert.equal(typeof nextSlotAfterLimit, "function");
+  assert.equal(afterTheOneThatTookOver, null);
+  assert.equal(readdirSync(join(dir, "locks")).length, 1);
+});
+
+// Value: protects=a hook that releases its lock removes that lock only, and a lock that another hook now holds at the same path stays;
+//   fails_when=release deletes the file whatever it holds;
+//   why_new=the lock test releases the lock of the one holder that made it;
+//   seam=none;
+//   no_claim=a holder that is killed before it releases
+test("a hook that releases its lock leaves alone a lock that another hook made at the same path", () => {
+  // Arrange
+  const dir = mkdtempSync(join(tmpdir(), "put-state-"));
+  const root = "/work/app";
+  const release = lockTurnEnd(dir, root, "session-1");
+  const lockFile = join(dir, "locks", readdirSync(join(dir, "locks"))[0]);
+  writeFileSync(lockFile, "another-holder-token");
+
+  // Act
+  release();
+
+  // Assert
   assert.equal(readdirSync(join(dir, "locks")).length, 1);
 });
 
@@ -521,4 +543,21 @@ test("a lock folder that cannot be written is an error and not a lock held by so
   } finally {
     chmodSync(join(dir, "locks"), 0o755);
   }
+});
+
+// Value: protects=a prompt that began a write whose result never came is known as one that began a write, so the turn end looks at the file;
+//   fails_when=only the prompts of finished writes are kept, and a turn whose only write lost its result is taken for a turn with no write;
+//   why_new=replay kept the prompts of finished writes only;
+//   seam=none;
+//   no_claim=what the turn end then does with the file (the e2e test)
+test("a prompt whose only write began and never reported back is among the prompts that began a write, and not among those that wrote", () => {
+  // Arrange
+  const events = [{ t: "pre", id: "a", path: "src/a.test.ts", existed: false, sha: null, prompt: "p1" }];
+
+  // Act
+  const view = replay(events);
+
+  // Assert
+  assert.equal(view.startPrompts.has("p1"), true);
+  assert.equal(view.writePrompts.has("p1"), false);
 });

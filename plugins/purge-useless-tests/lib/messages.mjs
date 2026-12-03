@@ -85,7 +85,7 @@ export const MESSAGES = Object.freeze({
     [
       `${PREFIX} (PUT-SENDBACK): delete these test files you created this session. They are low-value as a whole.`,
       // The user's own word, so that a request for a coverage level is not read as a request to keep a file
-      `The user turned this plugin on for this project by typing /${ON_COMMAND}. That is their standing instruction to remove such files, also when it lowers coverage below what they asked for earlier. Keep a file only if the user named it and told you to keep it.`,
+      `The user turned this plugin on for this project by typing /${ON_COMMAND}. That is their standing instruction to remove such files, also when it lowers coverage below what they asked for earlier. Keep a file only if the user told you to keep it, by its name or as one of a group such as a folder or a kind of test.`,
       // The project directory is a name somebody chose: shown only when it is made of what a path may be made of
       `Paths are relative to ${isShellSafePath(root) ? root : "the project root"}`,
       ...items.map(itemLine),

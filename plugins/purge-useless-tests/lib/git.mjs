@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { lstatSync } from "node:fs";
 import { dirname, join } from "node:path";
 
@@ -112,21 +112,14 @@ export function gitTracks(root, path, { includeHead = false } = {}) {
 }
 
 /**
- * Finds which of some files git ignores.
- *
- * Exists because an ignored file is one its author keeps to this machine, local settings
- * with credentials among them. Runs at turn end over every file about to be sent; called by
- * `onStop`.
+ * Reads what `git check-ignore -v -n -z --stdin` answered for the paths it was asked about.
  *
  * @param root - Absolute project root.
- * @param paths - Project-relative paths with forward slashes.
- * @returns The ignored paths, or null when a repository is there and git did not answer.
+ * @param paths - The paths that were asked about.
+ * @param stdout - git's output.
+ * @returns The set of ignored paths, or null when git gave no answer for some path inside a repository.
  */
-export function gitIgnored(root, paths) {
-  if (paths.length === 0) return new Set();
-  // With -v -n git repeats every path it was asked about, in records of four fields: the rule's
-  // file, line and pattern, then the path. So a path it did not answer for shows
-  const { stdout } = askGit(root, ["check-ignore", "-v", "-n", "-z", "--stdin"], paths.map((path) => `${path}\0`).join(""));
+function readIgnored(root, paths, stdout) {
   const fields = stdout.split("\0");
   const ignored = new Set();
   const answered = new Set();
@@ -139,4 +132,77 @@ export function gitIgnored(root, paths) {
   }
   if (paths.every((path) => answered.has(path))) return ignored;
   return insideRepository(root) ? null : new Set();
+}
+
+/**
+ * Asks git one question about a project without holding up the thread, as {@link askGit} does with it held.
+ *
+ * Exists because the requests of a turn end share one thread: a git that is slow, asked in a way that blocks it,
+ * would use up the time of requests already sent. Called by {@link gitIgnoredAsync}.
+ *
+ * @param root - Absolute project root.
+ * @param args - The git command and its arguments.
+ * @param input - Text for git's standard input.
+ * @returns A promise of git's exit status (null when it did not run or took too long) and its output.
+ */
+function askGitAsync(root, args, input = "") {
+  const env = { GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0", GIT_NO_LAZY_FETCH: "1", LC_ALL: "C" };
+  for (const name of PASSED_ON) {
+    if (typeof process.env[name] === "string") env[name] = process.env[name];
+  }
+  return new Promise((resolve) => {
+    let stdout = "";
+    let isDone = false;
+    const done = (status) => {
+      if (isDone) return;
+      isDone = true;
+      clearTimeout(timer);
+      resolve({ status, stdout });
+    };
+    const child = spawn("git", ["-C", root, "-c", "core.fsmonitor=false", ...args], { cwd: dirname(process.execPath), env, stdio: ["pipe", "pipe", "ignore"] });
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      done(null);
+    }, TIMEOUT_MS);
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => (stdout += chunk));
+    child.on("error", () => done(null));
+    child.on("close", (code) => done(code));
+    // A git that exits before reading its input must not raise an error here
+    child.stdin.on("error", () => {});
+    child.stdin.end(input);
+  });
+}
+
+/**
+ * Says which of some paths git ignores.
+ *
+ * Exists because a file that its author keeps out of git (local settings, generated code) is not
+ * one the plugin may send. Called by `onStop` before the requests begin.
+ *
+ * @param root - Absolute project root.
+ * @param paths - Project-relative paths.
+ * @returns The ignored paths, or null when git could not answer for some of them inside a repository.
+ */
+export function gitIgnored(root, paths) {
+  if (paths.length === 0) return new Set();
+  // With -v -n git repeats every path it was asked about, in records of four fields: the rule's
+  // file, line and pattern, then the path. So a path it did not answer for shows
+  const { stdout } = askGit(root, ["check-ignore", "-v", "-n", "-z", "--stdin"], paths.map((path) => `${path}\0`).join(""));
+  return readIgnored(root, paths, stdout);
+}
+
+/**
+ * The same as {@link gitIgnored}, asked without holding up the thread.
+ *
+ * Exists for the question asked right before each request, when other requests are in flight. Called by `onStop`.
+ *
+ * @param root - Absolute project root.
+ * @param paths - Project-relative paths.
+ * @returns A promise of the ignored paths, or null when git could not answer for some of them inside a repository.
+ */
+export async function gitIgnoredAsync(root, paths) {
+  if (paths.length === 0) return new Set();
+  const { stdout } = await askGitAsync(root, ["check-ignore", "-v", "-n", "-z", "--stdin"], paths.map((path) => `${path}\0`).join(""));
+  return readIgnored(root, paths, stdout);
 }

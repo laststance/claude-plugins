@@ -233,3 +233,23 @@ test("recognises a Basic credential in a header object, in JSON and in a templat
   // Assert
   assert.deepEqual(results, [true, true, true, true, false]);
 });
+
+// Value: protects=a Basic credential given to headers.set with a comma, and one whose password is not ASCII, are found;
+//   fails_when=the header name must be followed by a colon or an equals sign, or the decoded value must be printable ASCII;
+//   why_new=the earlier rows are raw lines, objects and JSON, with ASCII passwords;
+//   seam=none;
+//   no_claim=a credential built at run time
+test("recognises a Basic credential given with a comma, as in headers.set, and one with a password that is not ASCII", () => {
+  // Arrange: user:hunter2 with a comma, and "user:pässwörd" (UTF-8), in two header forms
+  const texts = [
+    "headers.set('Authorization', 'Basic dXNlcjpodW50ZXIy');",
+    'const headers = { Authorization: "Basic dXNlcjpww6Rzc3fDtnJk" };',
+    "curl -H 'Authorization: Basic dXNlcjpww6Rzc3fDtnJk' https://api.example.com",
+  ];
+
+  // Act
+  const results = texts.map((text) => holdsCredential(text, ""));
+
+  // Assert
+  assert.deepEqual(results, [true, true, true]);
+});

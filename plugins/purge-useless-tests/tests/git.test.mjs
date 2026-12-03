@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { gitIgnored, gitTracks } from "../lib/git.mjs";
+import { gitIgnored, gitIgnoredAsync, gitTracks } from "../lib/git.mjs";
 
 /** Creates a repository whose index holds `src/kept.test.ts`, a file then removed from the working tree. */
 function repository() {
@@ -233,4 +233,28 @@ test("git is given no variable of the hook's environment beyond what it needs to
   // Assert: the shell itself adds PWD, OLDPWD, SHLVL and _
   const own = readFileSync(seen, "utf8").trim().split("\n").filter((name) => !["PWD", "OLDPWD", "SHLVL", "_", "__CF_USER_TEXT_ENCODING"].includes(name)).sort();
   assert.deepEqual(own.filter((name) => !["HOME", "TMPDIR", "TEMP", "TMP", "XDG_CONFIG_HOME"].includes(name)), ["GIT_NO_LAZY_FETCH", "GIT_OPTIONAL_LOCKS", "GIT_TERMINAL_PROMPT", "LC_ALL", "PATH"]);
+});
+
+// Value: protects=the question asked without holding up the thread gives the same answers as the one that holds it, and null where git cannot answer inside a repository;
+//   fails_when=the two readers of git's answer drift apart, or a git that fails is read as no ignore rules;
+//   why_new=the question asked right before each request is a second implementation of the first;
+//   seam=none;
+//   no_claim=a git that is slow but answers
+test("the question asked without holding up the thread names the ignored files as the other one does, and gives no answer when git cannot", async () => {
+  // Arrange
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "put-git-")));
+  spawnSync("git", ["init", "-q"], { cwd: root });
+  writeFileSync(join(root, ".gitignore"), "generated/\n");
+  const paths = ["src/a.ts", "generated/b.ts"];
+
+  // Act
+  const answered = await gitIgnoredAsync(root, paths);
+  const sameAnswer = gitIgnored(root, paths);
+  writeFileSync(join(root, ".git/config"), "[core\n garbage");
+  const broken = await gitIgnoredAsync(root, paths);
+
+  // Assert
+  assert.deepEqual([...answered], ["generated/b.ts"]);
+  assert.deepEqual([...answered], [...sameAnswer]);
+  assert.equal(broken, null);
 });

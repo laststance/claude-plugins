@@ -3,7 +3,7 @@ import { basename, dirname, extname, join, relative, resolve, sep } from "node:p
 import { GATEWAY_URL_ENV, PROJECT_FILE, readOptions, readProjectFile, resolveGateway } from "./config.mjs";
 import { consentDir, readConsent, turnOff, turnOn } from "./consent.mjs";
 import { INPUT_BUDGET_CHARS, MAX_FILE_BYTES, findSubject, findUserOf, hasTestCase, isPlainText, isShellSafePath, isTestPath, matchesGlob } from "./detect.mjs";
-import { gitIgnored, gitTracks } from "./git.mjs";
+import { gitIgnored, gitIgnoredAsync, gitTracks } from "./git.mjs";
 import { isForgery } from "./guard.mjs";
 import { QUESTIONS, QUESTION_CHARS, QUESTION_SET_HASH, buildInput, judge, validScores } from "./judge.mjs";
 import { OFF_COMMAND, ON_COMMAND, STATUS_COMMAND, message } from "./messages.mjs";
@@ -437,10 +437,17 @@ async function checkTurn(event, env, canRequest, { root, dir, sessionId, logFile
     // Continuation after a send-back: never block again, only report what is still there
     const still = [];
     const unchecked = [];
+    // Git is asked for each item that is gone from the working tree: the waits are added up, and past the budget git counts as unable to answer
+    let spentOnGit = 0;
     for (const item of sentBackItems) {
       const inWorkingTree = existsSync(join(root, item.path));
       // The working copy is gone: a staged copy left in git would still be in the next commit
-      const inIndex = inWorkingTree ? "yes" : gitTracks(root, item.path);
+      let inIndex = "yes";
+      if (!inWorkingTree) {
+        const started = Date.now();
+        inIndex = spentOnGit >= GIT_BUDGET_MS ? "unknown" : gitTracks(root, item.path);
+        spentOnGit += Date.now() - started;
+      }
       appendEvent(logFile, { t: "removed", path: item.path, removed: !inWorkingTree && inIndex === "no" });
       if (inWorkingTree || inIndex === "yes") still.push(item.path);
       // A repository is there and git did not answer: the file is not known to be gone
@@ -453,7 +460,7 @@ async function checkTurn(event, env, canRequest, { root, dir, sessionId, logFile
     return finish(sentBackItems.length > 0 ? "asked for removal; removed" : null, null);
   }
   // A turn in which the agent wrote no file (a question, a status check) costs nothing
-  if (!view.writePrompts.has(prompt)) return finish(null, null);
+  if (!view.writePrompts.has(prompt) && !view.startPrompts.has(prompt)) return finish(null, null);
   // A record with an unreadable line may be missing an ownership fact
   if (!complete) return finish("session record unreadable", say(message("PUT-STATE")));
 
@@ -612,17 +619,17 @@ async function checkTurn(event, env, canRequest, { root, dir, sessionId, logFile
     // One that is not on disk (the user refused the write) has nothing to name
     if (now.exists) skip(file, "an earlier write did not finish", "tried", now.sha);
   }
-  // Git is asked in this thread: its waits are added up, and past the budget it counts as unable to answer
+  // The waits for git are added up, and past the budget it counts as unable to answer
   let spentOnGit = 0;
-  const askGit = (paths) => {
+  const askGit = async (paths, { isAsync = false } = {}) => {
     if (spentOnGit >= GIT_BUDGET_MS) return null;
     const started = Date.now();
-    const answer = gitIgnored(root, paths);
+    const answer = isAsync ? await gitIgnoredAsync(root, paths) : gitIgnored(root, paths);
     spentOnGit += Date.now() - started;
     return answer;
   };
   // A file git ignores is one its author keeps to this machine: local settings, generated code
-  const ignored = askGit(examined.flatMap((entry) => [entry.file.path, entry.subject.path]));
+  const ignored = await askGit(examined.flatMap((entry) => [entry.file.path, entry.subject.path]));
   const candidates = [];
   for (const entry of examined) {
     if (ignored === null) skip(entry.file, "git could not say whether it is ignored");
@@ -655,7 +662,8 @@ async function checkTurn(event, env, canRequest, { root, dir, sessionId, logFile
     }
     // The ignore rules may have changed since the check before the requests began (a request earlier
     // in this turn end, or a long wait for a free slot): asked again for this one file, right before it is sent
-    const ignoredNow = askGit([candidate.file.path, candidate.subject.path]);
+    // Asked without holding up the thread, so that a slow git does not use up the time of requests already sent
+    const ignoredNow = await askGit([candidate.file.path, candidate.subject.path], { isAsync: true });
     if (ignoredNow === null) {
       skip(candidate.file, "git could not say whether it is ignored");
       return null;
@@ -664,7 +672,7 @@ async function checkTurn(event, env, canRequest, { root, dir, sessionId, logFile
       skip(candidate.file, "ignored by git");
       return null;
     }
-    // Git was asked in this thread, so the user's word may have changed while it ran: asked again, right before the send
+    // The user's word may have changed while git was asked: asked again, right before the send
     if (!stillAllowed(candidate.file.path)) {
       skip(candidate.file, "turned off or protected during the check");
       return null;
@@ -794,14 +802,16 @@ export function status(env, cwd) {
     return lines.join("\n");
   }
   const minutes = Math.round(snapshot.ageMs / 60000);
+  // The snapshot is a file in the data directory: whatever it holds is shown as plain text, with no control character
+  const plain = (value) => String(value ?? "").replace(/[\u0000-\u001f\u007f-\u009f]/g, "?").slice(0, 300);
   lines.push(
-    `hooks last ran: ${minutes} min ago (session ${snapshot.sessionId})`,
+    `hooks last ran: ${minutes} min ago (session ${plain(snapshot.sessionId)})`,
     `gateway key: ${snapshot.keyPresent ? "set" : "not set"}`,
-    `model: ${snapshot.model}`,
-    `cutoff: ${snapshot.cutoff}`,
-    `mode: ${snapshot.mode}${snapshot.unknownMode ? ` ("${snapshot.unknownMode}" is not a mode)` : ""}`,
-    `gateway: ${snapshot.gateway}${snapshot.ignoredOverride ? ` (override ${snapshot.ignoredOverride} refused)` : ""}`,
-    `last outcome: ${snapshot.outcome ?? "nothing to do yet"}`,
+    `model: ${plain(snapshot.model)}`,
+    `cutoff: ${plain(snapshot.cutoff)}`,
+    `mode: ${plain(snapshot.mode)}${snapshot.unknownMode ? ` ("${plain(snapshot.unknownMode)}" is not a mode)` : ""}`,
+    `gateway: ${plain(snapshot.gateway)}${snapshot.ignoredOverride ? ` (override ${plain(snapshot.ignoredOverride)} refused)` : ""}`,
+    `last outcome: ${plain(snapshot.outcome ?? "nothing to do yet")}`,
     "This command sent nothing and changed nothing.",
   );
   return lines.join("\n");

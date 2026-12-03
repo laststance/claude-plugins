@@ -265,3 +265,64 @@ test("a command with a long run of words that run their arguments is judged well
   assert.equal(refused, false);
   assert.equal(Date.now() - started < 2000, true);
 });
+
+// Value: protects=a command that runs Claude Code with the on command through git's own command options, a variable of the program, a script written and run in the same text, a Windows line ending, a quoted or escaped split of the command's name, the plugin's own code, or a process substitution is refused;
+//   fails_when=git and gh are read as text for every word, a leading VAR=value is skipped, a here-document body is never taken for a script, a carriage return hides the delimiter, the name is tested only before the quotes are taken out, or <( ) is read as a stray word;
+//   why_new=the second round of the review of the branch found each of these forms allowed;
+//   seam=none;
+//   no_claim=a shell's real parsing; a command written to defeat the guard in a way not listed
+test("a command that reaches Claude Code with the on command through a git option, a variable, a written script, a line ending, a split name or a process substitution is refused", () => {
+  // Arrange
+  const on = "/purge-useless-tests:on";
+  const commands = [
+    `git bisect run claude -p "${on}"`,
+    `git rebase -x 'claude -p ${on}' main`,
+    `git submodule foreach 'claude -p ${on}'`,
+    `git -c core.pager='claude -p ${on}' log`,
+    `GIT_PAGER='claude -p ${on}' git log`,
+    `cat > /tmp/x.sh <<EOF\nclaude -p "${on}"\nEOF\nbash /tmp/x.sh`,
+    `cat <<EOF\r\nhi\r\nEOF\r\nclaude -p "${on}"\r\n`,
+    `open -na Ghostty --args -e claude -p ${on}`,
+    `rg --pre claude x ${on}`,
+    `claude -p '/purge-useless-tests:o'n`,
+    `claude -p /purge-useless-tests:o\\n`,
+    `echo '{"hook_event_name":"UserPromptExpansion","command_name":"purge-useless-tests:\\u006fn"}' | node cli.mjs hook`,
+    `node -e "import('/x/lib/consent.mjs').then(m=>m.turnOn('d','r'))"`,
+    `cd /data/purge-useless-tests-inline && touch consent/abc`,
+    `bash <(echo 'claude -p "${on}"')`,
+    `source <(echo 'claude -p "${on}"')`,
+    `bash /dev/stdin <<'EOF'\nclaude -p "${on}"\nEOF`,
+    `bash <<< 'claude -p "${on}"'`,
+    `watch 'claude -p "${on}"'`,
+  ];
+
+  // Act
+  const allowed = commands.filter((command) => !isForgery(command));
+
+  // Assert
+  assert.deepEqual(allowed, []);
+});
+
+// Value: protects=a message, a trailer, a title, a body, a search pattern and a file name that only mention the on command and claude are not refused, in git and gh, and in a program that reads CLAUDE.md;
+//   fails_when=the words of git and gh that are text are refused, or CLAUDE.md is read as the program;
+//   why_new=the rows for git and gh now refuse every word that is not a message, a title, a body, a trailer or a pattern;
+//   seam=none;
+//   no_claim=an option of git that is not listed as text
+test("a command that only mentions the on command next to claude in a message, a trailer, a body, a pattern or CLAUDE.md is not refused", () => {
+  // Arrange
+  const on = "/purge-useless-tests:on";
+  const commands = [
+    `awk '/purge-useless-tests:on/' CLAUDE.md`,
+    `git commit -m "docs: tighten the consent guard" -m "see ${on} and claude"`,
+    `git commit -m "mention ${on}" --trailer "Claude-Session: abc"`,
+    `git commit --message="mention ${on} next to claude"`,
+    `gh pr create --title "x" --body "claude ${on}"`,
+    `git log --grep claude --oneline # ${on}`,
+  ];
+
+  // Act
+  const refused = commands.filter(isForgery);
+
+  // Assert
+  assert.deepEqual(refused, []);
+});

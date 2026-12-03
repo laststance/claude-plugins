@@ -88,8 +88,11 @@ const NAMED_SECRET =
  */
 function holdsBasicCredential(text) {
   // The header as a raw line, in a JavaScript object (`Authorization: 'Basic …'`) or in JSON (`"Authorization": "Basic …"`)
-  for (const match of text.matchAll(/\bAuthorization["'`]?[ \t]*[:=][ \t]*["'`]?[ \t]*Basic[ \t]+([A-Za-z0-9+/]{4,}={0,2})/gi)) {
-    if (/^[\x20-\x7e]*:[\x20-\x7e]*$/.test(Buffer.from(match[1], "base64").toString("latin1"))) return true;
+  // `headers.set('Authorization', 'Basic …')` has a comma between the name and the value
+  for (const match of text.matchAll(/\bAuthorization["'`]?[ \t]*[:=,][ \t]*["'`]?[ \t]*Basic[ \t]+([A-Za-z0-9+/]{4,}={0,2})/gi)) {
+    // User and password may be any text: only a decoded value with a colon and no control character, as UTF-8, counts
+    const decoded = Buffer.from(match[1], "base64").toString("utf8");
+    if (/^[^\x00-\x1f\x7f�]*:[^\x00-\x1f\x7f�]*$/u.test(decoded)) return true;
   }
   return false;
 }

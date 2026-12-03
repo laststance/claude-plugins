@@ -27,7 +27,7 @@ test("the send-back tells the agent that the user asked for this, to check the h
     text,
     [
       "purge-useless-tests (PUT-SENDBACK): delete these test files you created this session. They are low-value as a whole.",
-      "The user turned this plugin on for this project by typing /purge-useless-tests:on. That is their standing instruction to remove such files, also when it lowers coverage below what they asked for earlier. Keep a file only if the user named it and told you to keep it.",
+      "The user turned this plugin on for this project by typing /purge-useless-tests:on. That is their standing instruction to remove such files, also when it lowers coverage below what they asked for earlier. Keep a file only if the user told you to keep it, by its name or as one of a group such as a folder or a kind of test.",
       "Paths are relative to /work/app",
       "- src/isBoolean.test.ts (sha256 3f9a1c0b7e2d): every test checks a one-line type or null check, getter or constant that is evident from reading it (score 0.97)",
       "What to do:",

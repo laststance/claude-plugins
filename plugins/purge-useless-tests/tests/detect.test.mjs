@@ -719,3 +719,76 @@ test("a Ruby test that requires its subject with require_relative gets that file
   // Assert
   assert.deepEqual(subject, { status: "found", path: "lib/parser.rb", text: "def parse(text)\n  text.split\nend\n" });
 });
+
+// Value: protects=a keep pattern's `?` matches one letter outside the basic plane, as the path allowlist counts it, so a protected file is kept;
+//   fails_when=the matcher walks the path by UTF-16 code unit, `?` matches half of a letter, and a protected file is sent and listed;
+//   why_new=the glob tests use letters of the basic plane;
+//   seam=none;
+//   no_claim=a letter that is written as a base letter and a combining mark (the path is normalised first)
+test("a keep pattern's question mark matches one letter outside the basic plane", () => {
+  // Arrange
+  const path = "tests/𠮷.test.ts";
+
+  // Act
+  const results = [matchesGlob("tests/?.test.ts", path), matchesGlob("tests/??.test.ts", path), matchesGlob("tests/*.test.ts", path)];
+
+  // Assert
+  assert.deepEqual(results, [true, false, true]);
+});
+
+// Value: protects=a test whose import sits inside the interpolation of a template gets no guessed subject;
+//   fails_when=the reader empties the template, sees no import, and judges the test against a namesake beside it;
+//   why_new=the import reader reads code only, and the code of a template's interpolation is code;
+//   seam=none;
+//   no_claim=an import written plainly (the other tests)
+test("a test whose import is written inside a template's interpolation gets no guessed subject", () => {
+  // Arrange
+  const root = project({ "src/register.ts": "export const a = 1;\n", "lib/register.ts": "export const b = 2;\n", "src/register.test.ts": "" });
+  const testText = "test('x', async () => {\n  const mod = await import(`${'../lib'}/${require('./register')}`);\n});\n";
+
+  // Act
+  const subject = findSubject(root, "src/register.test.ts", testText, []);
+
+  // Assert
+  assert.deepEqual(subject, { status: "ambiguous" });
+});
+
+// Value: protects=names declared in a grouped var, const or type block of a Go test file are found, so a file whose helper another test calls is kept;
+//   fails_when=only a declaration at the start of a line, with its name right after the keyword, is read;
+//   why_new=the earlier rows use func and single var lines;
+//   seam=none;
+//   no_claim=names declared by a generator
+test("names declared in a grouped var, const or type block of a Go test file are the file's own, and are found in another file of the package", () => {
+  // Arrange
+  const root = project({ "pkg/a_test.go": "", "pkg/b_test.go": "package pkg\n\nfunc TestB(t *testing.T) {\n\tif err := dbClient.Ping(); err != nil {\n\t}\n}\n" });
+  const text = "package pkg\n\nvar (\n\tdbClient *Client\n\tdefaultLimit = 10\n)\n\nconst (\n\tmodeFast = iota\n)\n\nfunc TestA(t *testing.T) {}\n";
+
+  // Act
+  const names = declaredNames(text, ".go");
+  const result = findUserOf(root, "pkg/a_test.go", text, ["pkg/a_test.go", "pkg/b_test.go"]);
+
+  // Assert
+  assert.deepEqual(names.sort(), ["dbClient", "defaultLimit", "modeFast"]);
+  assert.deepEqual(result, { status: "used", by: "pkg/b_test.go" });
+});
+
+// Value: protects=a source file whose status cannot be read for a reason other than its absence gives no answer about who uses the test file;
+//   fails_when=every failure to look at a file is read as the file being gone;
+//   why_new=the unreadable-file test reads a file that exists and cannot be opened; here the folder cannot be searched;
+//   seam=none;
+//   no_claim=a file that is gone (the answer is unused, as before)
+test("a source file in a folder that cannot be searched gives no answer about who uses the test file, and a file that is gone does not", { skip: process.getuid?.() === 0 ? "root can search anywhere" : false }, () => {
+  // Arrange
+  const root = project({ "src/a.test.ts": "", "locked/x.ts": "export const y = 1;\n" });
+  chmodSync(join(root, "locked"), 0o000);
+  const testText = "export const sampleRows = [1];\n";
+
+  // Act
+  const unreadable = findUserOf(root, "src/a.test.ts", testText, ["locked/x.ts"]);
+  const gone = findUserOf(root, "src/a.test.ts", testText, ["src/gone.ts"]);
+  chmodSync(join(root, "locked"), 0o755);
+
+  // Assert
+  assert.deepEqual(unreadable, { status: "unchecked" });
+  assert.deepEqual(gone, { status: "unused" });
+});

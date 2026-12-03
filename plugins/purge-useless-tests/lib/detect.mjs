@@ -182,19 +182,22 @@ export function matchesGlob(rawGlob, path) {
   const text = path.normalize("NFC").toLowerCase();
   // With no wildcard the pattern names a file, or a directory and everything below it
   if (!/[*?]/.test(glob)) return text === glob || text.startsWith(`${glob}/`);
+  // By code point, as the path allowlist is: `?` matches one letter, not half of a letter outside the basic plane
+  const patternChars = Array.from(glob);
+  const pathChars = Array.from(text);
   // reached[n]: the pattern read so far can match exactly the first n characters. Every part of the pattern
   // moves over the path once, so no pattern a project brings can make the turn end wait
-  let reached = Array.from({ length: text.length + 1 }, (_, count) => count === 0);
-  for (let index = 0; index < glob.length; index += 1) {
+  let reached = Array.from({ length: pathChars.length + 1 }, (_, count) => count === 0);
+  for (let index = 0; index < patternChars.length; index += 1) {
     // `**/` also matches no directory at all
-    const isDirectories = glob.startsWith("**/", index);
-    const isAnything = !isDirectories && glob.startsWith("**", index);
-    const character = glob[index];
-    const next = new Array(text.length + 1).fill(false);
+    const isDirectories = patternChars[index] === "*" && patternChars[index + 1] === "*" && patternChars[index + 2] === "/";
+    const isAnything = !isDirectories && patternChars[index] === "*" && patternChars[index + 1] === "*";
+    const character = patternChars[index];
+    const next = new Array(pathChars.length + 1).fill(false);
     // Whether the pattern so far can end anywhere before the character at hand
     let isOpen = false;
-    for (let count = 0; count <= text.length; count += 1) {
-      const last = text[count - 1];
+    for (let count = 0; count <= pathChars.length; count += 1) {
+      const last = pathChars[count - 1];
       if (isDirectories) next[count] = reached[count] || (last === "/" && isOpen);
       else if (isAnything) next[count] = reached[count] || isOpen;
       else if (character === "*") next[count] = reached[count] || (count > 0 && next[count - 1] && last !== "/");
@@ -206,7 +209,7 @@ export function matchesGlob(rawGlob, path) {
     if (isDirectories) index += 2;
     else if (isAnything) index += 1;
   }
-  return reached[text.length];
+  return reached[pathChars.length];
 }
 
 /**
@@ -559,6 +562,8 @@ function importsOf(text, extension) {
   // Every text in the code is empty; what stood in each is kept by the place of its opening quote
   const quoted = new Map();
   const code = codeOnly(text, extension.toLowerCase(), quoted);
+  // An import written inside `${...}` of a template is code, and the reader empties templates: the subject cannot be chosen
+  const isHidden = LANGUAGES[0].includes(extension.toLowerCase()) && /\$\{[^`]{0,500}?\b(?:import|require)\b/.test(text);
   // JavaScript, TypeScript, Ruby: a quoted specifier after from / import / require / require_relative
   for (const match of code.matchAll(/\b(from|import|require|require_relative)\s*\(?\s*(["'`])\2/g)) {
     const written = quoted.get(match.index + match[0].length - 2);
@@ -583,7 +588,7 @@ function importsOf(text, extension) {
       absoluteSpecifiers.push(modulePath, ...names.map((name) => `${modulePath}/${name}`));
     }
   }
-  return { relative: relativeSpecifiers, absolute: absoluteSpecifiers };
+  return { relative: relativeSpecifiers, absolute: absoluteSpecifiers, isHidden };
 }
 
 /**
@@ -622,6 +627,8 @@ export function findSubject(root, testPath, testText, sessionPaths) {
   const testDirectory = join(root, dirname(testPath));
   const extension = extname(testPath);
   const imports = importsOf(testText, extension);
+  // An import the reader cannot see may name the real subject: nothing is guessed
+  if (imports.isHidden) return { status: "ambiguous" };
   const testFile = join(root, testPath);
   let found = [];
 
@@ -726,6 +733,15 @@ export function declaredNames(text, extension) {
   const isScript = LANGUAGES[0].includes(lower);
   const names = new Set();
   for (const match of code.matchAll(isScript ? EXPORTED_DECLARATION : TOP_LEVEL_DECLARATION)) names.add(match[1]);
+  if (lower === ".go") {
+    // `var ( a = 1 \n b = 2 )`, `const (...)` and `type (...)`: one name at the start of each line of the group
+    for (const group of code.matchAll(/^(?:var|const|type)[ \t]*\(([^)]{0,4000})\)/gm)) {
+      for (const line of group[1].split("\n")) {
+        const name = /^[ \t]*([A-Za-z_]\w*)/.exec(line)?.[1];
+        if (name !== undefined) names.add(name);
+      }
+    }
+  }
   if (isScript) {
     // `export { a, b as c }` lets others use a and c
     for (const match of code.matchAll(/^export\s*\{([^}]{0,2000})\}/gm)) {
@@ -791,9 +807,10 @@ export function findUserOf(root, testPath, testText, otherPaths) {
     let stats;
     try {
       stats = lstatSync(join(root, path));
-    } catch {
-      // Deleted since: nothing there to use anything
-      continue;
+    } catch (error) {
+      // Deleted since: nothing there to use anything. Any other failure leaves open whether it is a user
+      if (error.code === "ENOENT" || error.code === "ENOTDIR") continue;
+      return { status: "unchecked" };
     }
     // A directory with a source name cannot use anything
     if (stats.isDirectory()) continue;

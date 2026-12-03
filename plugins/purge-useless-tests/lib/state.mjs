@@ -1,7 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import {
   appendFileSync,
-  linkSync,
   lstatSync,
   mkdirSync,
   readFileSync,
@@ -181,7 +180,7 @@ export function readEvents(file) {
  *
  * @param events - Events from {@link readEvents}.
  * @returns `files` (by project-relative path), `writePrompts` (prompt ids that wrote a
- *   file) and `sentBackPrompts` (prompt id to the items sent back in that turn).
+ *   file), `startPrompts` (prompt ids that began a write, finished or not) and `sentBackPrompts` (prompt id to the items sent back in that turn).
  *
  * @example
  * ```js
@@ -192,6 +191,7 @@ export function readEvents(file) {
 export function replay(events) {
   const files = new Map();
   const writePrompts = new Set();
+  const startPrompts = new Set();
   const sentBackPrompts = new Map();
   const fileFor = (path) => {
     let file = files.get(path);
@@ -222,6 +222,8 @@ export function replay(events) {
   };
   for (const event of events) {
     if (event.t === "pre") {
+      // A start whose result never came still means the turn began a write
+      startPrompts.add(event.prompt);
       const file = fileFor(event.path);
       if (!file.seen) {
         // The first observed write decides ownership for the whole session
@@ -297,7 +299,7 @@ export function replay(events) {
     // Whether it is that, or an overlap, that keeps a file from being judged: the user is told once
     file.unfinished ||= file.pending;
   }
-  return { files, writePrompts, sentBackPrompts };
+  return { files, writePrompts, startPrompts, sentBackPrompts };
 }
 
 /**
@@ -354,8 +356,14 @@ export function readLatestStatus(dir, root) {
     if (newest === null || modified > newest.modified) newest = { name, modified };
   }
   if (newest === null) return null;
-  const snapshot = JSON.parse(readFileSync(join(folder, newest.name), "utf8"));
-  return { ...snapshot, ageMs: Date.now() - newest.modified };
+  try {
+    const snapshot = JSON.parse(readFileSync(join(folder, newest.name), "utf8"));
+    // Anything but an object (a file someone else put there) is no snapshot
+    if (typeof snapshot !== "object" || snapshot === null || Array.isArray(snapshot)) return null;
+    return { ...snapshot, ageMs: Date.now() - newest.modified };
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -386,60 +394,48 @@ export function claimOnce(dir, name) {
  * would each read the session record before the other wrote its verdict and its send-back, and
  * both could send the same file to the gateway. The hook that holds the lock checks; the other
  * leaves its files to a later look. The claim is a file created with the `wx` flag, so only one
- * process can make it, as {@link claimOnce} does, and it holds a token of its own: the lock is
- * released only while the file still holds that token, so a holder that took too long cannot
- * release the lock of the one that took over. A stale lock (left by a hook that was killed) is
- * moved aside by a rename, which only one of two hooks that found it stale can win; a hook that
- * finds it moved a lock that was not stale puts it back. Called by `onStop`, which releases it at its end.
+ * process can make it, as {@link claimOnce} does. Its name carries the number of the time slot
+ * (as long as the limit after which a lock counts as left behind by a hook that was killed), so
+ * a stale lock is never deleted or taken over: it belongs to an earlier slot and is not looked at
+ * again, and the lock of the slot before the current one still holds while it is young. The file
+ * holds a token of its own, and the lock is released only while the file still holds it. Called
+ * by `onStop`, which releases it at its end.
  *
  * @param dir - Data directory.
  * @param root - Absolute project root.
  * @param sessionId - Claude Code session id.
+ * @param now - Current time in milliseconds.
  * @returns A function that releases the lock, or null when another check of this session holds it.
  * @throws When the lock folder cannot be written.
  */
-export function lockTurnEnd(dir, root, sessionId) {
+export function lockTurnEnd(dir, root, sessionId, now = Date.now()) {
   const folder = join(dir, "locks");
   mkdirSync(folder, { recursive: true });
-  const base = `${projectHash(root)}-${safeSessionName(sessionId)}`;
-  const file = join(folder, `${base}.lock`);
+  const slot = Math.floor(now / STALE_LOCK_MS);
+  const fileOf = (number) => join(folder, `${projectHash(root)}-${safeSessionName(sessionId)}-${number}.lock`);
+  try {
+    // A check that began in the slot before and is still within its time limit is still running
+    if (now - lstatSync(fileOf(slot - 1)).mtimeMs <= STALE_LOCK_MS) return null;
+  } catch {
+    // No lock of the slot before
+  }
+  const file = fileOf(slot);
   // Tells this holder's lock from the one of whoever holds the path later
   const token = `${process.pid}-${randomBytes(8).toString("hex")}`;
-  const release = () => {
+  try {
+    writeFileSync(file, token, { flag: "wx" });
+  } catch (error) {
+    if (error.code !== "EEXIST") throw error;
+    // A lock of this slot is younger than the limit by construction: held
+    return null;
+  }
+  return () => {
     try {
       if (readFileSync(file, "utf8") === token) rmSync(file, { force: true });
     } catch {
       // Already gone
     }
   };
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      writeFileSync(file, token, { flag: "wx" });
-      return release;
-    } catch (error) {
-      if (error.code !== "EEXIST") throw error;
-    }
-    try {
-      // A lock held for longer than any check can last was left by a hook that was killed
-      if (Date.now() - lstatSync(file).mtimeMs <= STALE_LOCK_MS) return null;
-      const aside = join(folder, `${base}-stale-${token.slice(-8)}.lock`);
-      renameSync(file, aside);
-      // What was moved is what was judged stale; a lock that another hook created in the meantime is put back
-      if (Date.now() - lstatSync(aside).mtimeMs > STALE_LOCK_MS) rmSync(aside, { force: true });
-      else {
-        try {
-          linkSync(aside, file);
-        } catch {
-          // Somebody holds a lock again: theirs stands
-        }
-        rmSync(aside, { force: true });
-        return null;
-      }
-    } catch {
-      // Released or taken over in the meantime: the next attempt looks again
-    }
-  }
-  return null;
 }
 
 /**

@@ -4,6 +4,12 @@ const TYPES_THE_COMMAND = /purge-useless-tests:o(?:n|ff)\b/i;
 /** The folder of consent records, in any spelling a shell path can give it. */
 const NAMES_THE_RECORDS = /purge-useless-tests[\w@.-]{0,80}["']?[\\/]+["']?consent\b/i;
 
+/** A word that is one part of a path: `consent`, `consent/x`, `data/consent`. */
+const CONSENT_PATH_PART = /(?:^|[\\/])consent(?:[\\/]|$)/i;
+
+/** The plugin's own code that writes the record of your word, named in the code a command hands to an interpreter. */
+const CONSENT_API = /consent\.mjs|\bturn(?:On|Off)\b|\bonUserPromptExpansion\b/;
+
 /** The field of the event Claude Code raises for a typed command, written out as JSON, a dictionary or an object. */
 const WRITES_THE_EVENT = /hook_event_name\W{1,40}UserPromptExpansion/i;
 
@@ -13,8 +19,11 @@ const ANYWHERE = /\bclaude\b|cli\.mjs|UserPromptExpansion/i;
 /** `claude` and `claude-code` as a program or a folder, with the endings a script or a Windows launcher has. */
 const CLAUDE_NAME = /^claude(?:-code)?(?:\.(?:ps1|js|mjs|cjs))?$/;
 
+/** A word that stands for what is sent into the program: a here-string, a process substitution, the input as a file. */
+const FEEDS_INPUT = (word) => word === "<<<" || word === "<()" || word === "/dev/stdin" || word.startsWith("/dev/fd/");
+
 /** The word `claude` standing alone in the code a command hands to an interpreter. */
-const CLAUDE_IN_CODE = /(?<![\w.@/\\-])claude(?:-code)?(?![\w-])/i;
+const CLAUDE_IN_CODE = /(?<![\w.@/\\-])claude(?:-code)?(?![\w-]|\.md\b)/i;
 
 /** Words that open a command without being one: `if x; then claude ...`, `! claude ...`. */
 const KEYWORDS = new Set(["!", "{", "}", "if", "then", "else", "elif", "while", "until", "do", "coproc"]);
@@ -42,10 +51,20 @@ const INTERPRETER = /^(?:node(?:js)?|bun|deno|tsx|python[\d.]*|ruby|perl|php|lua
  * names Claude Code makes it a start.
  */
 const TEXT_ONLY = new Set([
-  ...["git", "gh", "glab", "grep", "egrep", "fgrep", "rg", "ag", "ack", "echo", "printf", "cat", "tee", "head", "tail", "less", "more"],
-  ...["ls", "cp", "mv", "rm", "touch", "mkdir", "jq", "wc", "sort", "uniq", "diff", "cut", "tr", "curl", "wget", "open", "pbcopy", "pbpaste"],
+  ...["git", "gh", "glab", "grep", "egrep", "fgrep", "echo", "printf", "cat", "tee", "head", "tail", "less", "more"],
+  ...["ls", "cp", "mv", "rm", "touch", "mkdir", "jq", "wc", "sort", "uniq", "diff", "cut", "tr", "curl", "wget", "pbcopy", "pbpaste"],
   ...["test", "[", "true", "false", "read", "export", "cd", "pwd", "basename", "dirname", "realpath", "stat", "file", "which", "type", "date", "sleep"],
 ]);
+
+/**
+ * Options of `git`, `gh` and `glab` whose next word is text and nothing else: a message, a title, a body, a
+ * trailer, a file the text is read from, or a pattern to search for. Any other word of these programs may be
+ * run (`git bisect run claude`, `git rebase -x 'claude'`, `git -c core.pager='claude' log`, an alias).
+ */
+const INERT_OPTIONS = new Set(["-m", "-am", "--message", "-F", "--file", "-b", "--body", "-t", "--title", "--trailer", "--grep", "-S", "-G", "--author", "--notes", "--subject"]);
+
+/** The same options written with their value attached: `--message=text`, `--body=text`. */
+const INERT_OPTION_WITH_VALUE = /^--(?:message|file|body|title|trailer|grep|author|notes|subject)=/;
 
 /** A Windows path to `claude`, as an unquoted word of PowerShell: its backslashes are not the escapes a shell would read. */
 const CLAUDE_WINDOWS_PATH = /\\claude(?:-code)?(?:\.(?:exe|cmd|bat|ps1))?(?![\w-])/i;
@@ -124,20 +143,27 @@ function skipHeredocBodies(text, from, pending, commands) {
   for (const { name, isQuoted, stripsTabs } of pending.splice(0)) {
     const bodyStart = index;
     let bodyEnd = text.length;
+    let isClosed = false;
     while (index < text.length) {
       const lineEnd = text.indexOf("\n", index);
       const line = text.slice(index, lineEnd === -1 ? text.length : lineEnd);
       const next = lineEnd === -1 ? text.length : lineEnd + 1;
-      // The body ends at a line that is the delimiter and nothing else
-      if ((stripsTabs ? line.replace(/^\t+/, "") : line) === name) {
+      // The body ends at a line that is the delimiter and nothing else (a carriage return of a Windows line ending is not part of it)
+      if ((stripsTabs ? line.replace(/^\t+/, "") : line).replace(/\r$/, "") === name) {
         bodyEnd = index;
         index = next;
+        isClosed = true;
         break;
       }
       index = next;
     }
+    // A body that never ends hides the rest of the text: it is not read as shell
+    if (!isClosed) throw new SyntaxError("a here-document never ends");
+    const body = text.slice(bodyStart, bodyEnd);
+    // The text of every body is kept: a script written by a here-document may be run by another command of the text
+    commands.bodies?.push(body);
     // A body with a quoted delimiter is plain text; any other one is expanded
-    if (!isQuoted) readBodyExpansions(text.slice(bodyStart, bodyEnd), commands);
+    if (!isQuoted) readBodyExpansions(body, commands);
   }
   return index;
 }
@@ -305,9 +331,16 @@ function readCommands(text, start, closer, commands) {
       // A comment runs to the end of the line
       const end = text.indexOf("\n", index);
       index = end === -1 ? text.length : end;
+    } else if ((character === "<" || character === ">") && text[index + 1] === "(") {
+      // A process substitution: a command whose output (or input) stands in as a file
+      index = readCommands(text, index + 2, ")", commands);
+      word += character === "<" ? "<()" : ">()";
+      isWord = true;
     } else if (character === "<" && text.startsWith("<<<", index)) {
-      // A here-string hands one word to the command; it opens no here-document
+      // A here-string hands one word to the command as its input; it opens no here-document. The operator
+      // stays among the words, so that a shell or an interpreter given one is known to read its code from it
       endWord();
+      words.push("<<<");
       index += 3;
     } else if (character === "<" && text.startsWith("<<", index)) {
       endWord();
@@ -334,6 +367,8 @@ function readCommands(text, start, closer, commands) {
  */
 function simpleCommands(text) {
   const commands = [];
+  // The bodies of the here-documents, which are text and not commands unless a script is made of them
+  commands.bodies = [];
   readCommands(text, 0, "", commands);
   return commands;
 }
@@ -368,10 +403,51 @@ function namesTheProgram(word) {
  */
 function stringStartsTheProgram(text) {
   try {
-    return simpleCommands(text).some((words) => startsTheProgram(words, text));
+    const commands = simpleCommands(text);
+    if (commands.some((words) => startsTheProgram(words, text))) return true;
+    // A script written by a here-document and run by another command of the same text
+    return commands.some(runsAFile) && commands.bodies.some(stringStartsTheProgram);
   } catch {
     return ANYWHERE.test(text);
   }
+}
+
+/**
+ * Finds the word that names the program of a simple command, after variable assignments,
+ * redirections and the words that open a command.
+ *
+ * @param words - The command's words with quotes removed.
+ * @returns The index of the program word, or the number of words when there is none.
+ */
+function commandWord(words) {
+  let index = 0;
+  while (index < words.length) {
+    const word = words[index];
+    if (KEYWORDS.has(word) || /^[A-Za-z_]\w*=/.test(word)) index += 1;
+    // An operator alone takes the next word as its target; one with its target attached is one word
+    else if (/^\d*(?:>>?|<)$/.test(word)) index += 2;
+    else if (/^\d*[<>]/.test(word)) index += 1;
+    else break;
+  }
+  return index;
+}
+
+/**
+ * Says whether a simple command runs a file: a path, `source`, or a shell or an interpreter given a script.
+ *
+ * @param words - The command's words with quotes removed.
+ * @returns True when a file written earlier in the same text could be what it runs.
+ */
+function runsAFile(words) {
+  const program = words[commandWord(words)];
+  if (program === undefined) return false;
+  if (/^(?:\.\.?\/|\/|~)/.test(program)) return true;
+  const name = programName(program);
+  const later = words.slice(commandWord(words) + 1);
+  if (name === "source" || name === ".") return true;
+  if (!SHELLS.has(name) && !INTERPRETER.test(name)) return false;
+  // `-c` takes its code from the text; any other word that is no flag is a script file
+  return !later.some((word) => /^-[A-Za-z]*c[A-Za-z]*$/.test(word)) && later.some((word) => !word.startsWith("-"));
 }
 
 /**
@@ -393,15 +469,9 @@ function stringStartsTheProgram(text) {
 function startsTheProgram(words, raw, mayHandOver = true) {
   // A command this long is not one anybody types by hand: judged by the strict rule
   if (words.length > MAX_WORDS) return true;
-  let index = 0;
-  while (index < words.length) {
-    const word = words[index];
-    if (KEYWORDS.has(word) || /^[A-Za-z_]\w*=/.test(word)) index += 1;
-    // An operator alone takes the next word as its target; one with its target attached is one word
-    else if (/^\d*(?:>>?|<)$/.test(word)) index += 2;
-    else if (/^\d*[<>]/.test(word)) index += 1;
-    else break;
-  }
+  const index = commandWord(words);
+  // A variable the program is given (`GIT_PAGER='claude -p ...' git log`) may be run by it
+  if (words.slice(0, index).some((word) => /^[A-Za-z_]\w*=/.test(word) && CLAUDE_IN_CODE.test(word.slice(word.indexOf("=") + 1)))) return true;
   const program = words[index];
   if (program === undefined) return false;
   // A program held in a variable or printed by a substitution cannot be named here: it may be any
@@ -410,25 +480,86 @@ function startsTheProgram(words, raw, mayHandOver = true) {
   if (CLAUDE_NAME.test(name) || name === "cli.mjs") return true;
   const later = words.slice(index + 1);
   if (EVALUATORS.has(name)) return later.some(stringStartsTheProgram);
-  // With no string and no script file, a shell or an interpreter runs whatever is sent into it (a here-document, a pipe)
-  const readsInput = later.every((word) => word.startsWith("-")) || later.includes("-s");
+  // With no string and no script file, a shell or an interpreter runs whatever is sent into it (a here-document, a pipe, a here-string)
+  const readsInput = later.every((word) => word.startsWith("-")) || later.includes("-s") || later.some(FEEDS_INPUT);
   if (SHELLS.has(name)) {
     const at = later.findIndex((word) => /^-[A-Za-z]*c[A-Za-z]*$/.test(word));
     if (at !== -1) return later.slice(at + 1).some(stringStartsTheProgram);
     return readsInput && ANYWHERE.test(raw);
   }
+  // `source <(...)` runs what the substitution prints
+  if ((name === "source" || name === ".") && later.some(FEEDS_INPUT)) return ANYWHERE.test(raw);
   // `command -v claude` looks a program up; it does not run it
   if (name === "command" && /^-[vV]$/.test(later[0] ?? "")) return false;
-  if (RUNNERS.has(name)) return mayHandOver && later.some((_, from) => startsTheProgram(later.slice(from), raw, false));
-  if (INTERPRETER.test(name)) {
-    if (later.some((word) => namesTheProgram(word) || CLAUDE_IN_CODE.test(word))) return true;
-    return readsInput && ANYWHERE.test(raw);
+  if (RUNNERS.has(name)) {
+    // A word with spaces in it may be a whole command line that the runner hands to a shell (`watch 'claude -p ...'`)
+    if (later.some((word) => /\s/.test(word) && stringStartsTheProgram(word))) return true;
+    return mayHandOver && later.some((_, from) => startsTheProgram(later.slice(from), raw, false));
   }
-  // A git alias that starts with `!` runs a command
-  if (name === "git") return later.some((word) => /^alias\./i.test(word) && CLAUDE_IN_CODE.test(word));
+  if (INTERPRETER.test(name)) {
+    if (later.some((word) => namesTheProgram(word) || CLAUDE_IN_CODE.test(word) || CONSENT_API.test(word))) return true;
+    return readsInput && (ANYWHERE.test(raw) || CONSENT_API.test(raw));
+  }
+  // `git` and `gh` take the words of a message, a title, a body or a search as text; every other word may be run (`bisect run`, `rebase -x`, `-c core.pager=`, an alias)
+  if (name === "git" || name === "gh" || name === "glab") {
+    const rest = later.filter((word, at) => !INERT_OPTIONS.has(word) && !INERT_OPTION_WITH_VALUE.test(word) && !(at > 0 && INERT_OPTIONS.has(later[at - 1])));
+    return rest.some((word) => namesTheProgram(word) || CLAUDE_IN_CODE.test(word));
+  }
   if (TEXT_ONLY.has(name)) return false;
   // Any other program may run a word it is given
   return later.some((word) => namesTheProgram(word) || CLAUDE_IN_CODE.test(word));
+}
+
+/**
+ * Joins the words of a shell text with their quotes and escapes removed.
+ *
+ * @param text - A shell command.
+ * @returns The words, joined by spaces; the text itself when it cannot be read as shell.
+ */
+function unquoted(text) {
+  try {
+    return simpleCommands(text).flat().join(" ");
+  } catch {
+    return text;
+  }
+}
+
+/**
+ * Says whether an interpreter or a shell is given the plugin's own code that writes the record of your word.
+ *
+ * @param command - A shell command.
+ * @returns True when the code an interpreter runs (its `-e` text, a here-document, a pipe) names `consent.mjs`, `turnOn`, `turnOff` or `onUserPromptExpansion`.
+ */
+function runsConsentCode(command) {
+  if (!CONSENT_API.test(command)) return false;
+  try {
+    const commands = simpleCommands(command);
+    return commands.some((words) => {
+      const index = commandWord(words);
+      const name = programName(words[index] ?? "");
+      if (!INTERPRETER.test(name) && !SHELLS.has(name)) return false;
+      const later = words.slice(index + 1);
+      if (later.some((word) => CONSENT_API.test(word))) return true;
+      // Code sent into the interpreter is in a here-document body, not among the words
+      return later.every((word) => word.startsWith("-") || FEEDS_INPUT(word)) && commands.bodies.some((body) => CONSENT_API.test(body));
+    });
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Says whether a command has a word that is a path part named `consent`, outside the text of a message.
+ *
+ * @param command - A shell command.
+ * @returns True when a word of the command is, or ends in, the plugin's folder of records. Text that cannot be read as shell is judged on its raw words.
+ */
+function namesConsentFolder(command) {
+  try {
+    return simpleCommands(command).some((words) => words.some((word) => CONSENT_PATH_PART.test(word)));
+  } catch {
+    return /(?:^|[\s"'\\/])consent(?:[\s"'\\/]|$)/i.test(command);
+  }
 }
 
 /**
@@ -455,10 +586,16 @@ function startsTheProgram(words, raw, mayHandOver = true) {
  */
 export function isForgery(command) {
   if (NAMES_THE_RECORDS.test(command)) return true;
-  if (!TYPES_THE_COMMAND.test(command)) return false;
-  if (WRITES_THE_EVENT.test(command)) return true;
+  // The plugin's own code that writes the record, run by an interpreter: no command name is needed for that
+  if (runsConsentCode(command)) return true;
+  // The folder of records written with a `cd` in between names the plugin's data folder and a path part `consent`
+  if (/purge-useless-tests/i.test(command) && namesConsentFolder(command)) return true;
+  // The words as a shell reads them, with the quotes, the escapes and the JSON escapes taken out: `/purge-useless-tests:o''n` is the command
+  const plain = command.replace(/\\u([0-9a-fA-F]{4})/g, (_, hex) => String.fromCharCode(Number.parseInt(hex, 16)));
+  if (!TYPES_THE_COMMAND.test(command) && !TYPES_THE_COMMAND.test(plain) && !TYPES_THE_COMMAND.test(unquoted(plain))) return false;
+  if (WRITES_THE_EVENT.test(command) || WRITES_THE_EVENT.test(plain)) return true;
   // The reader takes the backslashes of an unquoted Windows path for escapes, which loses the program's name
   if (CLAUDE_WINDOWS_PATH.test(command)) return true;
   // Text that is not shell this code can read is judged there by the wider rule
-  return stringStartsTheProgram(command);
+  return stringStartsTheProgram(plain);
 }

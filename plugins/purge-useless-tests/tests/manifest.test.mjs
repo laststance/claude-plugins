@@ -21,17 +21,17 @@ test("hooks.json registers the five events, and the typed-command hook reaches t
   assert.deepEqual(matched, ["purge-useless-tests:on", "purge-useless-tests:off", "purge-useless-tests:status"]);
 });
 
-test("each hook matches the tools it records or guards: Bash and PowerShell for the guard, the four file tools for what Claude writes", () => {
+test("each hook matches the tools it records or guards: Bash, PowerShell and Monitor for the guard, the four file tools for what Claude writes", () => {
   // Arrange
   const { hooks } = readJson("hooks/hooks.json");
   const matches = (matcher, tool) => new RegExp(`^(?:${matcher})$`).test(tool);
-  const tools = ["Bash", "PowerShell", "Write", "Edit", "MultiEdit", "NotebookEdit", "Read", "WriteFile", "BashOutput"];
+  const tools = ["Bash", "PowerShell", "Monitor", "Write", "Edit", "MultiEdit", "NotebookEdit", "Read", "WriteFile", "BashOutput"];
 
   // Act
   const matchedBy = (event, index) => tools.filter((tool) => matches(hooks[event][index].matcher, tool));
 
   // Assert
-  assert.deepEqual(matchedBy("PreToolUse", 0), ["Bash", "PowerShell"]);
+  assert.deepEqual(matchedBy("PreToolUse", 0), ["Bash", "PowerShell", "Monitor"]);
   assert.deepEqual(matchedBy("PreToolUse", 1), ["Write", "Edit", "MultiEdit", "NotebookEdit"]);
   assert.deepEqual(matchedBy("PostToolUse", 0), ["Write", "Edit", "MultiEdit", "NotebookEdit"]);
   assert.deepEqual(matchedBy("PostToolUseFailure", 0), ["Write", "Edit", "MultiEdit", "NotebookEdit"]);
