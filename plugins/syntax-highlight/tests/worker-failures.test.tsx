@@ -7,12 +7,17 @@ const CLAUDE_CODE_DRAWS = 'claude code draws this row'
 // ended by a signal does not reject: it resolves with exit code 1 and nothing on stderr
 const NODE_MISSING = '$.process.run(node) failed to start: ENOENT: Executable not found in $PATH: "node"'
 const WORKER_TIMEOUT = '$.process.run(node) aborted: still running after 8000ms'
+const NODE_NOT_PERMITTED = "$.process.run(node) failed to start: EACCES: permission denied, posix_spawn '/usr/local/bin/node'"
+const NO_PROCESS_FREE = '$.process.run(node) failed to start: EAGAIN: resource temporarily unavailable'
 
 /** What a stand-in colouring worker does for one attempt at one payload. */
-type Verdict = 'colours' | 'is killed' | 'times out' | 'crashes' | 'prints garbage' | 'cannot start'
+type Verdict = 'colours' | 'is killed' | 'times out' | 'crashes' | 'prints garbage' | 'cannot start' | 'cannot start, no permission' | 'cannot start, no process free' | 'prints no lines' | 'prints more than the engine returns'
 
-/** What the engine stand-in saw: each text the worker was asked to colour, the pauses asked, and the toasts shown. */
-type Seen = { runs: string[]; waits: number[]; toasts: string[] }
+/** What the engine stand-in saw: each text the worker was asked to colour, the pauses asked, the toasts shown and the debug log lines. */
+type Seen = { runs: string[]; waits: number[]; toasts: string[]; logs: string[]; releasePause: () => void }
+
+/** How the pause before a retry (`$.clock.sleep`) ends: at once, in a refusal, or only when the test lets it. */
+type Pause = 'ends at once' | 'is refused' | 'is held'
 
 /**
  * Stands in for Claude Code beneath the mod: draws any row it is asked for as one Text, and answers the colouring worker
@@ -20,13 +25,15 @@ type Seen = { runs: string[]; waits: number[]; toasts: string[] }
  *
  * @param on - The test's `on`, whose hooks sit beneath every plugin.
  * @param verdictFor - What the worker does, given the text it was asked to colour and which attempt at that text this is.
+ * @param pause - How the pause before a retry ends.
  * @returns what the stand-in saw, filled in as the test runs
  * @example
  * const seen = standInForWorker(on, (_, attempt) => (attempt === 1 ? 'is killed' : 'colours'))
  * // after a command row is drawn: seen.runs → ['ls', 'ls']
  */
-const standInForWorker = (on: On, verdictFor: (text: string, attempt: number) => Verdict): Seen => {
-  const seen: Seen = { runs: [], waits: [], toasts: [] }
+const standInForWorker = (on: On, verdictFor: (text: string, attempt: number) => Verdict, pause: Pause = 'ends at once'): Seen => {
+  const held: Array<() => void> = []
+  const seen: Seen = { runs: [], waits: [], toasts: [], logs: [], releasePause: () => held.splice(0).forEach(release => release()) }
   const attempts = new Map<string, number>()
   on('ui.render', ($, e) => {
     const { Text } = $.ui.resolve(e)
@@ -43,6 +50,14 @@ const standInForWorker = (on: On, verdictFor: (text: string, attempt: number) =>
     switch (verdictFor(text, attempt)) {
       case 'cannot start':
         return { deny: NODE_MISSING }
+      case 'cannot start, no permission':
+        return { deny: NODE_NOT_PERMITTED }
+      case 'cannot start, no process free':
+        return { deny: NO_PROCESS_FREE }
+      case 'prints no lines':
+        return done(0, '{}', '')
+      case 'prints more than the engine returns':
+        return { value: { exitCode: 0, stdout: '{"lines":[[{"t":"ec', stderr: '', isStdoutTruncated: true, isStderrTruncated: false } }
       case 'times out':
         return { deny: WORKER_TIMEOUT }
       case 'is killed':
@@ -60,8 +75,15 @@ const standInForWorker = (on: On, verdictFor: (text: string, attempt: number) =>
   })
   on('clock.sleep', (_, e) => {
     seen.waits.push(e.ms)
+    if (pause === 'is refused') return { deny: 'the pause was refused' }
+    if (pause === 'is held') return new Promise<{ value: undefined }>(resolve => held.push(() => resolve({ value: undefined })))
 
     return { value: undefined }
+  })
+  on('ui.log', (_, e, next) => {
+    seen.logs.push(e.text)
+
+    return next(e)
   })
   on('ui.toast', (_, e, next) => {
     seen.toasts.push(e.text)
@@ -202,7 +224,7 @@ test('with node missing from the PATH the user gets one toast saying so, and the
   for (const row of rows) await row.unmount()
 })
 
-test('three commands in a row whose worker fails twice raise one toast with the last error, and later commands are not retried', async ($, on) => {
+test('three commands in a row whose worker fails twice raise one toast with a fixed reason, never what the worker printed, and later commands are not retried', async ($, on) => {
   // Arrange: every run of every worker crashes
   const seen = standInForWorker(on, () => 'crashes')
   const drawn = async (n: number) => {
@@ -219,7 +241,7 @@ test('three commands in a row whose worker fails twice raise one toast with the 
   // the third raises it, naming how many failed and what the worker said
   await drawn(3)
   expect(seen.toasts).toEqual([
-    'the colouring worker failed 3 times in a row (Error: SyntaxError: boom), so commands and their output may stay uncoloured.',
+    'the colouring worker failed 3 times in a row (exit code 1), so commands and their output may stay uncoloured.',
   ])
 
   // a fourth is tried once, with no retry while the failures last, and raises no second toast
@@ -229,7 +251,7 @@ test('three commands in a row whose worker fails twice raise one toast with the 
   expect(seen.toasts).toHaveLength(1)
 })
 
-test('three commands in a row whose worker times out twice raise a toast that names the timeout, not the engine\'s lead-in', async ($, on) => {
+test('three commands in a row whose worker times out twice raise a toast that names the timeout', async ($, on) => {
   // Arrange: every run of every worker outruns its limit
   const seen = standInForWorker(on, () => 'times out')
 
@@ -241,7 +263,93 @@ test('three commands in a row whose worker times out twice raise a toast that na
   }
 
   // Assert
-  expect(seen.toasts).toEqual(['the colouring worker failed 3 times in a row (aborted: still running after 8000ms), so commands and their output may stay uncoloured.'])
+  expect(seen.toasts).toEqual(['the colouring worker failed 3 times in a row (timed out), so commands and their output may stay uncoloured.'])
+})
+
+test('a start that fails for want of a free process is run again and says nothing about node or the PATH', async ($, on) => {
+  // Arrange: the engine cannot start node the first time (EAGAIN), and can the second
+  const seen = standInForWorker(on, (_, attempt) => (attempt === 1 ? 'cannot start, no process free' : 'colours'))
+
+  // Act
+  const row = await $.ui.mount(commandRow('worker-11', 'echo no process free'))
+  await row.redraw()
+
+  // Assert
+  expect(seen.runs).toEqual(['echo no process free', 'echo no process free'])
+  expect(await textsOf(row)).toContain('echo no process free')
+  expect(seen.toasts).toEqual([])
+  await row.unmount()
+})
+
+test('a node that is not permitted to run is told like a node that is missing, once, and is not retried', async ($, on) => {
+  // Arrange
+  const seen = standInForWorker(on, () => 'cannot start, no permission')
+
+  // Act
+  const row = await $.ui.mount(commandRow('worker-12', 'echo no permission'))
+  await row.redraw()
+
+  // Assert
+  expect(seen.runs).toEqual(['echo no permission'])
+  expect(seen.toasts).toEqual(['cannot start node (EACCES), so commands and their output stay uncoloured. Put node on your PATH, then restart Claude Code.'])
+  await row.unmount()
+})
+
+test('output the engine cut, or JSON with no lines, leaves the block to Claude Code with no retry and no toast however many blocks do it', async ($, on) => {
+  // Arrange: four commands whose worker prints more than the engine hands back, then one whose worker prints {}
+  const seen = standInForWorker(on, text => (text === 'echo prints no lines' ? 'prints no lines' : 'prints more than the engine returns'))
+
+  // Act
+  const drawn = []
+  for (const [n, command] of ['echo too big 1', 'echo too big 2', 'echo too big 3', 'echo too big 4', 'echo prints no lines'].entries()) {
+    const row = await $.ui.mount(commandRow(`worker-13-${n}`, command))
+    await row.redraw()
+    await row.redraw()
+    drawn.push(row)
+  }
+
+  // Assert: each ran once, the rows are Claude Code's, nothing was retried, and a run of such blocks is no notice
+  expect(seen.runs).toEqual(['echo too big 1', 'echo too big 2', 'echo too big 3', 'echo too big 4', 'echo prints no lines'])
+  expect(seen.waits).toEqual([])
+  expect(seen.toasts).toEqual([])
+  // and each was settled as a failure, in the debug log, not left waiting for colours that will never come
+  expect(seen.logs.filter(line => line.includes('the worker printed more than the engine hands back'))).toHaveLength(4)
+  expect(seen.logs.filter(line => line.includes('the worker printed JSON with no lines'))).toHaveLength(1)
+  for (const row of drawn) expect(await textsOf(row)).toEqual([CLAUDE_CODE_DRAWS])
+  for (const row of drawn) await row.unmount()
+})
+
+test('a pause before a retry that is refused does not stop the retry', async ($, on) => {
+  // Arrange: the first run is killed and the pause is refused
+  const seen = standInForWorker(on, (_, attempt) => (attempt === 1 ? 'is killed' : 'colours'), 'is refused')
+
+  // Act
+  const row = await $.ui.mount(commandRow('worker-14', 'echo refused pause'))
+  await row.redraw()
+
+  // Assert
+  expect(seen.runs).toEqual(['echo refused pause', 'echo refused pause'])
+  expect(await textsOf(row)).toContain('echo refused pause')
+  await row.unmount()
+})
+
+test('drawing a row again while its worker waits to be retried starts no worker', async ($, on) => {
+  // Arrange: the first run is killed, and the pause before the retry is held
+  const seen = standInForWorker(on, (_, attempt) => (attempt === 1 ? 'is killed' : 'colours'), 'is held')
+  const row = await $.ui.mount(commandRow('worker-15', 'echo drawn during the pause'))
+  await row.redraw()
+
+  // Act: the row is drawn again in the pause, as a resize draws it; then the pause ends
+  await row.redraw()
+  const runsInThePause = [...seen.runs]
+  seen.releasePause()
+  await row.redraw()
+
+  // Assert: the pause held a single run; its retry came after, and the row is coloured
+  expect(runsInThePause).toEqual(['echo drawn during the pause'])
+  expect(seen.runs).toEqual(['echo drawn during the pause', 'echo drawn during the pause'])
+  expect(await textsOf(row)).toContain('echo drawn during the pause')
+  await row.unmount()
 })
 
 test('a worker that works, even on its retry, ends the run of failures before it reaches three', async ($, on) => {

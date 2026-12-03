@@ -10,7 +10,7 @@ const CLAUDE_CODE_DRAWS = 'claude code draws this row'
 const MAIN_SCREEN = { columns: 80, rows: 24, isFullscreen: false }
 
 /** One Bash call of a stored conversation, as `$.session.messages` reports it. */
-type StoredCall = { id: string; command: string; stdout: string; isError?: true }
+type StoredCall = { id: string; command: string; stdout: string; isError?: true; record?: Record<string, unknown> }
 
 /** What a read of the conversation is answered with: its rows, a refusal as a value, or the hook's own refusal. */
 type ReadAnswer = { value: SessionMessage[] | { deny: string } } | { deny: string }
@@ -19,7 +19,7 @@ type ReadAnswer = { value: SessionMessage[] | { deny: string } } | { deny: strin
  * What the engine stand-in saw: each result Claude Code was asked to draw, each text the worker was asked to colour, each
  * read of the conversation, and how many colourings have finished (each ends by asking for a redraw).
  */
-type Seen = { drawnByClaudeCode: Record<string, unknown>[]; workerTexts: string[]; reads: unknown[]; colouringsFinished: number }
+type Seen = { drawnByClaudeCode: Record<string, unknown>[]; workerTexts: string[]; workerAsked: Record<string, unknown>[]; reads: unknown[]; colouringsFinished: number }
 
 /**
  * A conversation's rows for a list of Bash calls: each call is the assistant's tool use, carrying the result the
@@ -38,7 +38,7 @@ const conversationOf = (calls: StoredCall[]): SessionMessage[] =>
           tool_use_id: call.id,
           tool: 'Bash',
           input: { command: call.command },
-          result: { stdout: call.stdout, stderr: '', interrupted: false, isImage: false, noOutputExpected: false },
+          result: call.record ?? { stdout: call.stdout, stderr: '', interrupted: false, isImage: false, noOutputExpected: false },
           text: call.stdout,
           ...(call.isError === true ? { isError: true as const } : {}),
         },
@@ -58,7 +58,7 @@ const conversationOf = (calls: StoredCall[]): SessionMessage[] =>
  * @returns what the stand-in saw, filled in as the test runs
  */
 const standInForClaudeCode = (on: On, answerRead: (args: { id?: string; last?: number }) => ReadAnswer, isWorkerStuck = false): Seen => {
-  const seen: Seen = { drawnByClaudeCode: [], workerTexts: [], reads: [], colouringsFinished: 0 }
+  const seen: Seen = { drawnByClaudeCode: [], workerTexts: [], workerAsked: [], reads: [], colouringsFinished: 0 }
   on('ui.render', ($, e) => {
     if (e.component === 'ToolResult') seen.drawnByClaudeCode.push(e.props.output as Record<string, unknown>)
     const { Text } = $.ui.resolve(e)
@@ -69,6 +69,7 @@ const standInForClaudeCode = (on: On, answerRead: (args: { id?: string; last?: n
     const asked = JSON.parse(String(e.init?.stdin ?? '{}')) as Record<string, unknown>
     const text = String(asked.output ?? asked.code ?? asked.command ?? '')
     seen.workerTexts.push(text)
+    seen.workerAsked.push(asked)
     if (isWorkerStuck) return new Promise<never>(() => {})
     const lines = text.split('\n').map(t => (t === '' ? [] : [{ t, fg: '#ff0000', b: false, i: false, u: false }]))
 
@@ -132,21 +133,38 @@ const listOf = (count: number) => `${Array.from({ length: count }, (_, n) => `- 
 /** The start of a session, as the engine raises it once a conversation is loaded. */
 const startSession = ($: Engine, isInteractive = true) => $.session.start({ cwd: '/Users/me/project', surface: 'terminal', isInteractive })
 
-test('a block taller than the main screen is coloured on its first draw when the session start had its colours ready', async ($, on) => {
-  // Arrange: the resumed conversation holds a 40-line `cat`; the session starts and its colours are made before anything is drawn
+test('an expanded block taller than the main screen stays as Claude Code drew it in a resumed session, even when the session start had its colours ready', async ($, on) => {
+  // Arrange: the resumed conversation holds a 40-line `cat`, and the session start has coloured it before anything asks for it
   const stdout = listOf(40)
   const rows = conversationOf([{ id: 'resumed-1', command: 'cat resumed-list.md', stdout }])
   const seen = standInForClaudeCode(on, () => ({ value: rows }))
   await startSession($)
   await untilColoured(seen, 2)
 
-  // Act: the result is drawn before its command row, as a resumed session draws it, expanded and taller than 24 rows
+  // Act: the result is drawn expanded, taller than 24 rows. Claude Code drew it before this mod was loaded, so rows of that
+  // drawing may have scrolled off the main screen, and a coloured drawing now would double them
   const block = await $.ui.mount(outputBlock('resumed-1', stdout))
 
-  // Assert: the first drawing is the mod's coloured block; Claude Code never drew a plain one above it
+  // Assert: the block is Claude Code's, given the result as it was
+  expect((await block.findAll({ type: 'Text' })).map(t => t.text)).toEqual([CLAUDE_CODE_DRAWS])
+  expect(seen.drawnByClaudeCode.at(-1)?.stdout).toBe(stdout)
+  await block.unmount()
+})
+
+test('an expanded block that fits the main screen is coloured on its first draw in a resumed session when the session start had its colours ready', async ($, on) => {
+  // Arrange: a 5-line `cat`, coloured by the session start
+  const stdout = listOf(5)
+  const rows = conversationOf([{ id: 'resumed-short', command: 'cat resumed-short.md', stdout }])
+  const seen = standInForClaudeCode(on, () => ({ value: rows }))
+  await startSession($)
+  await untilColoured(seen, 2)
+
+  // Act
+  const block = await $.ui.mount(outputBlock('resumed-short', stdout))
+
+  // Assert: the mod's coloured block, and Claude Code never drew a plain one first
   const texts = (await block.findAll({ type: 'Text' })).map(t => t.text)
   expect(texts).toContain('- item 0')
-  expect(texts).toContain('- item 39')
   expect(texts).not.toContain(CLAUDE_CODE_DRAWS)
   expect(seen.drawnByClaudeCode).toEqual([])
   await block.unmount()
@@ -228,17 +246,36 @@ test('only the newest twelve Bash calls of a long conversation are coloured at t
   expect(seen.workerTexts).not.toContain('cat long-3.md')
 })
 
-test('an errored Bash call, a call of another tool and a call with no stored result are not coloured at the session start', async ($, on) => {
-  // Arrange: an errored call, a Read call, a Bash call still running (no result yet) and one that finished
+test('a result of a call older than the twelve coloured at the session start is planned from its command when it is drawn before its command row', async ($, on) => {
+  // Arrange: fifteen calls; the oldest is past the twelve whose colours the session start made
+  const calls = Array.from({ length: 15 }, (_, n) => ({ id: `resumed-old-${n + 1}`, command: `cat old-${n + 1}.md`, stdout: `# Old ${n + 1}\n` }))
+  const rows = conversationOf(calls)
+  const seen = standInForClaudeCode(on, () => ({ value: rows }))
+  await startSession($)
+  await untilColoured(seen, 24)
+
+  // Act: the oldest call's result is drawn with no command row drawn before it, as a resumed session draws results
+  const block = await $.ui.mount(outputBlock('resumed-old-1', '# Old 1\n', false))
+  await block.redraw()
+
+  // Assert: the worker was asked for its block with the command the conversation held, not with none
+  expect(seen.workerAsked.filter(asked => asked.output === '# Old 1').map(asked => asked.command)).toEqual(['cat old-1.md'])
+  await block.unmount()
+})
+
+test('an errored Bash call, one Claude Code draws whole (an interrupt, an image), a call of another tool and a call with no stored result are not coloured at the session start', async ($, on) => {
+  // Arrange: an errored call, an interrupted one, one that viewed an image, a Read call, a Bash call still running (no result yet) and one that finished
   const finished = conversationOf([{ id: 'resumed-ok', command: 'cat finished.md', stdout: '# Finished\n' }])
   const errored = conversationOf([{ id: 'resumed-error', command: 'cat missing.md', stdout: '# Never drawn as a block\n', isError: true }])
+  const interrupted = conversationOf([{ id: 'resumed-interrupted', command: 'cat stopped.md', stdout: '# Stopped\n', record: { stdout: '# Stopped\n', stderr: '', interrupted: true, isImage: false } }])
+  const image = conversationOf([{ id: 'resumed-image', command: 'cat shot.md', stdout: '# Shot\n', record: { stdout: '# Shot\n', stderr: '', interrupted: false, isImage: true } }])
   const read: SessionMessage = {
     role: 'assistant',
     text: '',
     toolUses: [{ tool_use_id: 'resumed-read', tool: 'Read', input: { file_path: '/tmp/read.md' }, result: { stdout: '# Read\n' }, text: '# Read\n' }],
   }
   const running: SessionMessage = { role: 'assistant', text: '', toolUses: [{ tool_use_id: 'resumed-running', tool: 'Bash', input: { command: 'sleep 99' } }] }
-  const rows = [...errored, read, running, ...finished]
+  const rows = [...errored, ...interrupted, ...image, read, running, ...finished]
   const seen = standInForClaudeCode(on, () => ({ value: rows }))
 
   // Act

@@ -88,6 +88,17 @@ test('the table lists no field twice, so a field has one role', () => {
   expect(roleOf('aFieldNoOneListed')).toBeUndefined()
 })
 
+test('each field the table lists as drawn whole or as read with no row has a sample here, so its test draws a value', () => {
+  // Arrange
+  const listed = [...BASH_RESULT_FIELDS.drawnWhole, ...BASH_RESULT_FIELDS.noRow]
+
+  // Act
+  const withoutSample = listed.filter(field => !(field in SAMPLES))
+
+  // Assert
+  expect(withoutSample).toEqual([])
+})
+
 test('each field the table lists as a sibling row has a sample here, and no other field has one that draws a sibling row', () => {
   // Arrange
   const sampled = Object.keys(SAMPLES).filter(field => roleOf(field) === 'siblingRow')

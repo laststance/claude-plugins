@@ -15,8 +15,14 @@ type Payload = { command: string } | { code: string; language: string } | Output
  * left for Claude Code to draw).
  */
 type Colours = Result | 'pending' | 'failed' | 'plain'
-/** Why one run of the colouring worker came to nothing: what went wrong, and whether the program could not even start. */
-type WorkerFailure = { message: string; didNotStart: boolean }
+/**
+ * Why one run of the colouring worker came to nothing. `message` is for the debug log; `reason` is a fixed short phrase for
+ * the toast (a worker's stderr can hold a private path, and a toast reaches remote hosts). `kind` says what to do:
+ * `cannot-start` (`node` missing, or not runnable: the same on every run), `deterministic` (output the engine cut or of
+ * another shape: the same for this payload on every run, and no sign that the worker is unwell) or `transient` (a timeout,
+ * a kill, a crash, a start that failed for want of a process or descriptor).
+ */
+type WorkerFailure = { message: string; reason: string; kind: 'cannot-start' | 'deterministic' | 'transient' }
 /** What one run of the colouring worker came to: its colours, or why it failed. */
 type WorkerRun = { result: Result } | { failure: WorkerFailure }
 type Options = { editor: string; theme: string; strength: number; codeStrength: number; outputStrength: number; collapsedLines: number }
@@ -57,6 +63,9 @@ const WORKER_RETRY_DELAY_MS = 1000
 const LASTING_FAILURES = 3
 // How long the notice that the worker cannot run stays on screen
 const WORKER_NOTICE_MS = 12_000
+// The errors with which the engine fails to start `node` that no retry changes: not found, not permitted, not executable, a
+// path that is no folder. A start that fails for want of a process or a descriptor (EAGAIN, EMFILE) may pass
+const CANNOT_START_CODES = new Set(['ENOENT', 'EACCES', 'ENOEXEC', 'ENOTDIR'])
 // The nodes an Output block's rows may take in one drawn tree. The engine refuses a tree past 20,000 (index.d.ts,
 // ClientElements), and the rest of this one (the ⎿, the fold, the sibling rows) takes a few more. An expanded block
 // past it (some 5,000 short lines, or fewer with many colours each) is drawn by Claude Code
@@ -112,6 +121,9 @@ const colouredRows = new Map<string, true>()
 // calls whose expanded Output block Claude Code drew first and the main screen cannot redraw whole (see
 // isTooTallToRedraw): the block stays as Claude Code drew it while expanded
 const keptAsDrawn = new Map<string, true>()
+// calls read from a resumed conversation at session start: Claude Code drew their rows before this mod was loaded (ADR 0004),
+// so colours that are ready when a drawing first asks for one still come after a drawing the screen may not be able to redo
+const resumedCalls = new Map<string, true>()
 // the colours of Output blocks, per call and plan, each with the text it was made from: a lookup for any other text
 // misses (another mod can rewrite a call's record after the tool.call hook coloured it, as secret-guard masks secrets),
 // and the key stays short. Two versions are kept, so two drawings of one call's text (the record before and after a
@@ -311,15 +323,26 @@ const runWorker = async ($: EngineInterface, payload: Payload): Promise<WorkerRu
       })
     } catch (error) {
       // the engine rejects when the program cannot start ("failed to start: ENOENT ...") and when it overruns the limit
-      // ("aborted: still running after 8000ms"): only the first is the same on every run
-      return { failure: { message: String(error), didNotStart: /failed to start/.test(String(error)) } }
+      // ("aborted: still running after 8000ms")
+      const failed = String(error)
+      const code = /failed to start: ([A-Z]+)/.exec(failed)?.[1]
+      if (code !== undefined && CANNOT_START_CODES.has(code)) return { failure: { message: failed, reason: code, kind: 'cannot-start' } }
+      return { failure: { message: failed, reason: code !== undefined ? `could not start, ${code}` : /still running after/.test(failed) ? 'timed out' : 'failed', kind: 'transient' } }
     }
-    if (done.exitCode !== 0) return { failure: { message: `Error: ${done.stderr.slice(0, 300) || `the worker exited with ${done.exitCode}`}`, didNotStart: false } }
+    if (done.exitCode !== 0) return { failure: { message: `Error: ${done.stderr.slice(0, 300) || `the worker exited with ${done.exitCode}`}`, reason: `exit code ${done.exitCode}`, kind: 'transient' } }
+    // stdout the engine cut at its limit (a dense block can print more than 4 MiB of JSON) is cut the same way on every run
+    if (done.isStdoutTruncated) return { failure: { message: 'the worker printed more than the engine hands back', reason: 'output too large', kind: 'deterministic' } }
+    let printed: unknown
     try {
-      return { result: JSON.parse(done.stdout) as Result }
+      printed = JSON.parse(done.stdout)
     } catch (error) {
-      return { failure: { message: String(error), didNotStart: false } }
+      return { failure: { message: String(error), reason: 'unexpected output', kind: 'transient' } }
     }
+    // JSON of another shape would throw in the caller, past the failure handling, and leave the payload pending for good
+    if (typeof printed !== 'object' || printed === null || !('lines' in printed) || !Array.isArray(printed.lines)) {
+      return { failure: { message: 'the worker printed JSON with no lines', reason: 'unexpected output', kind: 'deterministic' } }
+    }
+    return { result: printed as Result }
   } finally {
     endWork()
   }
@@ -333,37 +356,33 @@ const runWorker = async ($: EngineInterface, payload: Payload): Promise<WorkerRu
  * {@link noteWorkerFailure} when the failure is lasting.
  *
  * @param failure - The failure that settled it: a program that cannot start, or the last of several in a row.
- * @returns one short line to show in a toast
+ * @returns one short line to show in a toast, with a fixed reason and nothing the worker printed
  * @example
- * workerNotice({ message: 'HooksError: ... failed to start: ENOENT: Executable not found in $PATH: "node"', didNotStart: true })
+ * workerNotice({ message: 'HooksError: ... failed to start: ENOENT: Executable not found in $PATH: "node"', reason: 'ENOENT', kind: 'cannot-start' })
  * // => 'cannot start node (ENOENT), so commands and their output stay uncoloured. Put node on your PATH, then restart Claude Code.'
  */
 const workerNotice = (failure: WorkerFailure) => {
-  if (failure.didNotStart) {
-    // the engine's reason is long ("ENOENT: Executable not found in $PATH: ..."): its error code says it
-    const code = /failed to start: ([A-Z]+)/.exec(failure.message)?.[1] ?? 'failed to start'
-    return `cannot start node (${code}), so commands and their output stay uncoloured. Put node on your PATH, then restart Claude Code.`
-  }
-  // what went wrong, without the engine's "HooksError: syntax-highlight: $.process.run(node)" lead-in, on one line
-  const reason = failure.message.replace(/^.*?\$\.process\.run\(node\) /, '').replace(/\s+/g, ' ').slice(0, 80)
-  return `the colouring worker failed ${workerFailuresInARow} times in a row (${reason}), so commands and their output may stay uncoloured.`
+  if (failure.kind === 'cannot-start') return `cannot start node (${failure.reason}), so commands and their output stay uncoloured. Put node on your PATH, then restart Claude Code.`
+  return `the colouring worker failed ${workerFailuresInARow} times in a row (${failure.reason}), so commands and their output may stay uncoloured.`
 }
 
 /**
  * Counts a payload whose worker failed even after its retry, and tells the user once when the failure is lasting.
  *
  * `highlight` writes a failure to the debug log only, so with no `node` on the PATH every row stayed uncoloured and
- * nothing on screen said why. A program that cannot start is a lasting failure at once. Any other failure is one only
- * when {@link LASTING_FAILURES} payloads in a row failed, so a single killed worker raises no notice. Called by
+ * nothing on screen said why. A program that cannot start is a lasting failure at once. A transient failure is one only
+ * when {@link LASTING_FAILURES} payloads in a row failed, so a single killed worker raises no notice. A deterministic one
+ * (output the engine cut) belongs to its payload and says nothing about the worker, so it counts for nothing. Called by
  * {@link highlight}.
  *
  * @param $ - The engine interface, for `$.ui.toast`.
  * @param failure - The failure of the payload's last attempt.
  */
 const noteWorkerFailure = ($: EngineInterface, failure: WorkerFailure) => {
+  if (failure.kind === 'deterministic') return
   workerFailuresInARow++
   // one notice a session; a failure that may be a one-off stays quiet until it repeats
-  if (isWorkerNoticeShown || (!failure.didNotStart && workerFailuresInARow < LASTING_FAILURES)) return
+  if (isWorkerNoticeShown || (failure.kind === 'transient' && workerFailuresInARow < LASTING_FAILURES)) return
   isWorkerNoticeShown = true
   $.ui.toast(workerNotice(failure), { timeoutMs: WORKER_NOTICE_MS })
 }
@@ -373,8 +392,8 @@ const noteWorkerFailure = ($: EngineInterface, failure: WorkerFailure) => {
  *
  * Called when a Bash call starts (its command), when it ends (its Output block), when `show_code` runs, and by a
  * render hook that finds nothing cached yet. A worker that failed for a reason that may pass (a timeout, a kill, a
- * crash) is run once more after {@link WORKER_RETRY_DELAY_MS}; a program that cannot start is not, and while
- * {@link LASTING_FAILURES} payloads in a row have failed no payload is retried. A failure that stays is cached, so the
+ * crash) is run once more after {@link WORKER_RETRY_DELAY_MS}; a program that cannot start, or output that is cut or
+ * of another shape, is not, and while {@link LASTING_FAILURES} payloads in a row have failed no payload is retried. A failure that stays is cached, so the
  * row stays as Claude Code draws it (and is not retried on every redraw), and so is an Output block the worker leaves
  * uncoloured (a Language with no grammar, `cat notes.zzunknown`). The payload stays `pending` across the retry, so a
  * redraw in between starts no second worker.
@@ -392,14 +411,17 @@ const highlight = async ($: EngineInterface, payload: Payload) => {
   if ('failure' in run) {
     $.ui.log(`syntax-highlight: ${run.failure.message}`, { to: 'debug' })
     // a failure that may pass is tried once more, after a pause for a busy machine; not one that repeats by nature
-    if (!run.failure.didNotStart && workerFailuresInARow < LASTING_FAILURES) {
+    if (run.failure.kind === 'transient' && workerFailuresInARow < LASTING_FAILURES) {
       try {
         await $.clock.sleep(WORKER_RETRY_DELAY_MS)
       } catch {
         // a pause that fails still ends in the retry
       }
-      run = await runWorker($, payload)
-      if ('failure' in run) $.ui.log(`syntax-highlight: ${run.failure.message} (second attempt)`, { to: 'debug' })
+      // other payloads may have failed while this one waited: once the failures are lasting, nothing more is started
+      if (workerFailuresInARow < LASTING_FAILURES) {
+        run = await runWorker($, payload)
+        if ('failure' in run) $.ui.log(`syntax-highlight: ${run.failure.message} (second attempt)`, { to: 'debug' })
+      }
     }
   }
   if ('failure' in run) {
@@ -531,8 +553,9 @@ const outputPayload = (id: string, head: string): OutputPayload | null => {
  * its rows to be drawn: every command is remembered (so a result drawn before its command row is planned at once), and
  * the command and the Output block of the newest {@link WARM_CALLS} calls are coloured from the text a drawing will
  * carry. It does not hold anything back: on Claude Code 2.1.335 the first drawing of a resumed transcript is made before
- * the plugins are loaded and a render hook cannot hold it, so an expanded block taller than the main screen that is
- * drawn then is still kept as Claude Code drew it (see {@link isTooTallToRedraw}). Called by {@link warmFromConversation}.
+ * the plugins are loaded and a render hook cannot hold it, so every call it reads is noted in {@link resumedCalls}, and an
+ * expanded block of one that is taller than the main screen stays as Claude Code drew it even when its colours are ready
+ * by the time it is first asked for (see {@link isTooTallToRedraw}). Called by {@link warmFromConversation}.
  *
  * @param $ - The engine interface, for the workers.
  * @param rows - The conversation's rows, oldest first, as `$.session.messages` returns them.
@@ -548,9 +571,11 @@ const warmColours = ($: EngineInterface, rows: readonly SessionMessage[]) => {
       if (use.tool !== 'Bash' || typeof use.input.command !== 'string') continue
       const command = use.input.command.trimEnd()
       remember(commands, use.tool_use_id, command, MAX_CALLS)
+      remember(resumedCalls, use.tool_use_id, true, MAX_CALLS)
+      if (newest.length >= WARM_CALLS) continue
       // a call that errored or has no stored result is drawn by Claude Code, or is still running
       const result = use.isError === true ? null : colourableResult(use.result)
-      if (result !== null && newest.length < WARM_CALLS) newest.push({ id: use.tool_use_id, command, stdout: result.stdout })
+      if (result !== null) newest.push({ id: use.tool_use_id, command, stdout: result.stdout })
     }
   }
   // started in the order they are drawn, as the worker queue serves the newest waiting colouring first
@@ -1057,6 +1082,9 @@ export const register: Register = (on, userOptions) => {
     const result = colourableResult(e.props.output)
     if (result === null) return next(e)
     const isExpanded = e.props.isExpanded === true
+    // a result of the resumed conversation was drawn by Claude Code before this mod was loaded: colours that are ready now
+    // come too late for an expanded block the main screen cannot redraw, as for one whose colours were never ready
+    if (resumedCalls.has(id) && isTooTallToRedraw(result, isExpanded, e.viewport)) remember(keptAsDrawn, id, true, MAX_CALLS)
     // Claude Code draws the block until its colours are back; an expanded one too tall, with its sibling rows, for the
     // main screen to redraw whole stays as Claude Code drew it, so no scrolled-off rows of this drawing are left
     // doubled above a coloured one

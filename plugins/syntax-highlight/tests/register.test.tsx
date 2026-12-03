@@ -927,6 +927,7 @@ test('an Output block drawn in two versions starts no further worker when the ve
 
   // Assert: drawing the waiting version again started no worker, and it went to a worker once (twice at most: its attempt and
   // its one retry)
+  expect(startsBeforeRedraw).toBeGreaterThanOrEqual(1)
   expect(startsBeforeRedraw).toBeLessThanOrEqual(2)
   expect(started.filter(text => text === '# Version two')).toHaveLength(startsBeforeRedraw)
   while (held.length > 0) held.shift()?.()

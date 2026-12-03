@@ -9,7 +9,7 @@ import path from 'node:path'
 import { after, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { compareWithTable, groupContractIn, keysOfRecentResults, rendererFieldsIn, rendererFieldsOf, windowsBefore } from '../scripts/check-claude-code.mjs'
+import { compareWithTable, directReadsIn, groupContractIn, keysOfRecentResults, rendererFieldsIn, rendererFieldsOf, windowsBefore } from '../scripts/check-claude-code.mjs'
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'check-claude-code.mjs')
 const WORKDIR = fs.mkdtempSync(path.join(os.tmpdir(), 'syntax-highlight-check-'))
@@ -161,7 +161,12 @@ test('a field the table does not know, and a field it lists as not read that the
   const found = compareWithTable(renderer, keys)
 
   // Assert
-  assert.deepEqual(found, { unknownRendererFields: ['brandNewRow'], unknownKeys: ['aaUnknownKey', 'zzUnknownKey'], nowReadFields: ['gitOperation'] })
+  assert.deepEqual(found, {
+    unknownRendererFields: ['brandNewRow'],
+    unknownKeys: ['aaUnknownKey', 'zzUnknownKey'],
+    nowReadFields: ['gitOperation'],
+    unreadSiblings: ['stderr', 'viewedImagePaths'],
+  })
 })
 
 test('the group contract is kept while the types still say it, whatever the comment line breaks', () => {
@@ -282,6 +287,111 @@ test('a new renderer field is still exit 1 when no records could be read, so a f
   // Assert
   assert.equal(done.code, 1, done.out + done.err)
   assert.match(done.out, /NEW\s+someNewRow/)
+})
+
+test('a field the renderer reads by property after its destructuring is found when the table knows the field', () => {
+  // Arrange: the renderer destructures what it did, and now also reads hiddenRunFailure from the result
+  const text = 'let {stdout:c,stderr:P}=s,p=1;if(s.hiddenRunFailure&&c){draw()}'
+
+  // Act
+  const found = directReadsIn(text)
+
+  // Assert
+  assert.deepEqual(found, ['hiddenRunFailure'])
+})
+
+test('a renderer that reads a listed field by property makes the script exit 1 and name it', () => {
+  // Arrange: a renderer destructuring all ten known fields, and reading hiddenRunFailure from the result as well
+  const withDirectRead = bundleReading(KNOWN_FIELDS).replace('p=v0===void 0?"":v0;', 'p=v0===void 0?"":v0;if(s.hiddenRunFailure){x()}')
+  const bundle = write('cli-direct/bundle.js', withDirectRead)
+  const projects = path.join(WORKDIR, 'cli-direct/projects')
+  write('cli-direct/projects/s.jsonl', resultRow(['stdout', 'stderr']))
+  const types = write('cli-direct/types.d.ts', TYPES_WITH_GROUP_CONTRACT)
+
+  // Act
+  const done = runScript(['--bundle', bundle, '--projects', projects, '--types', types, '--days', '1'])
+
+  // Assert
+  assert.equal(done.code, 1, done.out + done.err)
+  assert.match(done.out, /READ\s+hiddenRunFailure/)
+})
+
+test('a sibling row the renderer no longer reads makes the script exit 1 and name it', () => {
+  // Arrange: the renderer stops destructuring bashEditDiff, which the hook still asks Claude Code to draw
+  const bundle = write('cli-lost-sibling/bundle.js', bundleReading(KNOWN_FIELDS.filter(field => field !== 'bashEditDiff')))
+  const projects = path.join(WORKDIR, 'cli-lost-sibling/projects')
+  write('cli-lost-sibling/projects/s.jsonl', resultRow(['stdout', 'stderr']))
+  const types = write('cli-lost-sibling/types.d.ts', TYPES_WITH_GROUP_CONTRACT)
+
+  // Act
+  const done = runScript(['--bundle', bundle, '--projects', projects, '--types', types, '--days', '1'])
+
+  // Assert
+  assert.equal(done.code, 1, done.out + done.err)
+  assert.match(done.out, /LOOK: the renderer no longer reads bashEditDiff/)
+})
+
+test('a types file that is not there makes the script exit 2: a check that did not run is not "nothing new"', () => {
+  // Arrange: everything else is as it was last time
+  const bundle = write('cli-no-types/bundle.js', bundleReading(KNOWN_FIELDS))
+  const projects = path.join(WORKDIR, 'cli-no-types/projects')
+  write('cli-no-types/projects/s.jsonl', resultRow(['stdout', 'stderr']))
+
+  // Act
+  const done = runScript(['--bundle', bundle, '--projects', projects, '--types', path.join(WORKDIR, 'cli-no-types/missing.d.ts'), '--days', '1'])
+
+  // Assert
+  assert.equal(done.code, 2, done.out + done.err)
+  assert.match(done.out, /Group contract: NOT CHECKED/)
+  assert.doesNotMatch(done.out, /Nothing new/)
+})
+
+test('a transcript link is not followed, and a key name with an escape sequence is printed as plain characters', async () => {
+  // Arrange: a real transcript holding a key with an ESC in its name, and a link to another transcript outside the folder
+  const bundle = write('cli-hostile/bundle.js', bundleReading(KNOWN_FIELDS))
+  const projects = path.join(WORKDIR, 'cli-hostile/projects')
+  write('cli-hostile/projects/real.jsonl', resultRow(['stdout', 'stderr', 'bad\u001b[2Jkey']))
+  const outside = write('cli-hostile/outside/other.jsonl', resultRow(['stdout', 'stderr', 'keyFromBehindTheLink']))
+  fs.symlinkSync(outside, path.join(projects, 'link.jsonl'))
+  const types = write('cli-hostile/types.d.ts', TYPES_WITH_GROUP_CONTRACT)
+
+  // Act
+  const done = runScript(['--bundle', bundle, '--projects', projects, '--types', types, '--days', '1'])
+
+  // Assert: the one real record is counted, the link's key never appears, and no raw ESC reaches the report
+  assert.equal(done.code, 1, done.out + done.err)
+  assert.match(done.out, /Records: 1 Bash results/)
+  assert.doesNotMatch(done.out, /keyFromBehindTheLink/)
+  assert.equal(done.out.includes('\u001b'), false)
+  assert.match(done.out, /bad\?\[2Jkey/)
+})
+
+test('the Claude Code version in the report is read from the bundle\'s path, and no program is run to ask', () => {
+  // Arrange: a bundle whose folder is named as an install names its versions
+  const bundle = write('cli-version/versions/2.1.999', bundleReading(KNOWN_FIELDS))
+  const projects = path.join(WORKDIR, 'cli-version/projects')
+  write('cli-version/projects/s.jsonl', resultRow(['stdout', 'stderr']))
+  const types = write('cli-version/types.d.ts', TYPES_WITH_GROUP_CONTRACT)
+
+  // Act
+  const done = runScript(['--bundle', bundle, '--projects', projects, '--types', types, '--days', '1'])
+
+  // Assert
+  assert.match(done.out, /^Claude Code 2\.1\.999: /)
+})
+
+test('an unknown argument, a flag with no value, a day count of 0 and a bundle that is not there each end the script with exit 2 and a message', () => {
+  // Arrange
+  const cases = [['--nonsense', 'x'], ['--days'], ['--days', '0'], ['--bundle', path.join(WORKDIR, 'no-such-bundle')]]
+
+  for (const args of cases) {
+    // Act
+    const done = runScript(args)
+
+    // Assert
+    assert.equal(done.code, 2, `${args.join(' ')}: ${done.out}${done.err}`)
+    assert.ok((done.out + done.err).trim() !== '', args.join(' '))
+  }
 })
 
 test('a group contract the types stopped making makes the script exit 1', () => {
