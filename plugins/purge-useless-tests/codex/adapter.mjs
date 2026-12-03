@@ -275,7 +275,7 @@ function afterTool(event, shared) {
  * Exists because Codex reads a Stop hook's message as an automated hook's request and weighs it against
  * the prompt: with the shared wording alone it kept the sent-back file in 0 of 5 measured runs of the
  * README prompt, which asks for tests and coverage. With this context in front of the same message it
- * deleted the file in 4 of 4 (see the README). The context says nothing the plugin does not do: it is
+ * deleted the file in 4 of 4 in the first measurements and in 1 of 5 in a later check (see the README), so it raises the odds and does not settle them. The context says nothing the plugin does not do: it is
  * sent only for a project the user turned on, in send-back mode, with a gateway that can be asked.
  * Runs on UserPromptSubmit; called by {@link onCodexHook}.
  *
