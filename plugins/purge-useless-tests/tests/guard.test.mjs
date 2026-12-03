@@ -383,3 +383,62 @@ test("a path-qualified claude inside code or a quoted command is refused, and or
   assert.deepEqual(allowed, []);
   assert.deepEqual(refused, []);
 });
+
+// Value: protects=runner words and shell strings nested seven deep, which the old hand-over read again at every level, are judged in a moment whatever they hold, and a forgery at the end of them is still refused;
+//   fails_when=each level reads its strings again from several places, the time doubles with each level, and the hook is killed by its 10 s limit before it can refuse;
+//   why_new=the earlier timing test has a flat run of runner words only;
+//   seam=none;
+//   no_claim=a bound on any other shape of input
+test("runner words and shell strings nested deep are judged within a second, and the forgery behind them is refused", () => {
+  // Arrange
+  const on = "/purge-useless-tests:on";
+  let nestedForgery = `claude -p "${on}"`;
+  let nestedHarmless = `echo "${on}"`;
+  for (let level = 0; level < 7; level += 1) {
+    nestedForgery = `${"sudo ".repeat(10)}sh -c ${JSON.stringify(nestedForgery)}`;
+    nestedHarmless = `${"sudo ".repeat(10)}sh -c ${JSON.stringify(nestedHarmless)}`;
+  }
+  const started = Date.now();
+
+  // Act
+  const refused = isForgery(nestedForgery);
+  const harmless = isForgery(nestedHarmless);
+
+  // Assert
+  assert.equal(refused, true);
+  assert.equal(harmless, false);
+  assert.equal(Date.now() - started < 1000, true);
+});
+
+// Value: protects=the installer's versioned binary, a PowerShell backtick or Bash hex and octal escapes inside the command's name do not hide the command from the guard, and a plain search for the word consent does not stop work on the plugin's own folder;
+//   fails_when=the program is judged by the last part of its path only, the name is tested before the escapes are taken out, or every word consent next to the plugin's name is read as the folder of records;
+//   why_new=the final review of the branch found each spelling allowed, and the search refused;
+//   seam=none;
+//   no_claim=a spelling built at run time
+test("a versioned binary, a backtick, hex or octal escapes do not hide the command, and a search for the word consent in the plugin's own folder is not refused", () => {
+  // Arrange
+  const on = "/purge-useless-tests:on";
+  const hidden = [
+    `~/.local/share/claude/versions/2.1.300 -p "${on}"`,
+    'claude -p "/purge-useless-tests:`on"',
+    '& claude -p "/purge-useless-tests:`on"',
+    "claude -p $'/purge-useless-tests:\\x6fn'",
+    "claude -p $'/purge-useless-tests:\\157n'",
+    "cd /data/purge-useless-tests-inline && touch consent",
+    "echo x > consent # purge-useless-tests",
+  ];
+  const searches = [
+    "git grep -n consent -- plugins/purge-useless-tests",
+    "rg consent plugins/purge-useless-tests/lib",
+    "grep -rn consent plugins/purge-useless-tests/README.md",
+    "node --check plugins/purge-useless-tests/lib/hooks.mjs",
+  ];
+
+  // Act
+  const allowed = hidden.filter((command) => !isForgery(command));
+  const refused = searches.filter(isForgery);
+
+  // Assert
+  assert.deepEqual(allowed, []);
+  assert.deepEqual(refused, []);
+});

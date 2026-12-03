@@ -7,8 +7,11 @@ const NAMES_THE_RECORDS = /purge-useless-tests[\w@.-]{0,80}["']?[\\/]+["']?conse
 /** A word that is one part of a path: `consent`, `consent/x`, `data/consent`. */
 const CONSENT_PATH_PART = /(?:^|[\\/])consent(?:[\\/]|$)/i;
 
-/** The plugin's own code that writes the record of your word (`lib/consent.mjs`, `lib/hooks.mjs`), named in the code a command hands to an interpreter. */
-const CONSENT_API = /(?<![\w-])consent\.mjs|(?<![\w-])lib\/hooks\.mjs|\bonUserPromptExpansion\b/;
+/** Programs that make, move or delete files: a bare `consent` word they are given may be the folder of records. */
+const WRITES_FILES = new Set(["cp", "mv", "rm", "touch", "mkdir", "tee", "ln", "dd", "install", "rsync", "truncate", "rmdir", "chmod"]);
+
+/** The plugin's own code that writes the record of your word (`lib/consent.mjs`, `onUserPromptExpansion`), named in the code a command hands to an interpreter. */
+const CONSENT_API = /(?<![\w-])consent\.mjs|\bonUserPromptExpansion\b/;
 
 /** The field of the event Claude Code raises for a typed command, written out as JSON, a dictionary or an object. */
 const WRITES_THE_EVENT = /hook_event_name\W{1,40}UserPromptExpansion/i;
@@ -75,11 +78,21 @@ const INERT_OPTIONS = new Set(["-m", "-am", "--message", "-F", "--file", "-b", "
 /** The same options written with their value attached: `--message=text`, `--body=text`. */
 const INERT_OPTION_WITH_VALUE = /^--(?:message|file|body|title|trailer|grep|author|notes|subject)=/;
 
+/** The native installer's binary: `~/.local/share/claude/versions/2.1.300`, named by its version. */
+const CLAUDE_VERSIONED = /[\\/]claude[\\/]versions[\\/]/i;
+
 /** A Windows path to `claude`, as an unquoted word of PowerShell: its backslashes are not the escapes a shell would read. */
 const CLAUDE_WINDOWS_PATH = /\\claude(?:-code)?(?:\.(?:exe|cmd|bat|ps1))?(?![\w-])/i;
 
 /** Most words one simple command may have before it is read as a start: a longer one is refused. */
 const MAX_WORDS = 400;
+
+/** Most commands and strings one guard check may read before the text is refused: nesting must not use up the hook's time. */
+const MAX_WORK = 20000;
+
+/** Commands read so far by the check at hand, and what each string of shell text was judged to be. */
+let work = 0;
+const judged = new Map();
 
 /**
  * Reads quoted text inside double quotes, running the substitutions it holds.
@@ -401,7 +414,7 @@ function programName(word) {
  */
 function isTheProgram(word) {
   const name = programName(word);
-  return CLAUDE_NAME.test(name) || name === "cli.mjs";
+  return CLAUDE_NAME.test(name) || name === "cli.mjs" || CLAUDE_VERSIONED.test(word);
 }
 
 /**
@@ -422,14 +435,19 @@ function namesTheProgram(word) {
  * @returns True when a command in it could. Text that cannot be read as shell is judged by the wider rule.
  */
 function stringStartsTheProgram(text) {
+  // A string met again (a runner's words are tried from several places) keeps its first answer; one that is being read counts as no start
+  if (judged.has(text)) return judged.get(text);
+  judged.set(text, false);
+  let answer;
   try {
     const commands = simpleCommands(text);
-    if (commands.some((words) => startsTheProgram(words, text))) return true;
     // A script written by a here-document and run by another command of the same text
-    return commands.some(runsAFile) && commands.bodies.some(stringStartsTheProgram);
+    answer = commands.some((words) => startsTheProgram(words, text)) || (commands.some(runsAFile) && commands.bodies.some(stringStartsTheProgram));
   } catch {
-    return ANYWHERE.test(text);
+    answer = ANYWHERE.test(text);
   }
+  judged.set(text, answer);
+  return answer;
 }
 
 /**
@@ -487,8 +505,9 @@ function runsAFile(words) {
  * @returns True when the command could start Claude Code or the plugin's script.
  */
 function startsTheProgram(words, raw, mayHandOver = true) {
-  // A command this long is not one anybody types by hand: judged by the strict rule
-  if (words.length > MAX_WORDS) return true;
+  // A command this long, or text that takes this much reading, is not one anybody types by hand: refused
+  work += 1;
+  if (words.length > MAX_WORDS || work > MAX_WORK) return true;
   const index = commandWord(words);
   // A variable the program is given (`GIT_PAGER='claude -p ...' git log`) may be run by it
   if (words.slice(0, index).some((word) => /^[A-Za-z_]\w*=/.test(word) && CLAUDE_IN_CODE.test(word.slice(word.indexOf("=") + 1)))) return true;
@@ -497,7 +516,7 @@ function startsTheProgram(words, raw, mayHandOver = true) {
   // A program held in a variable or printed by a substitution cannot be named here: it may be any
   if (program.startsWith("$")) return true;
   const name = programName(program);
-  if (CLAUDE_NAME.test(name) || name === "cli.mjs") return true;
+  if (CLAUDE_NAME.test(name) || name === "cli.mjs" || CLAUDE_VERSIONED.test(program)) return true;
   const later = words.slice(index + 1);
   if (EVALUATORS.has(name)) return later.some(stringStartsTheProgram);
   // With no string and no script file, a shell or an interpreter runs whatever is sent into it (a here-document, a pipe, a here-string)
@@ -577,7 +596,15 @@ function runsConsentCode(command) {
  */
 function namesConsentFolder(command) {
   try {
-    return simpleCommands(command).some((words) => words.some((word) => CONSENT_PATH_PART.test(word)));
+    return simpleCommands(command).some((words) => {
+      const name = programName(words[commandWord(words)] ?? "");
+      return words.some((word, at) => {
+        if (!CONSENT_PATH_PART.test(word)) return false;
+        // A word with a slash in it is a path; a bare `consent` is the folder only where a file is written or made
+        if (/[\\/]/.test(word)) return true;
+        return WRITES_FILES.has(name) || /^\d*>>?$/.test(words[at - 1] ?? "");
+      });
+    });
   } catch {
     return /(?:^|[\s"'\\/])consent(?:[\s"'\\/]|$)/i.test(command);
   }
@@ -612,11 +639,19 @@ export function isForgery(command) {
   // The folder of records written with a `cd` in between names the plugin's data folder and a path part `consent`
   if (/purge-useless-tests/i.test(command) && namesConsentFolder(command)) return true;
   // The words as a shell reads them, with the quotes, the escapes and the JSON escapes taken out: `/purge-useless-tests:o''n` is the command
-  const plain = command.replace(/\\u([0-9a-fA-F]{4})/g, (_, hex) => String.fromCharCode(Number.parseInt(hex, 16)));
-  if (!TYPES_THE_COMMAND.test(command) && !TYPES_THE_COMMAND.test(plain) && !TYPES_THE_COMMAND.test(unquoted(plain))) return false;
+  const plain = command
+    .replace(/\\u([0-9a-fA-F]{4})/g, (_, hex) => String.fromCharCode(Number.parseInt(hex, 16)))
+    // The escapes of Bash's $'...' quoting
+    .replace(/\\x([0-9a-fA-F]{2})/g, (_, hex) => String.fromCharCode(Number.parseInt(hex, 16)))
+    .replace(/\\([0-7]{3})/g, (_, octal) => String.fromCharCode(Number.parseInt(octal, 8)));
+  // A PowerShell backtick escapes the next character: `:`on` is `:on`
+  const withoutBackticks = plain.replaceAll("`", "");
+  if (!TYPES_THE_COMMAND.test(command) && !TYPES_THE_COMMAND.test(plain) && !TYPES_THE_COMMAND.test(withoutBackticks) && !TYPES_THE_COMMAND.test(unquoted(plain))) return false;
   if (WRITES_THE_EVENT.test(command) || WRITES_THE_EVENT.test(plain)) return true;
   // The reader takes the backslashes of an unquoted Windows path for escapes, which loses the program's name
   if (CLAUDE_WINDOWS_PATH.test(command)) return true;
   // Text that is not shell this code can read is judged there by the wider rule
-  return stringStartsTheProgram(plain);
+  work = 0;
+  judged.clear();
+  return stringStartsTheProgram(plain) || (withoutBackticks !== plain && stringStartsTheProgram(withoutBackticks));
 }
