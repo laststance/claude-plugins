@@ -71,10 +71,11 @@ const TYPES_WITH_GROUP_CONTRACT = [
  * Runs the script as a command.
  *
  * @param args - Its arguments.
+ * @param env - Its environment: the test's own unless a test gives it a PATH of its own.
  * @returns its exit code and what it printed
  */
-const runScript = args => {
-  const done = spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', timeout: 30_000 })
+const runScript = (args, env = process.env) => {
+  const done = spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', timeout: 30_000, env })
 
   return { code: done.status, out: done.stdout, err: done.stderr }
 }
@@ -392,6 +393,38 @@ test('an unknown argument, a flag with no value, a day count of 0 and a bundle t
     assert.equal(done.code, 2, `${args.join(' ')}: ${done.out}${done.err}`)
     assert.ok((done.out + done.err).trim() !== '', args.join(' '))
   }
+})
+
+test('a projects folder that is not there makes the script exit 2 and say it could not read it', () => {
+  // Arrange
+  const bundle = write('cli-no-projects/bundle.js', bundleReading(KNOWN_FIELDS))
+  const types = write('cli-no-projects/types.d.ts', TYPES_WITH_GROUP_CONTRACT)
+
+  // Act
+  const done = runScript(['--bundle', bundle, '--projects', path.join(WORKDIR, 'cli-no-projects/nowhere'), '--types', types, '--days', '1'])
+
+  // Assert
+  assert.equal(done.code, 2, done.out + done.err)
+  assert.match(done.out, /Records: could not read/)
+})
+
+test('without --bundle the script finds the claude on the PATH, follows its link and reads the version from where it leads', () => {
+  // Arrange: a claude on a PATH of its own, linked to a bundle kept in a folder named for its version
+  const bundle = write('cli-path/versions/2.1.777', bundleReading(KNOWN_FIELDS))
+  const bin = path.join(WORKDIR, 'cli-path/bin')
+  fs.mkdirSync(bin, { recursive: true })
+  fs.symlinkSync(bundle, path.join(bin, 'claude'))
+  fs.chmodSync(bundle, 0o755)
+  const projects = path.join(WORKDIR, 'cli-path/projects')
+  write('cli-path/projects/s.jsonl', resultRow(['stdout', 'stderr']))
+  const types = write('cli-path/types.d.ts', TYPES_WITH_GROUP_CONTRACT)
+
+  // Act
+  const done = runScript(['--projects', projects, '--types', types, '--days', '1'], { ...process.env, PATH: bin })
+
+  // Assert
+  assert.equal(done.code, 0, done.out + done.err)
+  assert.match(done.out, /^Claude Code 2\.1\.777: /)
 })
 
 test('a group contract the types stopped making makes the script exit 1', () => {

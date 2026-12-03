@@ -13,7 +13,7 @@ const MAIN_SCREEN = { columns: 80, rows: 24, isFullscreen: false }
 type StoredCall = { id: string; command: string; stdout: string; isError?: true; record?: Record<string, unknown> }
 
 /** What a read of the conversation is answered with: its rows, a refusal as a value, or the hook's own refusal. */
-type ReadAnswer = { value: SessionMessage[] | { deny: string } } | { deny: string }
+type ReadAnswer = { value: SessionMessage[] | { deny: string } } | { deny: string } | Promise<never>
 
 /**
  * What the engine stand-in saw: each result Claude Code was asked to draw, each text the worker was asked to colour, each
@@ -127,6 +127,41 @@ const outputBlock = (id: string, stdout: string, isExpanded = true) =>
     props: { tool_use_id: id, tool: 'Bash', output: { stdout, stderr: '', interrupted: false, isImage: false, noOutputExpected: false }, isErrored: false, isExpanded },
   }) as const
 
+/** A run of Bash calls as Claude Code asks a ToolGroup hook to draw it, expanded as ctrl+o and verbose draw it. */
+const expandedGroup = (requestId: string, ids: string[]) =>
+  ({
+    plugin: PLUGIN,
+    surface: 'terminal',
+    component: 'ToolGroup',
+    requestId,
+    viewport: MAIN_SCREEN,
+    props: {
+      calls: ids.map(id => ({ tool_use_id: id, tool: 'Bash', input: { command: 'cat notes.md' }, isRunning: false, isErrored: false, isInterrupted: false })),
+      isActive: false,
+      isExpanded: true,
+    },
+  }) as const
+
+/** A Bash call's row as a group's row is drawn: expanded, with its result in `output`. */
+const groupedRow = (id: string, command: string, stdout: string) =>
+  ({
+    plugin: PLUGIN,
+    surface: 'terminal',
+    component: 'ToolUse',
+    requestId: id,
+    viewport: MAIN_SCREEN,
+    props: {
+      tool_use_id: id,
+      tool: 'Bash',
+      input: { command },
+      isRunning: false,
+      isErrored: false,
+      isInterrupted: false,
+      isExpanded: true,
+      output: { stdout, stderr: '', interrupted: false, isImage: false, noOutputExpected: false },
+    },
+  }) as const
+
 /** A Markdown list of `count` items, one a line. */
 const listOf = (count: number) => `${Array.from({ length: count }, (_, n) => `- item ${n}`).join('\n')}\n`
 
@@ -201,6 +236,60 @@ test('a session start is not held up by workers that never answer', async ($, on
   // Assert: the start went on with its colours still being made
   expect(started).toEqual({ cwd: '/Users/me/project' })
   expect(seen.workerTexts).toEqual(expect.arrayContaining(['# Stuck', 'cat stuck.md']))
+})
+
+test('a grouped row of a resumed call taller than the main screen is drawn plain from its first drawing, and one that fits is coloured, though the session start coloured both', async ($, on) => {
+  // Arrange: a 40-line and a 5-line `cat`, both coloured by the session start, and the group expanded as verbose draws it
+  const tall = listOf(40)
+  const short = listOf(5)
+  const rows = conversationOf([
+    { id: 'resumed-group-tall', command: 'cat tall.md', stdout: tall },
+    { id: 'resumed-group-short', command: 'cat short.md', stdout: short },
+  ])
+  const seen = standInForClaudeCode(on, () => ({ value: rows }))
+  await startSession($)
+  await untilColoured(seen, 4)
+  const group = await $.ui.mount(expandedGroup('group-resumed', ['resumed-group-tall', 'resumed-group-short']))
+
+  // Act: Claude Code drew both rows before this mod was loaded; the rows are asked for now
+  const tallRow = await $.ui.mount(groupedRow('resumed-group-tall', 'cat tall.md', tall))
+  const shortRow = await $.ui.mount(groupedRow('resumed-group-short', 'cat short.md', short))
+
+  // Assert: the tall row would double the rows that scrolled off, so it stays plain; the short one takes its colours
+  const coloursOfItemZero = async (drawing: { findAll: (query: { type: 'Text' }) => Promise<Array<{ text: string; props: Record<string, unknown> }>> }) =>
+    (await drawing.findAll({ type: 'Text' })).filter(t => t.text === '- item 0').map(t => t.props.color)
+  expect(await coloursOfItemZero(tallRow)).not.toContain('#e62626')
+  expect(await coloursOfItemZero(shortRow)).toContain('#e62626')
+  for (const handle of [shortRow, tallRow, group]) await handle.unmount()
+})
+
+test('a session start is not held up by a read of the conversation that never answers', async ($, on) => {
+  // Arrange
+  const seen = standInForClaudeCode(on, () => new Promise<never>(() => {}))
+
+  // Act
+  const started = await startSession($)
+
+  // Assert: the start went on while the read was still waiting
+  expect(started).toEqual({ cwd: '/Users/me/project' })
+  expect(seen.reads).toEqual([{ last: 200 }])
+  expect(seen.workerTexts).toEqual([])
+})
+
+test('a second session start over the same conversation starts no colouring that was made already', async ($, on) => {
+  // Arrange
+  const rows = conversationOf([{ id: 'resumed-twice', command: 'cat twice.md', stdout: '# Twice\n' }])
+  const seen = standInForClaudeCode(on, () => ({ value: rows }))
+  await startSession($)
+  await untilColoured(seen, 2)
+  const textsAfterTheFirst = [...seen.workerTexts]
+
+  // Act: the mod is loaded again over the same session (a reload), and its start reads the conversation again
+  await startSession($)
+  await new Promise(resolve => setTimeout(() => resolve(undefined), 30))
+
+  // Assert
+  expect(seen.workerTexts).toEqual(textsAfterTheFirst)
 })
 
 test('a session with nobody at the prompt (a -p run) reads no conversation and starts no worker', async ($, on) => {

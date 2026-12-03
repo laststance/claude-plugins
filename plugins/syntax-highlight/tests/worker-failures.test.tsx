@@ -16,8 +16,8 @@ type Verdict = 'colours' | 'is killed' | 'times out' | 'crashes' | 'prints garba
 /** What the engine stand-in saw: each text the worker was asked to colour, the pauses asked, the toasts shown and the debug log lines. */
 type Seen = { runs: string[]; waits: number[]; toasts: string[]; logs: string[]; releasePause: () => void }
 
-/** How the pause before a retry (`$.clock.sleep`) ends: at once, in a refusal, or only when the test lets it. */
-type Pause = 'ends at once' | 'is refused' | 'is held'
+/** How the pause before a retry (`$.clock.sleep`) ends: at once, in a refusal, only when the test lets it, or so for the first pause asked and at once for the rest. */
+type Pause = 'ends at once' | 'is refused' | 'is held' | 'is held for the first only'
 
 /**
  * Stands in for Claude Code beneath the mod: draws any row it is asked for as one Text, and answers the colouring worker
@@ -26,15 +26,17 @@ type Pause = 'ends at once' | 'is refused' | 'is held'
  * @param on - The test's `on`, whose hooks sit beneath every plugin.
  * @param verdictFor - What the worker does, given the text it was asked to colour and which attempt at that text this is.
  * @param pause - How the pause before a retry ends.
+ * @param toastsAreRefused - Whether a hook beneath the mod refuses every toast (it is still seen).
  * @returns what the stand-in saw, filled in as the test runs
  * @example
  * const seen = standInForWorker(on, (_, attempt) => (attempt === 1 ? 'is killed' : 'colours'))
  * // after a command row is drawn: seen.runs → ['ls', 'ls']
  */
-const standInForWorker = (on: On, verdictFor: (text: string, attempt: number) => Verdict, pause: Pause = 'ends at once'): Seen => {
+const standInForWorker = (on: On, verdictFor: (text: string, attempt: number) => Verdict, pause: Pause = 'ends at once', toastsAreRefused = false): Seen => {
   const held: Array<() => void> = []
   const seen: Seen = { runs: [], waits: [], toasts: [], logs: [], releasePause: () => held.splice(0).forEach(release => release()) }
   const attempts = new Map<string, number>()
+  let pausesAsked = 0
   on('ui.render', ($, e) => {
     const { Text } = $.ui.resolve(e)
 
@@ -75,8 +77,9 @@ const standInForWorker = (on: On, verdictFor: (text: string, attempt: number) =>
   })
   on('clock.sleep', (_, e) => {
     seen.waits.push(e.ms)
+    pausesAsked++
     if (pause === 'is refused') return { deny: 'the pause was refused' }
-    if (pause === 'is held') return new Promise<{ value: undefined }>(resolve => held.push(() => resolve({ value: undefined })))
+    if (pause === 'is held' || (pause === 'is held for the first only' && pausesAsked === 1)) return new Promise<{ value: undefined }>(resolve => held.push(() => resolve({ value: undefined })))
 
     return { value: undefined }
   })
@@ -87,6 +90,7 @@ const standInForWorker = (on: On, verdictFor: (text: string, attempt: number) =>
   })
   on('ui.toast', (_, e, next) => {
     seen.toasts.push(e.text)
+    if (toastsAreRefused) return { deny: 'toasts are refused here' }
 
     return next(e)
   })
@@ -349,6 +353,59 @@ test('drawing a row again while its worker waits to be retried starts no worker'
   expect(runsInThePause).toEqual(['echo drawn during the pause'])
   expect(seen.runs).toEqual(['echo drawn during the pause', 'echo drawn during the pause'])
   expect(await textsOf(row)).toContain('echo drawn during the pause')
+  await row.unmount()
+})
+
+test('a retry waiting when the failures become lasting starts no worker', async ($, on) => {
+  // Arrange: every worker run is killed; the first retry's pause is held, the pauses of the next three commands end at once
+  const seen = standInForWorker(on, () => 'is killed', 'is held for the first only')
+  const waiting = await $.ui.mount(commandRow('worker-17-0', 'echo waiting'))
+  await waiting.redraw()
+  for (const n of [1, 2, 3]) {
+    const row = await $.ui.mount(commandRow(`worker-17-${n}`, `echo failing ${n}`))
+    await row.redraw()
+    await row.unmount()
+  }
+  expect(seen.toasts).toHaveLength(1)
+
+  // Act: the pause of the first command ends, after three others failed twice each
+  seen.releasePause()
+  await waiting.redraw()
+
+  // Assert: it was run once and not again
+  expect(seen.runs.filter(text => text === 'echo waiting')).toEqual(['echo waiting'])
+  await waiting.unmount()
+})
+
+test('a toast another mod refuses does not stop a failed row from settling, and the next failure is not retried', async ($, on) => {
+  // Arrange: node is missing, and a hook beneath the mod refuses every toast
+  const seen = standInForWorker(on, () => 'cannot start', 'ends at once', true)
+
+  // Act
+  const first = await $.ui.mount(commandRow('worker-18-1', 'echo refused toast'))
+  await first.redraw()
+  await first.redraw()
+  const second = await $.ui.mount(commandRow('worker-18-2', 'echo after the refused toast'))
+  await second.redraw()
+
+  // Assert: each row was run once, left to Claude Code, and drawn again without a new run; the mod raised no error of its own
+  expect(seen.runs).toEqual(['echo refused toast', 'echo after the refused toast'])
+  expect(await textsOf(first)).toEqual([CLAUDE_CODE_DRAWS])
+  expect(await textsOf(second)).toEqual([CLAUDE_CODE_DRAWS])
+  await first.unmount()
+  await second.unmount()
+})
+
+test('each failed attempt is written to the debug log, and the second is marked as such', async ($, on) => {
+  // Arrange: both attempts crash
+  const seen = standInForWorker(on, () => 'crashes')
+
+  // Act
+  const row = await $.ui.mount(commandRow('worker-16', 'echo logged failures'))
+  await row.redraw()
+
+  // Assert
+  expect(seen.logs).toEqual(['syntax-highlight: Error: SyntaxError: boom', 'syntax-highlight: Error: SyntaxError: boom (second attempt)'])
   await row.unmount()
 })
 

@@ -228,13 +228,17 @@ export const compareWithTable = (renderer, keys) => ({
  * @returns {string | null} the path of the binary (or `cli.js`), or null when none is on the PATH
  */
 const installedClaude = () => {
+  // Windows names an executable with a suffix (`claude.exe`) that the shell adds and file calls do not
+  const suffixes = process.platform === 'win32' ? ['', ...(process.env.PATHEXT ?? '.EXE;.CMD;.BAT').split(';').filter(Boolean)] : ['']
   for (const dir of (process.env.PATH ?? '').split(path.delimiter)) {
-    const candidate = path.join(dir, 'claude')
-    try {
-      fs.accessSync(candidate, fs.constants.X_OK)
-      if (fs.statSync(candidate).isFile()) return fs.realpathSync(candidate)
-    } catch {
-      // not here
+    for (const suffix of suffixes) {
+      const candidate = path.join(dir, `claude${suffix}`)
+      try {
+        fs.accessSync(candidate, fs.constants.X_OK)
+        if (fs.statSync(candidate).isFile()) return fs.realpathSync(candidate)
+      } catch {
+        // not here
+      }
     }
   }
   return null

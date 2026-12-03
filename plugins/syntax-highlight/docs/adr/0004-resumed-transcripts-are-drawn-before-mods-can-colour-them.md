@@ -20,6 +20,6 @@ So the mod reads the conversation at `session.start` and starts colouring the co
 
 - **What is still missing in the Mod API** for [#29](https://github.com/laststance/claude-plugins/issues/29): a hook point that is awaited before a resumed conversation's first draw and from which its rows can be read. Any one of: Claude Code loads mods and finishes `session.start` before it draws the resumed transcript; the first answer of a render hook is awaited for rows already in the transcript; `session.load` carries the target's rows on `e`, or lets `$.session.messages({ id })` through for a mod that calls `$.session.messages`.
 - A session with nobody at the prompt (`-p`, the SDK) reads nothing.
-- A grouped row (verbose mode) of a resumed conversation has no such guard: its plain-styling rule runs only while colours are pending, so colours that win the race can still draw it over Claude Code's first drawing.
+- A grouped row (verbose mode) of a resumed call takes the same rule: its plain-styling guard for a row too tall for the screen applies from its first drawing, whether its colours are ready or pending.
 - A conversation that cannot be read leaves every row to be coloured as it is drawn, as in 0.1.3.
 - The newest twelve calls are a bound on the work done at start, not a claim about which rows are visible: colouring older rows goes on as they are drawn.

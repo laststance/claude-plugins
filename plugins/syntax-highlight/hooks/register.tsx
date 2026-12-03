@@ -954,7 +954,9 @@ const groupedRow = ($: EngineInterface, e: GroupedRowEvent, elements: { Box: any
   // a row whose colours are still to come is drawn again once they are back: one too tall for the main screen to redraw
   // whole keeps its plain styling in this fold state, so no scrolled-off rows of this drawing are left above a new one
   const kept = `${id}:${isFolded ? 'folded' : 'full'}`
-  const isStillColouring = [commandColours, outputColours].some(colours => colours === undefined || colours === 'pending')
+  // (a call read from the resumed conversation was drawn by Claude Code before this mod was loaded: its colours, ready or
+  // not, come after a drawing too)
+  const isStillColouring = resumedCalls.has(id) || [commandColours, outputColours].some(colours => colours === undefined || colours === 'pending')
   if (isStillColouring && !keptPlain.has(kept)) {
     const shownCommand = isFolded ? commandText.slice(0, options.collapsedLines) : commandText
     // the blank line above the row and both fold hints are counted, as the prompt below is
