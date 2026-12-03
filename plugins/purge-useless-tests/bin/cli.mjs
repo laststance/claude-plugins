@@ -55,7 +55,7 @@ const STAGE_OF_EVENT = {
  */
 const failureLine = async (error, eventName) => {
   const code = [error?.code, error?.name].find((value) => typeof value === "string" && /^[A-Z][A-Za-z0-9_]{1,40}$/.test(value)) ?? "unknown error";
-  const given = typeof error?.stage === "string" && /^while [a-z ,']{3,80}$/.test(error.stage) ? error.stage : "";
+  const given = typeof error?.stage === "string" && /^while [A-Za-z ,']{3,80}$/.test(error.stage) ? error.stage : "";
   const stage = given || STAGE_OF_EVENT[eventName] || (command === "status" ? "while reading the status" : "while reading the hook event");
   const where = /(?:lib|bin)\/[\w.-]+\.mjs:\d+:\d+/.exec(String(error?.stack ?? ""))?.[0] ?? "";
   const sent = Number.isInteger(error?.sent) && error.sent > 0 ? Math.min(error.sent, 999) : 0;

@@ -4,7 +4,7 @@ import { appendFileSync, chmodSync, lutimesSync, mkdirSync, mkdtempSync, readdir
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { appendEvent, claimOnce, dataDir, lockTurnEnd, pruneOld, readEvents, replay } from "../lib/state.mjs";
+import { appendEvent, claimOnce, dataDir, lockTurnEnd, projectHash, pruneOld, readEvents, readLatestStatus, replay } from "../lib/state.mjs";
 
 const A = "a".repeat(64);
 const B = "b".repeat(64);
@@ -560,4 +560,24 @@ test("a prompt whose only write began and never reported back is among the promp
   // Assert
   assert.equal(view.startPrompts.has("p1"), true);
   assert.equal(view.writePrompts.has("p1"), false);
+});
+
+// Value: protects=a dangling snapshot link in the status folder is no snapshot, and does not make the status command fail;
+//   fails_when=the stat of a listed name is outside the try, and one broken link throws out of the status command;
+//   why_new=the status tests plant files that are not JSON, not links that lead nowhere;
+//   seam=none;
+//   no_claim=a snapshot that is half written
+test("a snapshot link that leads nowhere is skipped when the newest snapshot is looked for", () => {
+  // Arrange
+  const dir = mkdtempSync(join(tmpdir(), "put-state-"));
+  mkdirSync(join(dir, "status"));
+  const hash = projectHash("/work/app");
+  symlinkSync(join(dir, "gone.json"), join(dir, "status", `${hash}-s1.json`));
+  writeFileSync(join(dir, "status", `${hash}-s2.json`), JSON.stringify({ model: "m" }));
+
+  // Act
+  const snapshot = readLatestStatus(dir, "/work/app");
+
+  // Assert
+  assert.equal(snapshot.model, "m");
 });

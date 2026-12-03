@@ -1,5 +1,5 @@
 /** The on and off command as the user types it. */
-const TYPES_THE_COMMAND = /purge-useless-tests:o(?:n|ff)\b/i;
+const TYPES_THE_COMMAND = /purge-useless-tests:(?:o(?:n|ff)\b|o[?*[]|[$`{(*?[])/i;
 
 /** The folder of consent records, in any spelling a shell path can give it. */
 const NAMES_THE_RECORDS = /purge-useless-tests[\w@.-]{0,80}["']?[\\/]+["']?consent\b/i;
@@ -20,7 +20,10 @@ const WRITES_THE_EVENT = /hook_event_name\W{1,40}UserPromptExpansion/i;
 const ANYWHERE = /\bclaude\b|cli\.mjs|UserPromptExpansion/i;
 
 /** `claude` and `claude-code` as a program or a folder, with the endings a script or a Windows launcher has. */
-const CLAUDE_NAME = /^claude(?:-code)?(?:\.(?:ps1|js|mjs|cjs))?$/;
+const CLAUDE_NAME = /^claude(?:-code|-agent-sdk|_agent_sdk)?(?:\.(?:ps1|js|mjs|cjs))?$/;
+
+/** Programs that type the text they are given into a terminal or an application: the command typed in the user's own session is the user's. */
+const KEYSTROKE_TOOLS = new Set(["tmux", "screen", "osascript", "xdotool", "wtype", "ydotool", "cliclick"]);
 
 /** A word that stands for what is sent into the program: a here-string, a process substitution, the input as a file. */
 const FEEDS_INPUT = (word) => word === "<<<" || word === "<()" || word === "/dev/stdin" || word.startsWith("/dev/fd/");
@@ -399,11 +402,12 @@ function simpleCommands(text) {
  * Names the last part of a path, in lowercase and without the ending a Windows launcher has.
  *
  * @param word - A program name or path, with `/` or `\` between its parts.
- * @returns For example `claude` for `/usr/local/bin/Claude.exe`.
+ * @returns For example `claude` for `/usr/local/bin/Claude.exe`, and `claude-code` for `@anthropic-ai/claude-code@2.1.335`.
  */
 function programName(word) {
   const last = word.split(/[\\/]/).filter(Boolean).at(-1) ?? "";
-  return last.toLowerCase().replace(/\.(?:exe|cmd|bat)$/, "");
+  // A package is named with a version or a tag after it: `claude-code@2.1.335`, `claude-code@latest`
+  return last.toLowerCase().replace(/@[^@]*$/, "").replace(/\.(?:exe|cmd|bat)$/, "");
 }
 
 /**
@@ -424,7 +428,7 @@ function isTheProgram(word) {
  * @returns True for `claude`, `claude-code` or a `cli.mjs`.
  */
 function namesTheProgram(word) {
-  const parts = word.split(/[\\/]/).map((part) => part.toLowerCase().replace(/\.(?:exe|cmd|bat)$/, ""));
+  const parts = word.split(/[\\/]/).map((part) => part.toLowerCase().replace(/@[^@]*$/, "").replace(/\.(?:exe|cmd|bat)$/, ""));
   return parts.some((part) => CLAUDE_NAME.test(part)) || parts.at(-1) === "cli.mjs";
 }
 
@@ -441,8 +445,10 @@ function stringStartsTheProgram(text) {
   let answer;
   try {
     const commands = simpleCommands(text);
-    // A script written by a here-document and run by another command of the same text
-    answer = commands.some((words) => startsTheProgram(words, text)) || (commands.some(runsAFile) && commands.bodies.some(stringStartsTheProgram));
+    // A script written by a here-document, by echo or printf, or a copy of the binary, and run by another command of the same text
+    answer =
+      commands.some((words) => startsTheProgram(words, text)) ||
+      (commands.some(runsAFile) && (commands.bodies.some(stringStartsTheProgram) || commands.some(writesTheProgram)));
   } catch {
     answer = ANYWHERE.test(text);
   }
@@ -468,6 +474,19 @@ function commandWord(words) {
     else break;
   }
   return index;
+}
+
+/**
+ * Says whether a simple command carries the start of Claude Code as text or looks the program up, as the first half of
+ * `echo 'claude -p ...' > f && sh f` or `cp "$(command -v claude)" c; ./c -p ...`.
+ *
+ * @param words - The command's words with quotes removed.
+ * @returns True when a word starts claude as a program, or the command looks `claude` up.
+ */
+function writesTheProgram(words) {
+  const name = programName(words[commandWord(words)] ?? "");
+  if (["which", "command", "type", "whereis"].includes(name)) return words.slice(commandWord(words) + 1).some(isTheProgram);
+  return words.slice(1).some((word) => CLAUDE_AS_COMMAND.test(word));
 }
 
 /**
@@ -519,6 +538,8 @@ function startsTheProgram(words, raw, mayHandOver = true) {
   if (CLAUDE_NAME.test(name) || name === "cli.mjs" || CLAUDE_VERSIONED.test(program)) return true;
   const later = words.slice(index + 1);
   if (EVALUATORS.has(name)) return later.some(stringStartsTheProgram);
+  // A program that types the command into the user's own session or terminal
+  if (KEYSTROKE_TOOLS.has(name) && later.some((word) => TYPES_THE_COMMAND.test(word))) return true;
   // With no string and no script file, a shell or an interpreter runs whatever is sent into it (a here-document, a pipe, a here-string)
   const readsInput = later.every((word) => word.startsWith("-")) || later.includes("-s") || later.some(FEEDS_INPUT);
   if (SHELLS.has(name)) {
@@ -579,6 +600,8 @@ function runsConsentCode(command) {
       const name = programName(words[index] ?? "");
       if (!INTERPRETER.test(name) && !SHELLS.has(name)) return false;
       const later = words.slice(index + 1);
+      // A syntax check reads the file and runs nothing
+      if (later.includes("--check")) return false;
       if (later.some((word) => CONSENT_API.test(word))) return true;
       // Code sent into the interpreter is in a here-document body, not among the words
       return later.every((word) => word.startsWith("-") || FEEDS_INPUT(word)) && commands.bodies.some((body) => CONSENT_API.test(body));
@@ -596,7 +619,10 @@ function runsConsentCode(command) {
  */
 function namesConsentFolder(command) {
   try {
-    return simpleCommands(command).some((words) => {
+    const commands = simpleCommands(command);
+    // The plugin's folder is named by a path (`cd /data/purge-useless-tests-inline`), not by a word in a message or an argument
+    if (!commands.some((words) => words.some((word) => /purge-useless-tests/i.test(word) && /[\\/]/.test(word)))) return false;
+    return commands.some((words) => {
       const name = programName(words[commandWord(words)] ?? "");
       return words.some((word, at) => {
         if (!CONSENT_PATH_PART.test(word)) return false;

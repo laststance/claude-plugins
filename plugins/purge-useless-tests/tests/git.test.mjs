@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { gitIgnored, gitIgnoredAsync, gitTracks } from "../lib/git.mjs";
+import { gitBudget, gitIgnored, gitIgnoredAsync, gitTracks } from "../lib/git.mjs";
 
 /** Creates a repository whose index holds `src/kept.test.ts`, a file then removed from the working tree. */
 function repository() {
@@ -257,4 +257,35 @@ test("the question asked without holding up the thread names the ignored files a
   assert.deepEqual([...answered], ["generated/b.ts"]);
   assert.deepEqual([...answered], [...sameAnswer]);
   assert.equal(broken, null);
+});
+
+// Value: protects=time spent waiting for git is added up once for calls that overlap, and git is no longer asked when the budget is spent;
+//   fails_when=overlapping waits are added together, so a few slow questions asked at once use up the whole budget, or a question is still asked past it;
+//   why_new=the hooks counted every wait; a budget has no test that does not wait for real time;
+//   seam=none;
+//   no_claim=the real time git takes (the clock is given)
+test("the budget counts overlapping waits once, and stops asking git when it is spent", async () => {
+  // Arrange: a clock the test moves by hand, and three questions that wait for the same moment
+  let time = 0;
+  const budget = gitBudget(1000, () => time);
+  let release;
+  const gate = new Promise((resolve) => (release = resolve));
+
+  // Act: the three are asked at time 0 and all answered at time 400
+  const overlapping = Promise.all([0, 1, 2].map(() => budget.askAsync(async () => (await gate, "a"))));
+  time = 400;
+  release();
+  const answers = await overlapping;
+  const afterOverlap = budget.isSpent();
+  const sequential = budget.ask(() => {
+    time += 700;
+    return "b";
+  });
+  const refused = budget.ask(() => "c");
+
+  // Assert: 400 ms for the three together, not 1200; then 700 more spends the budget
+  assert.deepEqual(answers, ["a", "a", "a"]);
+  assert.equal(afterOverlap, false);
+  assert.equal(sequential, "b");
+  assert.equal(refused, null);
 });

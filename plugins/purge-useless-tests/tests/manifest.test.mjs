@@ -110,3 +110,23 @@ test("the status command is allowed to run the plugin's own status script and no
   // The project's folder name is the user's, so it is never written into the command line
   assert.equal(text.includes("CLAUDE_PROJECT_DIR"), false);
 });
+
+// Value: protects=every stage the hooks name for a failure passes the allow-list that the failure line applies, so the line names the stage the hook had reached;
+//   fails_when=a stage is worded with a character the allow-list does not take (a capital in Claude), and the line says the wrong stage;
+//   why_new=the e2e tests make two of the stages fail; the allow-list and the stage strings sit in two files;
+//   seam=none;
+//   no_claim=what the line says for an error that sets no stage
+test("every stage the hooks name for a failure passes the allow-list of the failure line", () => {
+  // Arrange
+  const hooks = readFileSync(new URL("../lib/hooks.mjs", import.meta.url), "utf8");
+  const cli = readFileSync(new URL("../bin/cli.mjs", import.meta.url), "utf8");
+  const allowList = new RegExp(/const given = .*?\/(\^while [^/]+\$)\//.exec(cli)[1]);
+  const stages = [...hooks.matchAll(/(?:progress\.stage =|stage:) "(while [^"]+)"/g)].map((match) => match[1]);
+
+  // Act
+  const refused = stages.filter((stage) => !allowList.test(stage));
+
+  // Assert
+  assert.equal(stages.length >= 4, true);
+  assert.deepEqual(refused, []);
+});

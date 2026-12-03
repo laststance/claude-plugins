@@ -206,3 +206,57 @@ export async function gitIgnoredAsync(root, paths) {
   const { stdout } = await askGitAsync(root, ["check-ignore", "-v", "-n", "-z", "--stdin"], paths.map((path) => `${path}\0`).join(""));
   return readIgnored(root, paths, stdout);
 }
+
+/**
+ * Keeps count of the time spent waiting for git, so that a git that hangs cannot use up a hook's time.
+ *
+ * Exists because git is asked from the hook's own process, with a time limit per question, and a turn end asks
+ * it up to forty times. Calls that overlap are counted once, as the wall time during which at least one waited.
+ * Called by `onStop`.
+ *
+ * @param limitMs - Time after which git is no longer asked.
+ * @param now - Clock in milliseconds; the system clock by default.
+ * @returns `ask(task)` and `askAsync(task)`, which run the question and return its answer, or null when the budget is
+ *   spent; and `isSpent()`.
+ *
+ * @example
+ * ```js
+ * const budget = gitBudget(10000);
+ * const ignored = budget.ask(() => gitIgnored(root, paths)); // null once git has taken ten seconds
+ * ```
+ */
+export function gitBudget(limitMs, now = Date.now) {
+  let spent = 0;
+  let active = 0;
+  let since = 0;
+  const isSpent = () => spent + (active > 0 ? now() - since : 0) >= limitMs;
+  const begin = () => {
+    if (active === 0) since = now();
+    active += 1;
+  };
+  const end = () => {
+    active -= 1;
+    if (active === 0) spent += now() - since;
+  };
+  return {
+    isSpent,
+    ask(task) {
+      if (isSpent()) return null;
+      begin();
+      try {
+        return task();
+      } finally {
+        end();
+      }
+    },
+    async askAsync(task) {
+      if (isSpent()) return null;
+      begin();
+      try {
+        return await task();
+      } finally {
+        end();
+      }
+    },
+  };
+}

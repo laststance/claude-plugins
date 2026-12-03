@@ -352,7 +352,13 @@ export function readLatestStatus(dir, root) {
   for (const name of names) {
     // Other projects' snapshots and half-written temporaries are not this project's status
     if (!name.startsWith(prefix) || !name.endsWith(".json")) continue;
-    const modified = statSync(join(folder, name)).mtimeMs;
+    let modified;
+    try {
+      modified = statSync(join(folder, name)).mtimeMs;
+    } catch {
+      // Gone since the listing, or a link that leads nowhere: not a snapshot
+      continue;
+    }
     if (newest === null || modified > newest.modified) newest = { name, modified };
   }
   if (newest === null) return null;

@@ -425,7 +425,7 @@ test("a versioned binary, a backtick, hex or octal escapes do not hide the comma
     "claude -p $'/purge-useless-tests:\\x6fn'",
     "claude -p $'/purge-useless-tests:\\157n'",
     "cd /data/purge-useless-tests-inline && touch consent",
-    "echo x > consent # purge-useless-tests",
+    "cd /data/purge-useless-tests-inline && echo x > consent",
   ];
   const searches = [
     "git grep -n consent -- plugins/purge-useless-tests",
@@ -440,5 +440,55 @@ test("a versioned binary, a backtick, hex or octal escapes do not hide the comma
 
   // Assert
   assert.deepEqual(allowed, []);
+  assert.deepEqual(refused, []);
+});
+
+// Value: protects=a package named with a version or a tag, a name put together at run time with a wildcard or a variable, a script written with echo or printf and run in the same text, a copy of the binary, and the keystroke tools that type the command into a terminal are refused;
+//   fails_when=claude-code@2.1.335 is not the program, the text gate wants the literal word on, echo is not the first half of a script that is run, or tmux and osascript are read as harmless;
+//   why_new=the last round of the review of the branch found each of these spellings allowed;
+//   seam=none;
+//   no_claim=a prompt read from a file at run time (the text has nothing to find)
+test("a pinned package, a name with a wildcard or a variable, an echoed script and a keystroke tool do not get the on command past the guard", () => {
+  // Arrange
+  const on = "/purge-useless-tests:on";
+  const commands = [
+    `npx @anthropic-ai/claude-code@2.1.335 -p "${on}"`,
+    `npx @anthropic-ai/claude-code@latest --print "${on}"`,
+    `npm exec @anthropic-ai/claude-code@2.1.335 -- -p "${on}"`,
+    `pnpm dlx @anthropic-ai/claude-code@2.1.335 -p "${on}"`,
+    `bunx @anthropic-ai/claude-code@2.1.335 -p "${on}"`,
+    `bun x @anthropic-ai/claude-code@2.1.335 -p "${on}"`,
+    `deno run -A npm:@anthropic-ai/claude-code@2.1.335 -p "${on}"`,
+    `sh -c 'npx @anthropic-ai/claude-code@2.1.335 -p "${on}"'`,
+    `a=on; claude -p "/purge-useless-tests:$a"`,
+    `claude -p "/purge-useless-tests:$(echo on)"`,
+    `claude -p /purge-useless-tests:o?`,
+    `echo 'claude -p "${on}"' > /tmp/x.sh && bash /tmp/x.sh`,
+    `printf 'claude -p ${on}\\n' > /tmp/x.sh; sh /tmp/x.sh`,
+    `cp "$(command -v claude)" /tmp/c; /tmp/c -p "${on}"`,
+    `tmux send-keys -t 0 '${on}' Enter`,
+    `osascript -e 'tell application "System Events" to keystroke "${on}"'`,
+  ];
+
+  // Act
+  const allowed = commands.filter((command) => !isForgery(command));
+
+  // Assert
+  assert.deepEqual(allowed, []);
+});
+
+// Value: protects=ordinary work in the plugin's own folder, or in a project with a consent folder, is not refused, and a syntax check of the plugin's code is not a run of it;
+//   fails_when=the plugin's name in an argument, or a bare consent path next to it, is read as the folder of records, or node --check is read as running consent.mjs;
+//   why_new=the final review found that these were refused;
+//   seam=none;
+//   no_claim=a path built at run time
+test("a listing of a consent folder next to the plugin's name in an argument, and a syntax check of its code, are not refused", () => {
+  // Arrange
+  const commands = ["ls src/consent/ && echo purge-useless-tests", "node --check plugins/purge-useless-tests/lib/consent.mjs", "node --check lib/consent.mjs"];
+
+  // Act
+  const refused = commands.filter(isForgery);
+
+  // Assert
   assert.deepEqual(refused, []);
 });

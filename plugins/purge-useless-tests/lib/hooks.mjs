@@ -3,7 +3,7 @@ import { basename, dirname, extname, join, relative, resolve, sep } from "node:p
 import { GATEWAY_URL_ENV, PROJECT_FILE, readOptions, readProjectFile, resolveGateway } from "./config.mjs";
 import { consentDir, readConsent, turnOff, turnOn } from "./consent.mjs";
 import { INPUT_BUDGET_CHARS, MAX_FILE_BYTES, findSubject, findUserOf, hasTestCase, isPlainText, isShellSafePath, isTestPath, matchesGlob } from "./detect.mjs";
-import { gitIgnored, gitIgnoredAsync, gitTracks } from "./git.mjs";
+import { gitBudget, gitIgnored, gitIgnoredAsync, gitTracks } from "./git.mjs";
 import { isForgery } from "./guard.mjs";
 import { QUESTIONS, QUESTION_CHARS, QUESTION_SET_HASH, buildInput, judge, validScores } from "./judge.mjs";
 import { OFF_COMMAND, ON_COMMAND, STATUS_COMMAND, message } from "./messages.mjs";
@@ -236,8 +236,9 @@ export function onPreToolUse(event, env) {
   const target = targetOf(event, root);
   if (target === null) return null;
   // The same for file tools, whatever letter case or link leads to the records
-  const records = realPath(consentDir(dir)).toLowerCase();
-  const written = target.absolute.toLowerCase();
+  // Both spellings of a letter with a mark (one code point, or a letter and a combining mark) name the same file
+  const records = realPath(consentDir(dir)).normalize("NFC").toLowerCase();
+  const written = target.absolute.normalize("NFC").toLowerCase();
   if (written === records || written.startsWith(records + sep)) return deny;
   // Files outside the project are none of this plugin's business
   if (target.path === null) return null;
@@ -438,16 +439,11 @@ async function checkTurn(event, env, canRequest, { root, dir, sessionId, logFile
     const still = [];
     const unchecked = [];
     // Git is asked for each item that is gone from the working tree: the waits are added up, and past the budget git counts as unable to answer
-    let spentOnGit = 0;
+    const budget = gitBudget(GIT_BUDGET_MS);
     for (const item of sentBackItems) {
       const inWorkingTree = existsSync(join(root, item.path));
       // The working copy is gone: a staged copy left in git would still be in the next commit
-      let inIndex = "yes";
-      if (!inWorkingTree) {
-        const started = Date.now();
-        inIndex = spentOnGit >= GIT_BUDGET_MS ? "unknown" : gitTracks(root, item.path);
-        spentOnGit += Date.now() - started;
-      }
+      const inIndex = inWorkingTree ? "yes" : (budget.ask(() => gitTracks(root, item.path)) ?? "unknown");
       appendEvent(logFile, { t: "removed", path: item.path, removed: !inWorkingTree && inIndex === "no" });
       if (inWorkingTree || inIndex === "yes") still.push(item.path);
       // A repository is there and git did not answer: the file is not known to be gone
@@ -619,15 +615,9 @@ async function checkTurn(event, env, canRequest, { root, dir, sessionId, logFile
     // One that is not on disk (the user refused the write) has nothing to name
     if (now.exists) skip(file, "an earlier write did not finish", "tried", now.sha);
   }
-  // The waits for git are added up, and past the budget it counts as unable to answer
-  let spentOnGit = 0;
-  const askGit = async (paths, { isAsync = false } = {}) => {
-    if (spentOnGit >= GIT_BUDGET_MS) return null;
-    const started = Date.now();
-    const answer = isAsync ? await gitIgnoredAsync(root, paths) : gitIgnored(root, paths);
-    spentOnGit += Date.now() - started;
-    return answer;
-  };
+  // The time spent waiting for git is added up, once for calls that overlap, and past the budget it counts as unable to answer
+  const budget = gitBudget(GIT_BUDGET_MS);
+  const askGit = async (paths, { isAsync = false } = {}) => (isAsync ? budget.askAsync(() => gitIgnoredAsync(root, paths)) : budget.ask(() => gitIgnored(root, paths)));
   // A file git ignores is one its author keeps to this machine: local settings, generated code
   const ignored = await askGit(examined.flatMap((entry) => [entry.file.path, entry.subject.path]));
   const candidates = [];
