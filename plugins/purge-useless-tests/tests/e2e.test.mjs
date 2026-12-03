@@ -1152,6 +1152,56 @@ test("a deleted file whose staged copy would still enter the next commit is repo
   assert.match(result.output.systemMessage, /^purge-useless-tests \(PUT-STILL-THERE\): asked for removal but still present in the working tree or in git: src\/isBoolean\.test\.ts\./);
 });
 
+test("when git cannot be asked whether a deleted file is still in the index, the removal is reported as not checked", async (t) => {
+  // Arrange: Claude's test is sent back, its working copy is deleted, and git then answers nothing
+  const gateway = await startGateway();
+  t.after(gateway.close);
+  const world = setup();
+  const env = { PURGE_USELESS_TESTS_GATEWAY_URL: gateway.url };
+  spawnSync("git", ["init", "-q"], { cwd: world.root });
+  await agentWrites(world, "src/isBoolean.ts", IS_BOOLEAN);
+  await agentWrites(world, "src/isBoolean.test.ts", IS_BOOLEAN_TEST);
+  await turnEnds(world, env);
+  rmSync(join(world.root, "src/isBoolean.test.ts"));
+
+  // Act
+  const result = await turnEnds(world, { ...env, PATH: mkdtempSync(join(tmpdir(), "put-empty-")) }, { active: true });
+
+  // Assert
+  assert.match(result.output.systemMessage, /^purge-useless-tests \(PUT-STILL-THERE\): The working copy of src\/isBoolean\.test\.ts is gone, but git gave no answer about its index, so the removal could not be checked\. Run git status\./);
+});
+
+test("an event without a session id or without a prompt id is neither recorded nor judged, and the guard still reads it", async (t) => {
+  // Arrange: a candidate that a complete turn end would send back, then events that lack one id each
+  const gateway = await startGateway();
+  t.after(gateway.close);
+  const world = setup();
+  const env = { PURGE_USELESS_TESTS_GATEWAY_URL: gateway.url };
+  await agentWrites(world, "src/isBoolean.ts", IS_BOOLEAN);
+  await agentWrites(world, "src/isBoolean.test.ts", IS_BOOLEAN_TEST);
+  const sessions = join(world.data, "sessions");
+  const before = readFileSync(join(sessions, readdirSync(sessions)[0]), "utf8");
+  const other = join(world.root, "src/other.test.ts");
+  const tool_input = { file_path: other, content: CLAMP_TEST };
+
+  // Act
+  const preWithoutSession = await hook(world, { hook_event_name: "PreToolUse", tool_name: "Write", tool_use_id: "t9", prompt_id: "p1", session_id: undefined, tool_input }, env);
+  const postWithoutPrompt = await hook(world, { hook_event_name: "PostToolUse", tool_name: "Write", tool_use_id: "t9", tool_input, tool_response: { type: "create", userModified: false } }, env);
+  const stopWithoutPrompt = await hook(world, { hook_event_name: "Stop", stop_hook_active: false }, env);
+  const stopWithoutSession = await hook(world, { hook_event_name: "Stop", prompt_id: "p1", session_id: undefined, stop_hook_active: false }, env);
+  const guarded = await hook(world, { hook_event_name: "PreToolUse", tool_name: "Bash", session_id: undefined, tool_input: { command: 'claude -p "/purge-useless-tests:on"' } }, env);
+  const recordAfterThem = readFileSync(join(sessions, readdirSync(sessions)[0]), "utf8");
+  const complete = await turnEnds(world, env);
+
+  // Assert: the record gained nothing from them, and only the complete turn end judged anything
+  assert.deepEqual([preWithoutSession.output, postWithoutPrompt.output, stopWithoutPrompt.output, stopWithoutSession.output], [null, null, null, null]);
+  assert.equal(guarded.output.hookSpecificOutput.permissionDecision, "deny");
+  assert.equal(readdirSync(sessions).length, 1);
+  assert.equal(recordAfterThem, before);
+  assert.equal(complete.output.decision, "block");
+  assert.equal(gateway.requests.length, 1);
+});
+
 test("a mode that does not exist names files to the user, asks nothing of Claude, and says so once per session", async (t) => {
   // Arrange
   const gateway = await startGateway();
@@ -1444,26 +1494,69 @@ test("test files under a directory named in decomposed Japanese or with a dollar
   assert.match(result.output.systemMessage, /^purge-useless-tests \(PUT-SKIPPED\): 1 new test file kept without checking \(1 unusual file name\)\./);
 });
 
+test("a test file written after another plugin's Stop hook continued the turn is judged when the turn ends again, and sent back once", async (t) => {
+  // Arrange: the first turn end finds nothing to list; another plugin's Stop hook then makes Claude go on, and Claude writes a trivial test
+  const gateway = await startGateway();
+  t.after(gateway.close);
+  const world = setup();
+  const env = { PURGE_USELESS_TESTS_GATEWAY_URL: gateway.url };
+  await agentWrites(world, "src/clamp.ts", CLAMP);
+  await agentWrites(world, "src/clamp.test.ts", CLAMP_TEST);
+  const first = await turnEnds(world, env);
+  await agentWrites(world, "src/isBoolean.ts", IS_BOOLEAN);
+  await agentWrites(world, "src/isBoolean.test.ts", IS_BOOLEAN_TEST);
+
+  // Act: the continuation ends (another plugin's doing: this plugin sent nothing back), Claude then writes a second trivial test, and the turn ends once more
+  const continued = await turnEnds(world, env, { active: true });
+  await agentWrites(world, "src/isBoolean2.ts", IS_BOOLEAN);
+  await agentWrites(world, "src/isBoolean2.test.ts", IS_BOOLEAN_TEST.replace("./isBoolean", "./isBoolean2"));
+  const afterSendBack = await turnEnds(world, env, { active: true });
+
+  // Assert: the file of the continuation is listed at once; the second one waits, because a prompt gets one send-back
+  assert.equal(first.output, null);
+  assert.equal(continued.output.decision, "block");
+  assert.deepEqual(continued.output.reason.split("\n").filter((line) => line.startsWith("- ")), [
+    `- src/isBoolean.test.ts (sha256 ${IS_BOOLEAN_TEST_SHA12}): every test checks a one-line type or null check, getter or constant that is evident from reading it (score 0.97)`,
+  ]);
+  assert.equal(afterSendBack.output.decision, undefined);
+  assert.match(afterSendBack.output.systemMessage, /^purge-useless-tests \(PUT-STILL-THERE\): asked for removal but still present in the working tree or in git: src\/isBoolean\.test\.ts\./);
+  assert.equal(gateway.requests.length, 2);
+});
+
+test("a continuation after this plugin's own send-back only checks that the files are gone, and a continuation after nothing of this plugin's checks the new files", async (t) => {
+  // Arrange: two projects with the same trivial test; only the first is sent back before its Stop event carries the continuation flag
+  const gateway = await startGateway();
+  t.after(gateway.close);
+  const afterSendBack = setup();
+  const afterOthers = setup();
+  const env = { PURGE_USELESS_TESTS_GATEWAY_URL: gateway.url };
+  for (const world of [afterSendBack, afterOthers]) {
+    await agentWrites(world, "src/isBoolean.ts", IS_BOOLEAN);
+    await agentWrites(world, "src/isBoolean.test.ts", IS_BOOLEAN_TEST);
+  }
+  await turnEnds(afterSendBack, env);
+  rmSync(join(afterSendBack.root, "src/isBoolean.test.ts"));
+
+  // Act
+  const removed = await turnEnds(afterSendBack, env, { active: true });
+  const judged = await turnEnds(afterOthers, env, { active: true });
+
+  // Assert
+  assert.equal(removed.output, null);
+  assert.equal(judged.output.decision, "block");
+  assert.equal(gateway.requests.length, 2);
+});
+
 // Generated by /gstack-ship coverage audit
-// Value: protects=a turn end sends and blocks nothing in another hook's continuation, a prompt already sent back, a vanished file or a pair over the budget;
+// Value: protects=a turn end sends and blocks nothing in a prompt already sent back, for a vanished file or for a pair over the budget;
 //   fails_when=a continuation or a second turn end blocks again, a deleted file is noted as changed, or a pair over 24,000 characters is sent;
 //   why_new=e2e:111 reaches a continuation only after our own send-back, and no test runs the one-send-back guard, a gone file or the combined size check;
 //   seam=none;
 //   no_claim=how Claude Code sets stop_hook_active (events are hand-built), a code file over 1 MiB, and the real gateway
-test("a turn end sends and blocks nothing in another hook's continuation, in a prompt already sent back, for a file that is gone, or for a pair over the size budget", async (t) => {
+test("a turn end sends and blocks nothing in a prompt already sent back, for a file that is gone, or for a pair over the size budget", async (t) => {
   // Arrange: a project and a gateway for each guard, each project set up as its case says; the fake gateway scores a test of isBoolean 0.97
   const padding = "// a line of padding that makes the code under test long\n";
   const cases = [
-    {
-      // Nothing of this plugin's was sent back in the prompt: another Stop hook blocked, and Claude went on
-      guard: "a continuation after another Stop hook blocked",
-      stop: { active: true },
-      arrange: async (world) => {
-        await agentWrites(world, "src/isBoolean.ts", IS_BOOLEAN);
-        await agentWrites(world, "src/isBoolean.test.ts", IS_BOOLEAN_TEST);
-      },
-      expected: { decision: null, note: null, requests: 0 },
-    },
     {
       // The agent writes on in the prompt that was sent back, and this turn end carries no continuation flag
       guard: "a second turn end in a prompt that was already sent back",
@@ -1476,6 +1569,23 @@ test("a turn end sends and blocks nothing in another hook's continuation, in a p
         await agentWrites(world, "src/isBoolean2.test.ts", IS_BOOLEAN_TEST.replace("./isBoolean", "./isBoolean2"));
       },
       expected: { decision: null, note: null, requests: 1 },
+    },
+    {
+      // Another Stop hook continues the prompt that this plugin sent back, and the agent writes a second trivial test
+      guard: "a continuation in a prompt that was already sent back",
+      stop: { active: true },
+      arrange: async (world, env) => {
+        await agentWrites(world, "src/isBoolean.ts", IS_BOOLEAN);
+        await agentWrites(world, "src/isBoolean.test.ts", IS_BOOLEAN_TEST);
+        await turnEnds(world, env);
+        await agentWrites(world, "src/isBoolean2.ts", IS_BOOLEAN);
+        await agentWrites(world, "src/isBoolean2.test.ts", IS_BOOLEAN_TEST.replace("./isBoolean", "./isBoolean2"));
+      },
+      expected: {
+        decision: null,
+        note: "purge-useless-tests (PUT-STILL-THERE): asked for removal but still present in the working tree or in git: src/isBoolean.test.ts. Nothing more is asked for these files; remove them yourself if you agree.",
+        requests: 1,
+      },
     },
     {
       guard: "a test file deleted before the turn ends",

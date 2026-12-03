@@ -99,7 +99,7 @@ To see what the plugin would do without Claude acting on it, set the option `mod
 
 A file is listed when either probability reaches the cutoff (default 0.9).
 
-**What Claude is asked.** One message per file and per user turn, with the hash of the judged content. Claude is told to check the hash before deleting, not to write replacement tests in the same turn, not to edit coverage thresholds or ignore comments, and to rerun a coverage command it had run. The plugin then checks once whether the files are gone and tells you if they are not.
+**What Claude is asked.** One message per file and per user turn, with the hash of the judged content. Claude is told to check the hash before deleting, not to write replacement tests in the same turn, not to edit coverage thresholds or ignore comments, and to rerun a coverage command it had run. The plugin then checks once whether the files are gone and tells you if they are not. Only the continuation after this plugin's own send-back is treated that way: when another plugin's `Stop` hook continues a turn in which this plugin sent nothing back, the turn is checked the normal way when it ends again, still with one send-back per user turn.
 
 ## Options
 
@@ -134,7 +134,7 @@ Every line the plugin prints starts with `purge-useless-tests (CODE)`.
 | `PUT-SENDBACK` | Claude | The files listed are low-value as a whole; Claude is asked once to delete them after checking each hash. |
 | `PUT-REPORT` | you | Report mode: these files would have been listed. Nothing was asked of Claude. |
 | `PUT-KEPT` | nobody | A file was checked and kept. Prints nothing. |
-| `PUT-STILL-THERE` | you | Claude was asked to delete a file and it is still in the working tree, or still in git (staged or committed). It will not be asked again; remove it yourself if you agree. |
+| `PUT-STILL-THERE` | you | Claude was asked to delete a file and it is still in the working tree, or still in git (staged or committed). It will not be asked again; remove it yourself if you agree. When the working copy is gone but git gave no answer about its index, the line says the removal could not be checked; run `git status`. |
 | `PUT-SKIPPED` | you | Files kept without checking, with the reasons: changed after Claude wrote it, no test case found, no single file under test, too large to send, changed while being checked, code under test changed while being checked (looked at again later), unusual file name, inside a nested repository, ignored by git, git could not say whether it is ignored, looks as if it holds a credential, turned off or protected during the check. |
 | `PUT-NOT-ENABLED` | you | You have not turned the plugin on for this project, so nothing was sent. Type `/purge-useless-tests:on` if you want it. Said once per project. |
 | `PUT-NO-KEY` | you | No gateway key. Set `gateway_api_key` or `AI_GATEWAY_API_KEY` and start a new session. Files from the old session are not checked in the new one, so ask for a fresh test file. Said once per session. |
@@ -169,7 +169,7 @@ Read these before relying on the plugin.
 - **Only file tools.** Files Claude creates through a shell command are not seen. `MultiEdit` and notebook edits make a file ineligible, because their output cannot be verified.
 - **Already committed files.** If Claude committed before the turn ended, the deletion needs a new commit; the message tells Claude so. The plugin checks that the file is gone from the working tree and from git's index, not that the deletion was committed.
 - **Claude Code only.** There is no Codex CLI version yet.
-- It needs the `UserPromptExpansion` event and the `prompt_id` field Claude Code puts in hook events (both present in 2.1.333, the minimum: `plugin.json` says `"engines": { "claude-code": ">=2.1.333" }`). Where the event does not reach the plugin, the on command says that the hook did not run, and nothing is sent. Verified on Claude Code 2.1.333, macOS, Node.js 24; `claude plugin validate` on 2.1.335 accepts the manifest. `plugin.json` also declares the one host the plugin reaches, `ai-gateway.vercel.sh` (`network.hosts`); Claude Code lists it and does not allow or block anything by it.
+- It needs the `UserPromptExpansion` event and the `prompt_id` field Claude Code puts in hook events (both present in 2.1.333, the minimum: `plugin.json` says `"engines": { "claude-code": ">=2.1.333" }`). Where the event does not reach the plugin, the on command says that the hook did not run, and nothing is sent. A hook event that carries no session id or no prompt id is skipped: nothing is recorded from it and nothing is judged on it. Verified on Claude Code 2.1.333, macOS, Node.js 24; `claude plugin validate` on 2.1.335 accepts the manifest. `plugin.json` also declares the one host the plugin reaches, `ai-gateway.vercel.sh` (`network.hosts`); Claude Code lists it and does not allow or block anything by it.
 
 ## Benchmark
 

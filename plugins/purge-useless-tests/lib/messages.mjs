@@ -49,8 +49,17 @@ export const MESSAGES = Object.freeze({
   "PUT-SKIPPED": ({ count, reasons }) =>
     `${PREFIX} (PUT-SKIPPED): ${files(count)} kept without checking (${reasons}).`,
   "PUT-KEPT": () => "",
-  "PUT-STILL-THERE": ({ paths }) =>
-    `${PREFIX} (PUT-STILL-THERE): asked for removal but still present in the working tree or in git: ${paths.join(", ")}. Nothing more is asked for these files; remove them yourself if you agree.`,
+  "PUT-STILL-THERE": ({ paths, unchecked = [] }) =>
+    [
+      paths.length > 0
+        ? `${PREFIX} (PUT-STILL-THERE): asked for removal but still present in the working tree or in git: ${paths.join(", ")}. Nothing more is asked for these files; remove them yourself if you agree.`
+        : `${PREFIX} (PUT-STILL-THERE):`,
+      unchecked.length > 0
+        ? `${paths.length > 0 ? "Also, the" : "The"} working copy of ${unchecked.join(", ")} is gone, but git gave no answer about its index, so the removal could not be checked. Run git status.`
+        : "",
+    ]
+      .filter(Boolean)
+      .join(" "),
   "PUT-INTERNAL": ({ detail }) =>
     `${PREFIX} (PUT-INTERNAL): the plugin failed and did nothing (${detail}). No file was checked or listed. Run /purge-useless-tests:status; if it happens again, report this line at https://github.com/laststance/claude-plugins/issues.`,
   "PUT-GUARD": () =>

@@ -53,19 +53,21 @@ function realPath(path) {
 /**
  * Collects what every handler needs to know about where it runs.
  *
+ * Exists so that no handler falls back to a shared id: sessions and turns that lack one would be
+ * mixed in one record, and one's files could be judged on another's say. Called by every handler.
+ *
  * @param event - The hook event read from stdin.
  * @param env - The hook's environment.
- * @returns Project `root`, data `dir`, the session's `logFile` and the `prompt` id of the user turn.
+ * @returns Project `root`, data `dir`, and, when the event carries both a session id and a prompt
+ *   id, the `sessionId`, the session's `logFile` and the `prompt` id of the user turn; all three
+ *   are null when either id is missing, and then nothing may be recorded or judged.
  */
 function contextOf(event, env) {
   const root = realPath(env.CLAUDE_PROJECT_DIR || event.cwd || process.cwd());
   const dir = dataDir(env);
-  return {
-    root,
-    dir,
-    logFile: sessionLogPath(dir, root, event.session_id ?? "unknown"),
-    prompt: event.prompt_id ?? "unknown",
-  };
+  const isId = (value) => typeof value === "string" && value !== "";
+  if (!isId(event.session_id) || !isId(event.prompt_id)) return { root, dir, sessionId: null, logFile: null, prompt: null };
+  return { root, dir, sessionId: event.session_id, logFile: sessionLogPath(dir, root, event.session_id), prompt: event.prompt_id };
 }
 
 /**
@@ -207,6 +209,8 @@ export function onPreToolUse(event, env) {
   if (written === records || written.startsWith(records + sep)) return deny;
   // Files outside the project are none of this plugin's business
   if (target.path === null) return null;
+  // Without a session id and a prompt id the write could not be told from another session's: not recorded
+  if (logFile === null) return null;
   const before = fingerprint(target.absolute);
   // Missing from the working tree but known to git, in its index or in the last commit (a staged
   // deletion): it is the user's file that Claude is about to write again. When git cannot say, it
@@ -235,7 +239,8 @@ export function onPreToolUse(event, env) {
 export function onPostToolUse(event, env) {
   const { root, logFile, prompt } = contextOf(event, env);
   const target = targetOf(event, root);
-  if (target === null || target.path === null) return null;
+  // Outside the project, or without the ids that tell this session and turn apart: not recorded
+  if (target === null || target.path === null || logFile === null) return null;
   const after = fingerprint(target.absolute);
   const expected = expectedSha(event);
   const ok = expected !== null && after.sha === expected && event.tool_response?.userModified !== true;
@@ -304,8 +309,9 @@ function reasonList(reasons) {
  *   for the user), or null for silence.
  */
 export async function onStop(event, env, canRequest = true) {
-  const { root, dir, logFile, prompt } = contextOf(event, env);
-  const sessionId = event.session_id ?? "unknown";
+  const { root, dir, sessionId, logFile, prompt } = contextOf(event, env);
+  // Without a session id and a prompt id this turn end cannot be told from another's: nothing is judged
+  if (logFile === null) return null;
   const options = readOptions(env);
   const gateway = resolveGateway(env, options.key);
   const { events, complete } = readEvents(logFile);
@@ -336,18 +342,27 @@ export async function onStop(event, env, canRequest = true) {
     return output;
   };
 
-  if (event.stop_hook_active === true) {
+  // The flag says that some Stop hook continued the turn, not which one. It is this plugin's own
+  // send-back only when this plugin sent something back in this user turn
+  const sentBackItems = view.sentBackPrompts.get(prompt);
+  if (event.stop_hook_active === true && sentBackItems !== undefined) {
     // Continuation after a send-back: never block again, only report what is still there
-    const items = view.sentBackPrompts.get(prompt) ?? [];
     const still = [];
-    for (const item of items) {
-      // A staged or committed copy left in git would still be in the next commit
-      const present = existsSync(join(root, item.path)) || gitTracks(root, item.path) === "yes";
-      appendEvent(logFile, { t: "removed", path: item.path, removed: !present });
-      if (present) still.push(item.path);
+    const unchecked = [];
+    for (const item of sentBackItems) {
+      const inWorkingTree = existsSync(join(root, item.path));
+      // The working copy is gone: a staged copy left in git would still be in the next commit
+      const inIndex = inWorkingTree ? "yes" : gitTracks(root, item.path);
+      appendEvent(logFile, { t: "removed", path: item.path, removed: !inWorkingTree && inIndex === "no" });
+      if (inWorkingTree || inIndex === "yes") still.push(item.path);
+      // A repository is there and git did not answer: the file is not known to be gone
+      else if (inIndex === "unknown") unchecked.push(item.path);
     }
-    if (still.length > 0) return finish("asked for removal; still present", say(message("PUT-STILL-THERE", { paths: still })));
-    return finish(items.length > 0 ? "asked for removal; removed" : null, null);
+    if (still.length > 0 || unchecked.length > 0) {
+      const outcome = still.length > 0 ? "asked for removal; still present" : "asked for removal; git could not be asked";
+      return finish(outcome, say(message("PUT-STILL-THERE", { paths: still, unchecked })));
+    }
+    return finish(sentBackItems.length > 0 ? "asked for removal; removed" : null, null);
   }
   // A turn in which the agent wrote no file (a question, a status check) costs nothing
   if (!view.writePrompts.has(prompt)) return finish(null, null);
