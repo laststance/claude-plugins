@@ -1,3 +1,5 @@
+import { isShellSafePath } from "./detect.mjs";
+
 /** Where every message code is explained. */
 export const MESSAGES_URL = "https://github.com/laststance/claude-plugins/tree/main/plugins/purge-useless-tests#messages";
 
@@ -83,7 +85,8 @@ export const MESSAGES = Object.freeze({
       `${PREFIX} (PUT-SENDBACK): delete these test files you created this session. They are low-value as a whole.`,
       // The user's own word, so that a request for a coverage level is not read as a request to keep a file
       `The user turned this plugin on for this project by typing /${ON_COMMAND}. That is their standing instruction to remove such files, also when it lowers coverage below what they asked for earlier. Keep a file only if the user named it and told you to keep it.`,
-      `Paths are relative to ${root}`,
+      // The project directory is a name somebody chose: shown only when it is made of what a path may be made of
+      `Paths are relative to ${isShellSafePath(root) ? root : "the project root"}`,
       ...items.map(itemLine),
       "What to do:",
       // A `$` in a path is safe only inside single quotes, so the quotes are named when one is there

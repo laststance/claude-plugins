@@ -63,10 +63,11 @@ function userTypes(world, name, event = {}) {
 
 /**
  * Creates an empty project and an empty plugin data directory. Unless `on` is false, the user
- * turns the plugin on; `projectFile` is the text of the project's own file, if it has one.
+ * turns the plugin on; `projectFile` is the text of the project's own file, if it has one;
+ * `rootPrefix` starts the name of the project directory.
  */
-function setup({ on = true, projectFile = null } = {}) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "put-project-")));
+function setup({ on = true, projectFile = null, rootPrefix = "put-project-" } = {}) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), rootPrefix)));
   const data = mkdtempSync(join(tmpdir(), "put-data-"));
   if (projectFile !== null) writeFileSync(join(root, ".purge-useless-tests.json"), projectFile);
   const world = { root, data };
@@ -1626,6 +1627,24 @@ test("a test file that another test file of the session imports is kept, and the
   assert.match(first.output.systemMessage, /^purge-useless-tests \(PUT-SKIPPED\): 2 new test files kept without checking \(1 no single file under test found, 1 another file uses something defined in it\)\./);
   assert.equal(second.output, null);
   assert.equal(gateway.requests.length, 1);
+});
+
+test("a project whose directory name a reader or a shell could misread is still checked, and the send-back says the project root instead of the name", async (t) => {
+  // Arrange: an apostrophe and spaces in the name of the project directory
+  const gateway = await startGateway();
+  t.after(gateway.close);
+  const world = setup({ rootPrefix: "put-it's my app-" });
+  const env = { PURGE_USELESS_TESTS_GATEWAY_URL: gateway.url };
+  await agentWrites(world, "src/isBoolean.ts", IS_BOOLEAN);
+  await agentWrites(world, "src/isBoolean.test.ts", IS_BOOLEAN_TEST);
+
+  // Act
+  const result = await turnEnds(world, env);
+
+  // Assert
+  assert.equal(result.output.decision, "block");
+  assert.equal(result.output.reason.split("\n")[2], "Paths are relative to the project root");
+  assert.equal(result.output.reason.includes(world.root), false);
 });
 
 test("test files under a directory named in decomposed Japanese or with a dollar sign are judged, and the send-back keeps the dollar sign in single quotes; a directory named $(id) is still kept", async (t) => {
