@@ -83,7 +83,7 @@ Pick a scope (user scope covers every project).
 
 ## Requirements
 
-- Claude Code 2.1.287 or later (tested with 2.1.335).
+- Claude Code 2.1.287 or later (the tests pass on 2.1.287 and on 2.1.335).
 
 Nothing else: the mod runs inside Claude Code, on every platform it runs on.
 

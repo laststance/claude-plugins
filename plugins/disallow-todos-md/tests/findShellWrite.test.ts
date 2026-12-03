@@ -1033,6 +1033,7 @@ describe('a command line that cannot be read to its end', () => {
 
     // Assert
     expect(written).toBe('TODOS.md')
+    // gstack-timing-ok: the time bound is the contract, a reader that is quadratic in the command takes minutes here
     expect(Date.now() - startedAt).toBeLessThan(3000)
   })
 
@@ -1046,6 +1047,7 @@ describe('a command line that cannot be read to its end', () => {
 
     // Assert
     expect(written).toBeUndefined()
+    // gstack-timing-ok: the time bound is the contract, a backtracking pattern takes minutes here
     expect(Date.now() - startedAt).toBeLessThan(3000)
   })
 })
