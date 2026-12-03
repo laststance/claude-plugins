@@ -15,9 +15,6 @@ import {
   POWERSHELL_INTERPRETERS,
   SCRIPT_INTERPRETERS,
   SCRIPT_OPERAND_PROGRAMS,
-  SED_SCRIPT_FLAGS,
-  SHELL_COMMAND_FLAG,
-  SHELL_FLAGS_WITH_VALUE,
   SHELL_INTERPRETERS,
   WATCH_FLAGS_WITH_VALUE,
   WRITING_OPERATORS,
@@ -31,6 +28,8 @@ import { expandVariables } from './expandVariables'
 import type { ExpansionBudget } from './expandVariables'
 import { findCopyDestination } from './findCopyDestination'
 import { findDownloadTarget } from './findDownloadTarget'
+import { execCommandsOf } from './execCommandsOf'
+import { findGhApiWrite } from './findGhApiWrite'
 import { findGitWrite } from './findGitWrite'
 import { findOutputFlagWrite } from './findOutputFlagWrite'
 import { findPowershellTarget } from './findPowershellTarget'
@@ -42,7 +41,8 @@ import { isProtectedPath } from './isProtectedPath'
 import { operandsOf } from './operandsOf'
 import { parseCommands } from './parseCommands'
 import type { SimpleCommand } from './parseCommands'
-import { restoreDollars } from './restoreDollars'
+import { readShellInvocation } from './readShellInvocation'
+import { restoreLiterals } from './restoreLiterals'
 import { splitEnvStrings } from './splitEnvStrings'
 import { takeAssignments } from './takeAssignments'
 
@@ -89,7 +89,7 @@ export function findShellWrite(
 ): string | undefined {
   const written = readShellWrite(source, dialect, depth, inheritedVariables)
   // A `$` that was text comes out as the `$` it was spelled with
-  return written === undefined ? undefined : restoreDollars(written)
+  return written === undefined ? undefined : restoreLiterals(written)
 }
 
 /** Tells whether a command may assign a variable: the scope it runs in then gets a map of its own. */
@@ -156,7 +156,9 @@ function readShellWrite(
 /** Reads one simple command: its redirections first, which write wherever they are, then the program. */
 function findCommandWrite(command: SimpleCommand, dialect: ShellDialect, state: LineState): string | undefined {
   const { knownVariables, budget } = state
-  const wordsAfterAssignments = takeAssignments(command.words, knownVariables, dialect, budget)
+  // `FILE=a bash -c '… $FILE'`: the assignments in front of a program are what a shell it starts holds, for that command alone
+  const commandVariables = new Map<string, string>()
+  const wordsAfterAssignments = takeAssignments(command.words, knownVariables, dialect, budget, commandVariables)
 
   // `> file`, `>> file`, `2> file`, `&> file`: the file is opened for writing whatever the command is
   for (const redirect of command.redirects) {
@@ -166,12 +168,16 @@ function findCommandWrite(command: SimpleCommand, dialect: ShellDialect, state: 
 
   const expandedWords = wordsAfterAssignments.map(word => expandVariables(word, knownVariables, dialect, budget))
   // `env -S 'tee TODOS.md'` runs the words its string holds, and `touch {TODOS,x}.md` runs with the words the braces spell out
-  const words = splitEnvStrings(expandedWords).flatMap(expandBraces)
+  // (PowerShell has no brace expansion: its braces are script blocks)
+  const splitWords = splitEnvStrings(expandedWords)
+  const words = dialect === 'posix' ? splitWords.flatMap(expandBraces) : splitWords
   const programIndex = commandIndexOf(words)
   if (programIndex === -1) return undefined
 
   const programName = commandNameOf(words[programIndex] ?? '')
-  return findProgramWrite(programName, words.slice(programIndex + 1), command, dialect, state)
+  const programState =
+    commandVariables.size === 0 ? state : { ...state, knownVariables: new Map([...knownVariables, ...commandVariables]) }
+  return findProgramWrite(programName, words.slice(programIndex + 1), command, dialect, programState)
 }
 
 /** Reads what a program does with the words it is given: which files it writes, or which code it runs. */
@@ -196,6 +202,20 @@ function findProgramWrite(
   if (isCopyCommand) return findCopyDestination(programName, argumentWords)
 
   if (programName === 'git') return findGitWrite(argumentWords)
+
+  // `gh api -X PUT repos/o/r/contents/TODOS.md`: the GitHub contents API writes a file in the repository
+  if (programName === 'gh') return findGhApiWrite(argumentWords)
+
+  // `find … -exec sh -c '…' \;` runs the commands it is given
+  if (programName === 'find') {
+    for (const execWords of execCommandsOf(argumentWords)) {
+      const execIndex = commandIndexOf(execWords)
+      if (execIndex === -1) continue
+      const execName = commandNameOf(execWords[execIndex] ?? '')
+      const written = findProgramWrite(execName, execWords.slice(execIndex + 1), command, dialect, state)
+      if (written !== undefined) return written
+    }
+  }
 
   // `dd of=FILE`
   if (programName === 'dd') {
@@ -229,7 +249,7 @@ function findProgramWrite(
 /** The file an in-place editor rewrites: its operands, except the script that stands first when no flag gives one. */
 function findInPlaceTarget(programName: string, argumentWords: readonly string[]): string | undefined {
   const operands = operandsOf(argumentWords, IN_PLACE_FLAGS_WITH_VALUE.get(programName))
-  const hasScriptFlag = argumentWords.some(word => SED_SCRIPT_FLAGS.has(word) || /^-[A-Za-z]*[ef]/.test(word))
+  const hasScriptFlag = argumentWords.some(word => /^-[A-Za-z]*[ef]/.test(word) || /^--(?:expression|file)(?:=|$)/.test(word))
   const fileOperands = SCRIPT_OPERAND_PROGRAMS.has(programName) && !hasScriptFlag ? operands.slice(1) : operands
   return fileOperands.find(isProtectedPath)
 }
@@ -259,20 +279,12 @@ function findNestedCodeWrite(
 
   // A shell runs the line after `-c`; its standard input is the script only when no `-c` and no script file gives one
   if (SHELL_INTERPRETERS.has(programName)) {
-    const commandFlagIndexes = argumentWords.flatMap((word, index) =>
-      SHELL_COMMAND_FLAG.test(word) && index + 1 < argumentWords.length ? [index] : [],
-    )
-    for (const commandFlagIndex of commandFlagIndexes) {
-      // The words after the line are its `$0`, `$1`, …
-      const positionalWords = argumentWords.slice(commandFlagIndex + 2)
-      const written = findWriteInLine(argumentWords[commandFlagIndex + 1] ?? '', 'posix', state, positionalWords)
-      if (written !== undefined) return written
+    const invocation = readShellInvocation(programName, argumentWords)
+    // The words after the line are its `$0`, `$1`, …
+    if (invocation.kind === 'command') {
+      return findWriteInLine(invocation.commandLine, 'posix', state, invocation.positionalWords)
     }
-
-    const hasCommandFlag = argumentWords.some(word => SHELL_COMMAND_FLAG.test(word))
-    const hasScriptFile = operandsOf(argumentWords, SHELL_FLAGS_WITH_VALUE).length > 0
-    const readsScriptFromStdin = !hasCommandFlag && (!hasScriptFile || argumentWords.includes('-s'))
-    return readsScriptFromStdin ? findWriteInLines(inputTextsOf(command), 'posix', state) : undefined
+    return invocation.kind === 'stdin' ? findWriteInLines(inputTextsOf(command), 'posix', state) : undefined
   }
 
   // PowerShell runs the words after `-Command` as a command line
@@ -287,7 +299,7 @@ function findNestedCodeWrite(
   // An interpreter runs the code it is given, not the arguments it passes on: its program text is read for a write
   if (SCRIPT_INTERPRETERS.test(programName)) {
     for (const code of codeTextsOf(programName, argumentWords, command)) {
-      const written = findScriptWrite(restoreDollars(code))
+      const written = findScriptWrite(restoreLiterals(code))
       if (written !== undefined) return written
     }
   }
@@ -304,7 +316,7 @@ function findWriteInLine(
 ): string | undefined {
   const variables = new Map(state.knownVariables)
   positionalWords.forEach((word, index) => variables.set(String(index), word))
-  return readShellWrite(restoreDollars(commandLine), dialect, state.depth + 1, variables)
+  return readShellWrite(restoreLiterals(commandLine), dialect, state.depth + 1, variables)
 }
 
 /** Reads each command line of a list, one level deeper than the shell that was given them. */

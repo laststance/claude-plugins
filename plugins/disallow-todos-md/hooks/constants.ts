@@ -155,7 +155,11 @@ export const MCP_PATH_FIELDS: ReadonlySet<string> = new Set([
   'savepath',
   'localpath',
   'fullpath',
+  'pathsincludeglob',
 ])
+
+/** The fields of an MCP tool's input that name a note by its name without the extension (Serena's `memory_name`): `TODOS` is the file `TODOS.md`. */
+export const MCP_NOTE_NAME_FIELDS: ReadonlySet<string> = new Set(['memoryname', 'notename'])
 
 /**
  * The fields of an MCP tool's input that hold the file a move, rename or copy starts from, compared like
@@ -258,6 +262,12 @@ export const ASSIGNMENT_BUILTINS: ReadonlySet<string> = new Set(['export', 'decl
  */
 export const LITERAL_DOLLAR = '\uE000'
 
+/** What stands for a `{` that is text (in quotes, or after a backslash), so that it is not read as the start of a brace expansion. Turned back into `{` where a word is read again as code. */
+export const LITERAL_LEFT_BRACE = '\uE001'
+
+/** What stands for a `}` that is text, like {@link LITERAL_LEFT_BRACE}. */
+export const LITERAL_RIGHT_BRACE = '\uE002'
+
 /** The redirection operators that open their target for writing. A file descriptor in front is not part of the operator. */
 export const WRITING_OPERATORS: ReadonlySet<string> = new Set(['>', '>>', '>|', '&>', '&>>', '>&', '<>', '>!', '>>!', '>&!'])
 
@@ -308,8 +318,68 @@ export const COPY_FLAGS_WITH_VALUE: ReadonlySet<string> = new Set([
   '--group',
 ])
 
+/**
+ * The flags of rsync that take the next word as their value (a pattern, a shell, a file of names). Its `-o`, `-g` and
+ * `-t` are switches, unlike those of `install` and `cp`.
+ */
+export const RSYNC_FLAGS_WITH_VALUE: ReadonlySet<string> = new Set([
+  '-e',
+  '--rsh',
+  '-f',
+  '--filter',
+  '--exclude',
+  '--include',
+  '--exclude-from',
+  '--include-from',
+  '--files-from',
+  '--log-file',
+  '--rsync-path',
+  '--backup-dir',
+  '--suffix',
+  '--partial-dir',
+  '-T',
+  '--temp-dir',
+  '--timeout',
+  '--bwlimit',
+  '--chmod',
+  '--chown',
+  '--compare-dest',
+  '--copy-dest',
+  '--link-dest',
+  '--port',
+])
+
 /** The PowerShell parameters that name the destination of a copy, move or rename. */
 export const POWERSHELL_DESTINATION_PARAMETERS: ReadonlySet<string> = new Set(['-destination', '-newname'])
+
+/** The methods of `gh api` that create or change what the endpoint names. */
+export const GH_API_WRITING_METHODS: ReadonlySet<string> = new Set(['PUT', 'POST', 'PATCH'])
+
+/** The flags of `gh api` that take the next word as their value and are neither the method nor a field. */
+export const GH_API_FLAGS_WITH_VALUE: ReadonlySet<string> = new Set([
+  '-H',
+  '--header',
+  '-q',
+  '--jq',
+  '-t',
+  '--template',
+  '--hostname',
+  '-p',
+  '--preview',
+  '--cache',
+])
+
+/** The git subcommands whose `--output=FILE` saves their text to a file. */
+export const GIT_OUTPUT_SUBCOMMANDS: ReadonlySet<string> = new Set([
+  'diff',
+  'log',
+  'show',
+  'diff-tree',
+  'diff-index',
+  'diff-files',
+  'range-diff',
+  'whatchanged',
+])
 
 /** Git's own flags (in front of the subcommand) that take the next word as their value. */
 export const GIT_FLAGS_WITH_VALUE: ReadonlySet<string> = new Set([
@@ -386,8 +456,8 @@ export const AWK_COMMANDS: ReadonlySet<string> = new Set(['awk', 'gawk'])
  * such as `-sSLo`, or with its value attached as in `-ofile`) and its long form.
  */
 export const DOWNLOAD_OUTPUT_FLAGS: ReadonlyMap<string, { shortFlagPattern: RegExp; longFlag: string }> = new Map([
-  ['curl', { shortFlagPattern: /^-[A-Za-z]*?o(.*)$/, longFlag: '--output' }],
-  ['wget', { shortFlagPattern: /^-[A-Za-z]*?O(.*)$/, longFlag: '--output-document' }],
+  ['curl', { shortFlagPattern: /^-[A-Za-z]*?o([\s\S]*)$/, longFlag: '--output' }],
+  ['wget', { shortFlagPattern: /^-[A-Za-z]*?O([\s\S]*)$/, longFlag: '--output-document' }],
 ])
 
 /** Shells that run the text after `-c`, and the commands a heredoc or here-string feeds them. */
@@ -416,9 +486,6 @@ export const WATCH_FLAGS_WITH_VALUE: ReadonlySet<string> = new Set(['-n', '--int
 /** The fields of an MCP tool's input that hold a shell command line, compared like {@link MCP_PATH_FIELDS}. */
 export const MCP_COMMAND_FIELDS: ReadonlySet<string> = new Set(['command', 'cmd', 'script', 'shellcommand'])
 
-/** A flag of a shell that gives the command line in the next word: `-c`, or a cluster holding it such as `-lc`. */
-export const SHELL_COMMAND_FLAG = /^-[A-Za-z]*c[A-Za-z]*$/
-
 /** The flag of a PowerShell program that gives the rest of the words as its command. */
 export const POWERSHELL_COMMAND_FLAG = /^-c(?:ommand)?$/i
 
@@ -430,6 +497,15 @@ export const SCRIPT_INTERPRETERS = /^(?:python[\d.]*|pypy[\d.]*|node(?:js)?|deno
 
 /** A flag, or a cluster of flags, that ends in one that takes its code in the next word: `-c`, `-e`, `-pe`, `-lne`, `-r`, `-p`. */
 export const CODE_FLAG_CLUSTER = /^-[A-Za-z]*[ceEpr]$/
+
+/** The long flags of an interpreter that take its code in the next word: `node --eval CODE`, `php --run CODE`. */
+export const LONG_CODE_FLAGS: ReadonlySet<string> = new Set(['--eval', '--print', '--run', '--command', '--exec'])
+
+/** The flags of an interpreter whose next word is a library or loader file it runs first, which is not the script it runs. */
+export const FLAGS_WITH_LIBRARY_FILE: ReadonlySet<string> = new Set(['-r', '--require', '--import', '--loader', '--experimental-loader', '-I', '--preload'])
+
+/** A script file an interpreter is given: what follows it is the script's own arguments, not flags of the interpreter. */
+export const SCRIPT_FILE_NAME = /\.(?:py|pyw|js|mjs|cjs|ts|tsx|jsx|rb|pl|pm|php|lua|r|sh|awk|scpt|applescript)$/i
 
 /**
  * The flag at the start of a word that carries its code with it (`-eFile.write(…)`, `-pe'…'`, `-cprint(1)`,
@@ -571,8 +647,14 @@ export const CURL_FLAGS_WITH_VALUE: ReadonlySet<string> = new Set([
   '--json',
 ])
 
-/** curl's flags whose value is a file curl writes besides the download: a cookie jar, a header dump, a trace. */
-export const CURL_SIDE_FILE_FLAGS: ReadonlySet<string> = new Set(['-c', '--cookie-jar', '-D', '--dump-header', '--trace', '--trace-ascii', '--stderr'])
+/**
+ * The flags of curl whose value is a file curl writes besides the download: a cookie jar, a header dump, a trace.
+ * The value is in the next word, or attached to the flag (`-Dfile`, `--dump-header=file`).
+ */
+export const CURL_SIDE_FILE_FLAGS: { shortFlags: string; longFlags: readonly string[] } = {
+  shortFlags: 'cD',
+  longFlags: ['--cookie-jar', '--dump-header', '--trace', '--trace-ascii', '--stderr'],
+}
 
 /** wget's flags that take the next word as their value and name no file the download is saved to (a directory, a header, a user). */
 export const WGET_FLAGS_WITH_VALUE: ReadonlySet<string> = new Set([
@@ -600,14 +682,17 @@ export const WGET_FLAGS_WITH_VALUE: ReadonlySet<string> = new Set([
   '--referer',
 ])
 
-/** wget's flags whose value is a log file wget writes besides the download. */
-export const WGET_LOG_FILE_FLAGS: ReadonlySet<string> = new Set(['-o', '--output-file', '-a', '--append-output'])
+/** The flags of wget whose value is a log file wget writes besides the download, read like {@link CURL_SIDE_FILE_FLAGS}. */
+export const WGET_LOG_FILE_FLAGS: { shortFlags: string; longFlags: readonly string[] } = {
+  shortFlags: 'oa',
+  longFlags: ['--output-file', '--append-output'],
+}
 
 /** The wget flags that fetch nothing to save: `--spider` only checks that the URL is there. */
 export const WGET_NO_DOWNLOAD_FLAGS: ReadonlySet<string> = new Set(['--spider'])
 
-/** curl's flags that save a download under the name the URL ends in: `-O`, `-sSLO`, `--remote-name`, `--remote-name-all`. */
-export const CURL_REMOTE_NAME_FLAG = /^(?:-[A-Za-z]*O[A-Za-z]*|--remote-name(?:-all)?)$/
+/** curl's long flags that save a download under the name the URL ends in; the short one, `-O`, is read in a cluster of flags. */
+export const CURL_REMOTE_NAME_LONG_FLAGS: ReadonlySet<string> = new Set(['--remote-name', '--remote-name-all'])
 
 /** The start of a URL: its scheme and host, which the name of the saved file does not include. */
 export const URL_ORIGIN = /^[a-z][a-z0-9+.-]*:\/\/[^/]*/i

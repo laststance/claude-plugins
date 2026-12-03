@@ -22,7 +22,7 @@ export function findOutputFlagWrite(commandName: string, argumentWords: readonly
   const outputFlag = OUTPUT_FLAG_WRITERS.get(commandName)
   if (outputFlag === undefined) return undefined
 
-  const shortFlagPattern = new RegExp(`^-[A-Za-z]*?[${outputFlag.shortFlags}](.*)$`)
+  const shortFlagPattern = new RegExp(`^-[A-Za-z]*?[${outputFlag.shortFlags}]([\\s\\S]*)$`)
 
   for (let index = 0; index < argumentWords.length; index += 1) {
     const word = argumentWords[index] ?? ''

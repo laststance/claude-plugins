@@ -1,4 +1,5 @@
-import { COPY_FLAGS_WITH_VALUE, POWERSHELL_DESTINATION_PARAMETERS } from '../constants'
+import { COPY_FLAGS_WITH_VALUE, POWERSHELL_DESTINATION_PARAMETERS, RSYNC_FLAGS_WITH_VALUE } from '../constants'
+import { isFlagClusterWith } from './isFlagClusterWith'
 import { baseName } from './baseName'
 import { isDirectoryLike } from './isDirectoryLike'
 import { isProtectedPath } from './isProtectedPath'
@@ -46,10 +47,14 @@ export function findCopyDestination(commandName: string, argumentWords: readonly
       continue
     }
 
-    // A flag: `-t DIR` and `-Destination DIR` name where the sources land; the rest only matter when they take a value
-    if (word === '-t' || word === '--target-directory') {
+    // A flag: `-t DIR` (also `-vt DIR` and `-tDIR`) and `-Destination DIR` name where the sources land; the rest only
+    // matter when they take a value. rsync's `-t` keeps times and takes none, and its own flags take other values.
+    const isRsync = commandName === 'rsync'
+    if (!isRsync && ((isFlagClusterWith(word, 't') && word.endsWith('t')) || word === '--target-directory')) {
       targetDirectory = argumentWords[index + 1]
       index += 1
+    } else if (!isRsync && /^-t[^-]/.test(word)) {
+      targetDirectory = word.slice(2)
     } else if (word.startsWith(TARGET_DIRECTORY_PREFIX)) {
       targetDirectory = word.slice(TARGET_DIRECTORY_PREFIX.length)
     } else if (POWERSHELL_DESTINATION_PARAMETERS.has(word.toLowerCase())) {
@@ -57,7 +62,7 @@ export function findCopyDestination(commandName: string, argumentWords: readonly
       index += 1
     } else if (commandName === 'install' && (word === '-d' || word === '--directory')) {
       isMakingDirectories = true
-    } else if (COPY_FLAGS_WITH_VALUE.has(word)) {
+    } else if ((isRsync ? RSYNC_FLAGS_WITH_VALUE : COPY_FLAGS_WITH_VALUE).has(word)) {
       index += 1
     }
   }

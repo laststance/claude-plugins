@@ -1,6 +1,6 @@
-import { LITERAL_DOLLAR, MAX_SUBSTITUTION_DEPTH } from '../constants'
+import { LITERAL_DOLLAR, LITERAL_LEFT_BRACE, LITERAL_RIGHT_BRACE, MAX_SUBSTITUTION_DEPTH, RESERVED_WORDS } from '../constants'
 import type { ShellDialect } from '../constants'
-import { restoreDollars } from './restoreDollars'
+import { restoreLiterals } from './restoreLiterals'
 import { substitutionTextsOf } from './substitutionTextsOf'
 
 /** One redirection of a simple command: `> file`, `2>> file`, `<< EOF`, `<<< text`. */
@@ -58,6 +58,14 @@ const COMMAND_SEPARATOR: Record<ShellDialect, RegExp> = {
 
 /** What a backslash may escape inside POSIX double quotes. Any other backslash is text. */
 const POSIX_DOUBLE_QUOTE_ESCAPES = '\\"$`'
+
+/** A character that is text where it was written (in quotes, or after a backslash): a `$`, `{` or `}` keeps a mark that says so. */
+function markLiteral(character: string): string {
+  if (character === '$') return LITERAL_DOLLAR
+  if (character === '{') return LITERAL_LEFT_BRACE
+  if (character === '}') return LITERAL_RIGHT_BRACE
+  return character
+}
 
 /** What takes the place of a `$( )` or backtick list in the word around it. */
 const SUBSTITUTION_PLACEHOLDER = '$(…)'
@@ -150,6 +158,8 @@ export function parseCommands(
   function readHeredocBodies(pendingHeredocs: PendingHeredoc[]): void {
     for (const { redirect, isStrippingTabs, isExpanding } of pendingHeredocs.splice(0)) {
       const bodyLines: string[] = []
+      // The delimiter was read with its literal characters marked; the closing line spells them as text
+      const closingLine = restoreLiterals(redirect.target)
 
       while (position < source.length) {
         const lineEnd = endOfLine(position)
@@ -157,8 +167,7 @@ export function parseCommands(
         position = Math.min(lineEnd + 1, source.length)
 
         const delimiterCandidate = (isStrippingTabs ? line.replace(/^\t+/, '') : line).replace(/\r$/, '')
-        // The delimiter was read with its literal dollars marked; the closing line spells them as text
-        if (delimiterCandidate === restoreDollars(redirect.target)) break
+        if (delimiterCandidate === closingLine) break
         bodyLines.push(line)
       }
 
@@ -209,7 +218,7 @@ export function parseCommands(
         position += 1
         return text
       }
-      text += character === '$' ? LITERAL_DOLLAR : character
+      text += markLiteral(character)
       position += 1
     }
 
@@ -219,6 +228,8 @@ export function parseCommands(
   /** Reads a double-quoted text up to its closing quote; the position is after the opening one. */
   function readDoubleQuoted(depth: number): string {
     let text = ''
+    // The braces of a `${NAME}` that are open: those are the shell's, every other brace in quotes is text
+    let openExpansionBraces = 0
 
     while (position < source.length) {
       const character = source.charAt(position)
@@ -238,13 +249,13 @@ export function parseCommands(
         const escaped = source.charAt(position + 1)
         if (!isPosix) {
           // The backtick makes any character text
-          text += escaped === '$' ? LITERAL_DOLLAR : escaped
+          text += markLiteral(escaped)
           position += 2
         } else if (escaped === '\n') {
           // A backslash before a line break joins the lines
           position += 2
         } else if (escaped !== '' && POSIX_DOUBLE_QUOTE_ESCAPES.includes(escaped)) {
-          text += escaped === '$' ? LITERAL_DOLLAR : escaped
+          text += markLiteral(escaped)
           position += 2
         } else {
           // A backslash that escapes nothing is text
@@ -265,7 +276,15 @@ export function parseCommands(
         continue
       }
 
-      text += character
+      if (character === '{' && text.endsWith('$')) {
+        openExpansionBraces += 1
+        text += character
+      } else if (character === '}' && openExpansionBraces > 0) {
+        openExpansionBraces -= 1
+        text += character
+      } else {
+        text += character === '{' || character === '}' ? markLiteral(character) : character
+      }
       position += 1
     }
 
@@ -283,11 +302,11 @@ export function parseCommands(
         return text
       }
       if (character === '\\') {
-        text += source.charAt(position + 1)
+        text += markLiteral(source.charAt(position + 1))
         position += 2
         continue
       }
-      text += character === '$' ? LITERAL_DOLLAR : character
+      text += markLiteral(character)
       position += 1
     }
 
@@ -331,7 +350,7 @@ export function parseCommands(
       if (character === escapeCharacter) {
         const escaped = source.charAt(position + 1)
         position += 2
-        if (escaped !== '\n') word += escaped === '$' ? LITERAL_DOLLAR : escaped
+        if (escaped !== '\n') word += markLiteral(escaped)
         continue
       }
 
@@ -386,6 +405,8 @@ export function parseCommands(
     const openSubshellIds: number[] = []
     // Inside `[[ … ]]` a `<` or `>` compares two words
     let isInConditional = false
+    // Whether only reserved words (`if`, `while`, `!`) are in front: the next word is where a command starts
+    let isCommandPosition = true
     activeScope = baseScope
 
     function endCommand(): void {
@@ -395,6 +416,7 @@ export function parseCommands(
       words = []
       redirects = []
       isInConditional = false
+      isCommandPosition = true
     }
 
     while (position < source.length) {
@@ -519,8 +541,9 @@ export function parseCommands(
       const word = readWord(depth, closer)
       words.push(word)
       // `[[` opens a conditional expression and `]]` closes it
-      if (isPosix && words.length === 1 && word === '[[') isInConditional = true
+      if (isPosix && word === '[[' && isCommandPosition) isInConditional = true
       if (word === ']]') isInConditional = false
+      if (!RESERVED_WORDS.has(word)) isCommandPosition = false
       // A character no branch handles must not stall the reader
       if (position === wordStart) position += 1
     }

@@ -115,3 +115,33 @@ describe('a script that reassigns a path variable many times', () => {
     expect(elapsedMs).toBeLessThan(3000)
   })
 })
+
+describe('a path built with a call inside a call', () => {
+  test('refuses a write to the path of os.path.join(os.getcwd(), "TODOS.md") and of path.join(process.cwd(), "TODO.md")', () => {
+    // Arrange
+    const codes = [
+      "open(os.path.join(os.getcwd(), 'TODOS.md'), 'a')",
+      "fs.appendFileSync(path.join(process.cwd(), 'TODO.md'), 'x')",
+      "p = os.path.join(os.getcwd(), 'docs', 'todo.md')\nopen(p, 'w')",
+    ]
+
+    // Act
+    const written = codes.map(code => findScriptWrite(code))
+
+    // Assert
+    expect(written).toEqual(['TODOS.md', 'TODO.md', 'todo.md'])
+  })
+})
+
+describe('the file a refusal names when the script writes through a variable', () => {
+  test('names the path the variable was given, never a URL the script only reads', () => {
+    // Arrange
+    const code = "src = 'https://user:secret@example.invalid/other/TODO.md'\ndst = 'local/TODOS.md'\nopen(dst, 'w').write(fetch(src))"
+
+    // Act
+    const written = findScriptWrite(code)
+
+    // Assert
+    expect(written).toBe('local/TODOS.md')
+  })
+})

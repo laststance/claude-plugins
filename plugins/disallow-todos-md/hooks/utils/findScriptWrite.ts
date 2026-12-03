@@ -1,4 +1,5 @@
 import { MAX_PATH_VARIABLES, MAX_PATTERN_SPAN_CHARS } from '../constants'
+import { baseName } from './baseName'
 import { escapeRegExp } from './escapeRegExp'
 
 /** A repetition count for the spans of a pattern that are not fixed: bounded, so that no pattern backtracks over a whole script. */
@@ -72,8 +73,11 @@ const REDIRECT_TO_NAME = new RegExp(
   ].join('|'),
 )
 
-/** The start of a call that holds a path as its last argument: `path.join(dir, `, `os.path.join(`. */
-const CALL_PREFIX = String.raw`[\w.$]+\s*\(\s*(?:[^()]${SPAN},\s*)?`
+/** What a call's first argument may hold: any text, and calls of its own that are one level deep (`os.getcwd()`, `process.cwd()`). */
+const FIRST_ARGUMENT = String.raw`(?:[^()]|\([^()]{0,100}\)){0,${MAX_PATTERN_SPAN_CHARS}}`
+
+/** The start of a call that holds a path as its last argument: `path.join(dir, `, `os.path.join(os.getcwd(), `. */
+const CALL_PREFIX = String.raw`[\w.$]+\s*\(\s*(?:${FIRST_ARGUMENT},\s*)?`
 
 /** The start of a path that is divided from a directory: `Path('docs') / `, `Path.cwd() / `. */
 const DIVISION_PREFIX = String.raw`[\w.$]+\s*\([^()]${SPAN}\)\s*/\s*`
@@ -163,14 +167,14 @@ function collectAssignments(
 }
 
 /**
- * Tells whether a variable holds a protected path at a place in the script: its latest assignment before the place
- * decides, so `path = 'TODOS.md'; …; path = 'out.md'; open(path, 'w')` writes `out.md`.
+ * Finds the assignment that makes a variable hold a protected path at a place in the script: its latest assignment
+ * before the place decides, so `path = 'TODOS.md'; …; path = 'out.md'; open(path, 'w')` writes `out.md`.
  *
  * @param assignments - Every assignment of the variable, in the order they are written.
  * @param index - Where the variable is used.
- * @returns `true` when the latest assignment before `index` binds a protected path; with none before, when any does.
+ * @returns The latest assignment before `index` when it binds a protected path; with none before, the first that does; otherwise `undefined`.
  */
-function isProtectedAt(assignments: readonly Assignment[], index: number): boolean {
+function protectedAssignmentAt(assignments: readonly Assignment[], index: number): Assignment | undefined {
   // Binary search for the latest assignment before `index`: the list is in the order the assignments are written
   let low = 0
   let high = assignments.length
@@ -181,8 +185,8 @@ function isProtectedAt(assignments: readonly Assignment[], index: number): boole
   }
 
   const latestAssignment = assignments[low - 1]
-  if (latestAssignment !== undefined) return latestAssignment.isProtected
-  return assignments.some(assignment => assignment.isProtected)
+  if (latestAssignment !== undefined) return latestAssignment.isProtected ? latestAssignment : undefined
+  return assignments.find(assignment => assignment.isProtected)
 }
 
 /**
@@ -245,8 +249,9 @@ export function findScriptWrite(code: string, isReadingRedirects = true, isCaseI
   const variableFlags = isCaseInsensitive ? 'gi' : 'g'
   for (const pattern of buildWritePatterns(variableReference, variableFlags)) {
     for (const match of code.matchAll(pattern)) {
-      const assignments = assignmentsByName.get(match[1] ?? '')
-      if (assignments !== undefined && isProtectedAt(assignments, match.index)) return pathNamedIn(match[0], code)
+      const assignment = protectedAssignmentAt(assignmentsByName.get(match[1] ?? '') ?? [], match.index)
+      // The path is the one the variable was given, spelled where it was given
+      if (assignment !== undefined) return pathNamedIn(code.slice(assignment.index, assignment.index + 2 * MAX_PATTERN_SPAN_CHARS), code)
     }
   }
 
@@ -255,6 +260,10 @@ export function findScriptWrite(code: string, isReadingRedirects = true, isCaseI
 
 /** The path the message names: the one spelled in the matched write, else the first one spelled anywhere in the script. */
 function pathNamedIn(matchedText: string, code: string): string {
-  // The path is named where the write is, not where the script first mentions a protected name (it may only read it)
-  return FIRST_PROTECTED_PATH.exec(matchedText)?.[1] ?? FIRST_PROTECTED_PATH.exec(code)?.[1] ?? FALLBACK_PATH
+  // The path is named where the write is, not where the script first mentions a protected name (it may only read it, and
+  // it may be a URL with a signature in it): when the write names a variable, only the protected file name is given
+  const writtenPath = FIRST_PROTECTED_PATH.exec(matchedText)?.[1]
+  if (writtenPath !== undefined) return writtenPath
+  const mentionedPath = FIRST_PROTECTED_PATH.exec(code)?.[1]
+  return mentionedPath === undefined ? FALLBACK_PATH : baseName(mentionedPath)
 }

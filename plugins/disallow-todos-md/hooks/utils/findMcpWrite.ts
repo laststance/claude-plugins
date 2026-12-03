@@ -2,6 +2,7 @@ import {
   MAX_MCP_INPUT_DEPTH,
   MCP_COMMAND_FIELDS,
   MCP_DESTINATION_FIELDS,
+  MCP_NOTE_NAME_FIELDS,
   MCP_PATH_FIELDS,
   MCP_SOURCE_FIELDS,
 } from '../constants'
@@ -69,6 +70,8 @@ function findTransferWrite(entries: readonly [string, unknown][]): string | unde
   // Without a destination there is no transfer to read: the fields are read one by one
   const [destination] = destinations
   if (destination === undefined) return undefined
+  // A rename that names its source by an id (`{ file_id, new_name }`) has the destination alone
+  if (sources.length === 0) return isProtectedPath(destination) ? destination : undefined
   return findCopyDestination('mv', [...sources, destination])
 }
 
@@ -101,10 +104,20 @@ function findProtectedPathIn(value: unknown, isPathField: boolean, depth: number
     // A map keyed by path (`files: { 'TODOS.md': … }`): the keys under a path field are paths
     if (context.isReadingPaths && isPathField && isProtectedPath(field)) return field
 
-    // A shell command line in the input (a tool that runs one for Claude) is read as a shell reads it
+    // A shell command line in the input (a tool that runs one for Claude) is read as a shell reads it: as a POSIX one and as a PowerShell one
     if (MCP_COMMAND_FIELDS.has(normalizedField) && typeof fieldValue === 'string') {
-      const written = findShellWrite(fieldValue, 'posix')
+      const written = findShellWrite(fieldValue, 'posix') ?? findShellWrite(fieldValue, 'powershell')
       if (written !== undefined) return written
+    }
+
+    // A note named without its extension (Serena's `memory_name: 'TODOS'`) is the file `TODOS.md`
+    if (
+      context.isReadingPaths &&
+      MCP_NOTE_NAME_FIELDS.has(normalizedField) &&
+      typeof fieldValue === 'string' &&
+      (isProtectedPath(fieldValue) || isProtectedPath(`${fieldValue}.md`))
+    ) {
+      return fieldValue
     }
 
     // The source of a transfer, whatever it is called, is read from, not written

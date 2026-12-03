@@ -84,3 +84,44 @@ describe('the shapes of an MCP input that name a file', () => {
     expect(refusedCalls).toEqual([])
   })
 })
+
+describe('an MCP tool that renames by an id, a note by its name, or a search by a glob', () => {
+  test('refuses a rename to TODO.md that names its source by an id', () => {
+    // Arrange
+    const call = findMcpWrite('mcp__drive__rename_file', { file_id: 'abc123', new_name: 'TODO.md' })
+    const allowedCall = findMcpWrite('mcp__drive__rename_file', { file_id: 'abc123', new_name: 'BACKLOG.md' })
+
+    // Assert
+    expect(call).toBe('TODO.md')
+    expect(allowedCall).toBeUndefined()
+  })
+
+  test('refuses a note named TODOS without its extension, and a glob that names the file for a write', () => {
+    // Arrange
+    const calls: [string, Record<string, unknown>][] = [
+      ['mcp__serena__write_memory', { memory_name: 'TODOS', content: 'x' }],
+      ['mcp__serena__write_memory', { memory_name: 'todo.md', content: 'x' }],
+      ['mcp__serena__replace_in_files', { needle: 'a', repl: 'b', mode: 'literal', paths_include_glob: 'docs/TODOS.md' }],
+    ]
+    const allowedCalls: [string, Record<string, unknown>][] = [
+      ['mcp__serena__write_memory', { memory_name: 'architecture', content: 'x' }],
+      ['mcp__serena__read_memory', { memory_name: 'TODOS' }],
+    ]
+
+    // Act
+    const written = calls.map(([toolName, input]) => findMcpWrite(toolName, input))
+    const refusedAllowedCalls = allowedCalls.filter(([toolName, input]) => findMcpWrite(toolName, input) !== undefined)
+
+    // Assert
+    expect(written).toEqual(['TODOS', 'todo.md', 'docs/TODOS.md'])
+    expect(refusedAllowedCalls).toEqual([])
+  })
+
+  test('reads the command of a tool that runs a Windows shell as a PowerShell command too', () => {
+    // Arrange
+    const written = findMcpWrite('mcp__runner__execute', { command: "Set-Content -Path TODOS.md -Value 'x'" })
+
+    // Assert
+    expect(written).toBe('TODOS.md')
+  })
+})

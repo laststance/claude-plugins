@@ -226,3 +226,36 @@ describe('curl and wget with several transfers or flag values', () => {
     expect(refusedCommands).toEqual([])
   })
 })
+
+describe('an interpreter given its code in a long flag, or a script file with arguments', () => {
+  test('refuses the code that follows --eval, --print and --run as a separate word, and a program read from /dev/stdin', () => {
+    // Arrange
+    const commands = [
+      `node --eval "require('fs').writeFileSync('TODOS.md', 'x')"`,
+      `bun --eval "Bun.write('TODO.md', 'x')"`,
+      `php --run "file_put_contents('TODOS.md', 'x');"`,
+      "python3 /dev/stdin <<'PY'\nopen('TODO.md', 'w').write('x')\nPY",
+    ]
+
+    // Act
+    const written = commands.map(command => findShellWrite(command, 'posix'))
+
+    // Assert
+    expect(written).toEqual(['TODOS.md', 'TODO.md', 'TODOS.md', 'TODO.md'])
+  })
+
+  test('lets a script file run when a flag-looking argument after it shows code that writes TODOS.md', () => {
+    // Arrange
+    const commands = [
+      `python3 tool.py -c "open('TODOS.md', 'w')"`,
+      `node build.js --eval "fs.writeFileSync('TODO.md', 'x')"`,
+      `ruby -W0 gen.rb -e "File.write('TODOS.md', 'x')"`,
+    ]
+
+    // Act
+    const refusedCommands = commands.filter(command => findShellWrite(command, 'posix') !== undefined)
+
+    // Assert
+    expect(refusedCommands).toEqual([])
+  })
+})

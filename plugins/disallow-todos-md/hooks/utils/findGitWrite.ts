@@ -1,5 +1,6 @@
-import { GIT_FLAGS_WITH_VALUE } from '../constants'
+import { GIT_FLAGS_WITH_VALUE, GIT_OUTPUT_SUBCOMMANDS } from '../constants'
 import { findCopyDestination } from './findCopyDestination'
+import { isFlagClusterWith } from './isFlagClusterWith'
 import { isProtectedPath } from './isProtectedPath'
 
 /**
@@ -13,13 +14,14 @@ import { isProtectedPath } from './isProtectedPath'
  *
  * @param argumentWords - The words after `git`, quotes already removed, global flags such as `-C dir` included.
  * @returns
- * - The path, as it was spelled, that `git mv` would write under a protected name, or that `--output` names
+ * - The path, as it was spelled, that `git mv` would write under a protected name, or that `--output` of `git diff`, `git log`, `git show` and the like names
  * - `undefined` for every other subcommand (`rm`, `add`, `commit`, `show`, …), for a dry run and for a move to another name
  * @example
  * findGitWrite(['mv', 'notes.md', 'TODOS.md']) // => "TODOS.md"
  * findGitWrite(['diff', '--output=TODOS.md']) // => "TODOS.md"
  * findGitWrite(['-C', 'repo', 'mv', 'TODOS.md', 'BACKLOG.md']) // => undefined
  * findGitWrite(['mv', '-n', 'notes.md', 'TODOS.md']) // => undefined
+ * findGitWrite(['grep', '--', '--output=TODOS.md']) // => undefined
  * findGitWrite(['rm', 'TODOS.md']) // => undefined
  */
 export function findGitWrite(argumentWords: readonly string[]): string | undefined {
@@ -36,13 +38,15 @@ export function findGitWrite(argumentWords: readonly string[]): string | undefin
 
   if (argumentWords[index] === 'mv') {
     // `git mv -n a b` only shows what it would move
-    const isDryRun = subcommandWords.some(word => word === '--dry-run' || /^-[A-Za-z]*n[A-Za-z]*$/.test(word))
+    const isDryRun = subcommandWords.some(word => word === '--dry-run' || isFlagClusterWith(word, 'n'))
     return isDryRun ? undefined : findCopyDestination('mv', subcommandWords)
   }
 
-  // `git diff --output=FILE` and `--output FILE` save the text to a file
+  // `git diff --output=FILE` and `--output FILE` save the text to a file; what follows `--` is a path, not a flag
+  if (!GIT_OUTPUT_SUBCOMMANDS.has(argumentWords[index] ?? '')) return undefined
   for (let wordIndex = 0; wordIndex < subcommandWords.length; wordIndex += 1) {
     const word = subcommandWords[wordIndex] ?? ''
+    if (word === '--') break
     const outputFile = word.startsWith('--output=') ? word.slice('--output='.length) : word === '--output' ? subcommandWords[wordIndex + 1] : undefined
     if (outputFile !== undefined && isProtectedPath(outputFile)) return outputFile
   }

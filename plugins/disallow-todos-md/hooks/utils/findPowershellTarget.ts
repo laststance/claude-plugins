@@ -32,12 +32,15 @@ type ParameterKind = 'path' | 'value' | 'switch' | 'unknown'
  * findPowershellTarget('set-content', ['notes.md,', 'TODO.md', '-Value', 'x']) // => "TODO.md"
  * findPowershellTarget('add-content', ['notes.txt', 'TODOS.md']) // => undefined
  * findPowershellTarget('set-content', ['-Path', 'out.md', 'TODOS.md']) // => undefined
+ * findPowershellTarget('set-content', ['-WhatIf', 'TODOS.md', 'x']) // => undefined
  */
 export function findPowershellTarget(commandName: string, argumentWords: readonly string[]): string | undefined {
   const isWriter = POWERSHELL_WRITERS.has(commandName)
   if (!isWriter && !POWERSHELL_DOWNLOADERS.has(commandName)) return undefined
 
   const words = joinCommaLists(argumentWords)
+  // `-WhatIf` (or an abbreviation of it) shows what the cmdlet would do and writes nothing
+  if (words.some(isWhatIfParameter)) return undefined
   let positionalCount = 0
   let hasBoundPath = false
 
@@ -89,6 +92,19 @@ function classifyParameter(parameterName: string): ParameterKind {
   if (isPrefixOf(POWERSHELL_VALUE_PARAMETERS)) return 'value'
   if (isPrefixOf(POWERSHELL_SWITCH_PARAMETERS)) return 'switch'
   return 'unknown'
+}
+
+/** Tells whether a word is `-WhatIf`, or an abbreviation of it, that is not switched off with `:$false`. */
+function isWhatIfParameter(word: string): boolean {
+  if (word.length < 3 || !word.startsWith('-')) return false
+
+  const colonIndex = word.indexOf(':')
+  const parameterName = (colonIndex === -1 ? word : word.slice(0, colonIndex)).slice(1).toLowerCase()
+  // `-Wh` is the shortest that no other parameter of the cmdlets here starts
+  if (parameterName.length < 2 || !'whatif'.startsWith(parameterName)) return false
+
+  const value = colonIndex === -1 ? '' : word.slice(colonIndex + 1).toLowerCase()
+  return value !== '$false' && value !== '0'
 }
 
 /** Joins the words of a list written with blanks after its commas (`a.md, b.md`) back into one word each, `a.md,b.md`. */

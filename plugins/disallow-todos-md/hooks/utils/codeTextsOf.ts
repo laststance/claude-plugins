@@ -1,4 +1,11 @@
-import { CODE_FLAG_CLUSTER, INLINE_CODE_FLAG_PREFIX, IN_PLACE_FLAGS_WITH_VALUE } from '../constants'
+import {
+  CODE_FLAG_CLUSTER,
+  INLINE_CODE_FLAG_PREFIX,
+  IN_PLACE_FLAGS_WITH_VALUE,
+  FLAGS_WITH_LIBRARY_FILE,
+  LONG_CODE_FLAGS,
+  SCRIPT_FILE_NAME,
+} from '../constants'
 import { inputTextsOf } from './inputTextsOf'
 import { operandsOf } from './operandsOf'
 import type { SimpleCommand } from './parseCommands'
@@ -12,7 +19,7 @@ const AWK_PROGRAM = /^[gmn]?awk$/
  * Why it exists: `python3 -c 'print(sys.argv[1])' "open('TODOS.md', 'w')"` runs a program that prints its argument; the
  * example in the argument is data. The code is the word after `-c`, `-e`, `-E`, `-r`, `-p` (or a cluster that ends in
  * one: `-pe`, `-lne`), the code written right after its flag (`-e'code'`, `--eval=code`), awk's first operand, and, when
- * the interpreter is given no program and no script file (or `-`), what arrives on its standard input: a heredoc or a
+ * the interpreter is given no program and no script file (or `-`, or `/dev/stdin`), what arrives on its standard input: a heredoc or a
  * here-string. Called by {@link findShellWrite} for each interpreter in {@link SCRIPT_INTERPRETERS}.
  *
  * @param programName - The interpreter, lower case.
@@ -31,10 +38,13 @@ export function codeTextsOf(programName: string, argumentWords: readonly string[
 
   for (let index = 0; index < argumentWords.length; index += 1) {
     const word = argumentWords[index] ?? ''
+
+    // A script file ends the interpreter's flags: what follows it is for the script (`python3 tool.py -c 'x'`)
+    if (!word.startsWith('-') && SCRIPT_FILE_NAME.test(word) && !FLAGS_WITH_LIBRARY_FILE.has(argumentWords[index - 1] ?? '')) break
     if (!word.startsWith('-') || word === '-') continue
 
-    // `-c CODE`, `-pe CODE`: the next word is the code
-    if (CODE_FLAG_CLUSTER.test(word)) {
+    // `-c CODE`, `-pe CODE`, `--eval CODE`: the next word is the code
+    if (CODE_FLAG_CLUSTER.test(word) || LONG_CODE_FLAGS.has(word)) {
       hasProgram = true
       const nextWord = argumentWords[index + 1]
       if (nextWord !== undefined) codeTexts.push(nextWord)
@@ -66,7 +76,8 @@ export function codeTextsOf(programName: string, argumentWords: readonly string[
 
   // With no program of its own and no script file (or a lone `-`), the interpreter reads its program from standard input
   const firstOperand = argumentWords.find(word => word === '-' || !word.startsWith('-'))
-  const readsProgramFromStdin = !hasProgram && (firstOperand === undefined || firstOperand === '-')
+  const isStdinOperand = firstOperand === '-' || firstOperand === '/dev/stdin'
+  const readsProgramFromStdin = !hasProgram && (firstOperand === undefined || isStdinOperand)
   if (readsProgramFromStdin) {
     for (const text of inputTextsOf(command)) codeTexts.push(text)
   }

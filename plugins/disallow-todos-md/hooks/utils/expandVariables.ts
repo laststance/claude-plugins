@@ -3,9 +3,10 @@ import type { ShellDialect } from '../constants'
 
 /**
  * `$NAME`, `${NAME}`, `${NAME:-default}` (also `-`, `:=` and `=`) and the positional `$1`, `${10}`: the way a
- * variable is written in both shells. Its groups: the braced name, the default after the operator, the bare name.
+ * variable is written in both shells. Its groups: the braced name, the colon of the operator (the default also covers
+ * an empty value), the default (which holds no `$`, so that a row of unclosed openers is read in one pass), the bare name.
  */
-const VARIABLE_REFERENCE = /\$(?:\{([A-Za-z_]\w*|\d+)(?::?[-=]([^}]*))?\}|([A-Za-z_]\w*|\d))/g
+const VARIABLE_REFERENCE = /\$(?:\{([A-Za-z_]\w*|\d+)(?:(:?)[-=]([^}$]*))?\}|([A-Za-z_]\w*|\d))/g
 
 /** What a command line may still add to its words and values with the variables it holds: shared by every call of one command line. */
 export type ExpansionBudget = { remainingChars: number }
@@ -45,11 +46,14 @@ export function expandVariables(
 
   return word.replace(
     VARIABLE_REFERENCE,
-    (reference: string, bracedName?: string, defaultValue?: string, bareName?: string) => {
+    (reference: string, bracedName?: string, colon?: string, defaultValue?: string, bareName?: string) => {
       const name = bracedName ?? bareName ?? ''
       // A PowerShell variable is the same one in any letter case
       const key = dialect === 'powershell' ? name.toLowerCase() : name
-      const value = knownVariables.get(key) ?? defaultValue
+      const known = knownVariables.get(key)
+      // `${NAME:-x}` also takes `x` for a value that is empty; `${NAME-x}` only for one that is not set
+      const isDefaultUsed = known === undefined || (colon === ':' && known === '')
+      const value = isDefaultUsed ? defaultValue : known
       if (value === undefined) return reference
 
       // Once the word, or the command line, has grown as far as it may, a variable stays as it was written

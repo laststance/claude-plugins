@@ -27,6 +27,8 @@ const POWERSHELL_VARIABLE_WORD = /^\$([A-Za-z_]\w*)$/
  * @param knownVariables - The assignments so far; this call adds to it.
  * @param dialect - The shell the words are written for.
  * @param budget - What the whole command line may still add by replacing variables with their values.
+ * @param commandVariables - Where the assignments in front of a program are put (`FILE=a cmd`): the program, and any shell it
+ *   starts, sees them for that command alone, and the caller reads them into the lines such a shell is given.
  * @returns The words after the leading assignments (all of them when there is none).
  * @example
  * const known = new Map<string, string>()
@@ -41,6 +43,7 @@ export function takeAssignments(
   knownVariables: Map<string, string>,
   dialect: ShellDialect,
   budget?: ExpansionBudget,
+  commandVariables?: Map<string, string>,
 ): string[] {
   if (dialect === 'powershell') return takePowershellAssignment(words, knownVariables, budget)
 
@@ -69,6 +72,8 @@ export function takeAssignments(
   // A command that has a program after its assignments sets them for that program only
   if (index >= words.length) {
     for (const assignment of assignments) recordAssignment(assignment, knownVariables, dialect, budget)
+  } else if (commandVariables !== undefined) {
+    for (const assignment of assignments) recordAssignment(assignment, knownVariables, dialect, budget, commandVariables)
   }
 
   return words.slice(index)
@@ -93,11 +98,13 @@ function recordAssignment(
   knownVariables: Map<string, string>,
   dialect: ShellDialect,
   budget: ExpansionBudget | undefined,
+  target: Map<string, string> = knownVariables,
 ): void {
   const equalsIndex = word.indexOf('=')
   const name = word.slice(0, equalsIndex)
   if (name.endsWith('+')) return
-  rememberVariable(knownVariables, name, expandVariables(word.slice(equalsIndex + 1), knownVariables, dialect, budget))
+  // The value is read with the variables the command saw when it started, wherever it is kept
+  rememberVariable(target, name, expandVariables(word.slice(equalsIndex + 1), knownVariables, dialect, budget))
 }
 
 /** PowerShell variables ignore letter case, so they are recorded in lower case. */
