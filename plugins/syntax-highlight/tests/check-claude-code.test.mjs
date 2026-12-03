@@ -10,14 +10,17 @@ import { after, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import {
+  bodyAfter,
   compareWithTable,
   countKeysInTranscript,
   directReadsIn,
   groupContractIn,
   installedClaude,
   keysOfRecentResults,
+  readArguments,
   rendererFieldsIn,
   rendererFieldsOf,
+  typesBinding,
   typesVersionOf,
   untilNextFunction,
   versionOf,
@@ -64,8 +67,26 @@ const write = (name, text) => {
   return file
 }
 
-/** One made-up transcript row holding a Bash result with these keys. */
-const resultRow = keys => JSON.stringify({ type: 'user', toolUseResult: Object.fromEntries(keys.map(key => [key, key === 'stdout' || key === 'stderr' ? 'some text' : false])) })
+let rowCount = 0
+
+/**
+ * Two made-up transcript rows: a call of a tool, and the result it got, which holds these keys.
+ *
+ * @param keys - The keys of the result.
+ * @param tool - The tool that was called.
+ * @returns the two rows, as lines of a transcript
+ */
+const resultRow = (keys, tool = 'Bash') => {
+  const id = `toolu_${++rowCount}`
+  const call = JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name: tool, input: {} }] } })
+  const result = JSON.stringify({
+    type: 'user',
+    message: { content: [{ type: 'tool_result', tool_use_id: id }] },
+    toolUseResult: Object.fromEntries(keys.map(key => [key, key === 'stdout' || key === 'stderr' ? 'some text' : false])),
+  })
+
+  return `${call}\n${result}`
+}
 
 /** The types text a mod gets, cut to the three statements the check reads. */
 const TYPES_WITH_GROUP_CONTRACT = [
@@ -606,6 +627,187 @@ test('on Windows the claude with an executable suffix is found, and a shim with 
   // Assert
   assert.equal(onWindows, fs.realpathSync(exe))
   assert.equal(elsewhere, fs.realpathSync(shim))
+})
+
+test('the result of another tool than Bash is not counted, whatever keys it has', async () => {
+  // Arrange: a Bash result, and a result of a tool of another name that has a stdout and a key of its own
+  const projects = path.join(WORKDIR, 'projects-other-tool')
+  write('projects-other-tool/s.jsonl', [resultRow(['stdout', 'stderr']), resultRow(['stdout', 'customMetadata'], 'CustomTool')].join('\n'))
+
+  // Act
+  const found = await keysOfRecentResults(projects, 3)
+
+  // Assert
+  assert.equal(found.records, 1)
+  assert.deepEqual([...found.keys].sort(), [['stderr', 1], ['stdout', 1]])
+})
+
+test('a transcript or a folder that cannot be read is counted as unreadable, and makes the script exit 2 when nothing else is found', async t => {
+  // Arrange: a readable transcript, one with no permission, and a folder with no permission
+  if (process.getuid?.() === 0) return t.skip('root reads every file')
+  const bundle = write('cli-unreadable/bundle.js', bundleReading(KNOWN_FIELDS))
+  const types = write('cli-unreadable/types.d.ts', TYPES_WITH_GROUP_CONTRACT)
+  const projects = path.join(WORKDIR, 'cli-unreadable/projects')
+  write('cli-unreadable/projects/ok.jsonl', resultRow(['stdout', 'stderr']))
+  const locked = write('cli-unreadable/projects/locked.jsonl', resultRow(['stdout', 'stderr', 'hiddenInLocked']))
+  fs.chmodSync(locked, 0)
+  write('cli-unreadable/projects/closed/inner.jsonl', resultRow(['stdout']))
+  fs.chmodSync(path.join(projects, 'closed'), 0)
+
+  try {
+    // Act
+    const found = await keysOfRecentResults(projects, 3)
+    const done = runScript(['--bundle', bundle, '--projects', projects, '--types', types, '--days', '1'])
+
+    // Assert
+    assert.equal(found.unreadable, 2)
+    assert.equal(found.records, 1)
+    assert.equal(done.code, 2, done.out + done.err)
+    assert.match(done.out, /2 folders or files could not be read/)
+    assert.doesNotMatch(done.out, /Nothing new/)
+  } finally {
+    fs.chmodSync(locked, 0o600)
+    fs.chmodSync(path.join(projects, 'closed'), 0o700)
+  }
+})
+
+test('a transcript reached through a folder swapped for a link is not read', async () => {
+  // Arrange: a folder under the projects folder that is a link to a folder outside it, holding a transcript
+  const projects = path.join(WORKDIR, 'projects-swapped')
+  fs.mkdirSync(projects, { recursive: true })
+  const outside = write('outside-swapped/other.jsonl', resultRow(['stdout', 'keyFromOutside']))
+  fs.symlinkSync(path.dirname(outside), path.join(projects, 'swapped'))
+  const keys = new Map()
+
+  // Act: the path the walk would have found as a folder of the projects folder
+  const found = await countKeysInTranscript(path.join(projects, 'swapped', 'other.jsonl'), keys, projects)
+
+  // Assert
+  assert.equal(found, null)
+  assert.deepEqual([...keys], [])
+})
+
+test('a bundle that cannot be read leaves the types to be checked, and a finding there is exit 1', () => {
+  // Arrange: no such bundle, and types that no longer make any statement of the contract
+  const projects = path.join(WORKDIR, 'cli-isolated/projects')
+  write('cli-isolated/projects/s.jsonl', resultRow(['stdout', 'stderr']))
+  const types = write('cli-isolated/types.d.ts', '// Written by Claude Code 2.1.335.\nexport type Nothing = {}')
+
+  // Act
+  const done = runScript(['--bundle', path.join(WORKDIR, 'cli-isolated/missing-bundle'), '--projects', projects, '--types', types, '--days', '1'])
+
+  // Assert: the bundle's failure is said, the types were checked all the same, and what they showed is the exit code
+  assert.equal(done.code, 1, done.out + done.err)
+  assert.match(done.out, /Bash result renderer: could not read the bundle/)
+  assert.match(done.out, /GONE a ToolGroup event lists its calls/)
+})
+
+test('types that cannot be tied to the installed Claude Code are no pass for the default types, and are for a file the person passed', () => {
+  // Arrange, Act and Assert
+  assert.equal(typesBinding({ installed: '2.1.335', writtenBy: '2.1.335', isDefault: true }), 'ok')
+  assert.equal(typesBinding({ installed: '2.1.335', writtenBy: '2.1.330', isDefault: false }), 'other-version')
+  assert.equal(typesBinding({ installed: null, writtenBy: '2.1.335', isDefault: true }), 'untied')
+  assert.equal(typesBinding({ installed: '2.1.335', writtenBy: null, isDefault: true }), 'untied')
+  assert.equal(typesBinding({ installed: null, writtenBy: null, isDefault: false }), 'ok')
+})
+
+test('the text inside the braces of a declaration stops at its closing brace', () => {
+  // Arrange
+  const text = 'type A = { a: { b: 1 }; c: 2 }; type B = { d: 3 }'
+
+  // Act and Assert
+  assert.equal(bodyAfter(text, /type A = \{/), ' a: { b: 1 }; c: 2 ')
+  assert.equal(bodyAfter(text, /type Z = \{/), '')
+})
+
+test('a contract field that stands in the declaration after is not the declaration\'s own', () => {
+  // Arrange: `calls` and `tool_use_id` moved into the declarations that follow
+  const types = [
+    '      ToolGroup: {',
+    '          isActive: boolean;',
+    '      };',
+    '      Other: { calls: ReadonlyArray<ToolGroupCall> };',
+    '  export type ToolGroupCall = {',
+    '      isRunning: boolean;',
+    '  };',
+    '  export type Another = { tool_use_id?: string };',
+  ].join('\n')
+
+  // Act
+  const kept = groupContractIn(types).map(({ isKept }) => isKept)
+
+  // Assert
+  assert.deepEqual(kept, [false, false, false])
+})
+
+test('the default sessions folder follows CLAUDE_CONFIG_DIR, and --projects overrides it', () => {
+  // Arrange, Act and Assert
+  assert.equal(readArguments([], { CLAUDE_CONFIG_DIR: '/work/claude' }).projects, path.join('/work/claude', 'projects'))
+  assert.equal(readArguments(['--projects', '/elsewhere'], { CLAUDE_CONFIG_DIR: '/work/claude' }).projects, '/elsewhere')
+  assert.equal(readArguments([], {}).projects, path.join(os.homedir(), '.claude', 'projects'))
+})
+
+test('with CLAUDE_CONFIG_DIR set the script reads that profile\'s sessions', () => {
+  // Arrange: a profile folder holding sessions, and no --projects
+  const bundle = write('cli-config/bundle.js', bundleReading(KNOWN_FIELDS))
+  const types = write('cli-config/types.d.ts', TYPES_WITH_GROUP_CONTRACT)
+  write('cli-config/profile/projects/p/s.jsonl', resultRow(['stdout', 'stderr']))
+
+  // Act
+  const done = runScript(['--bundle', bundle, '--types', types, '--days', '1'], { ...process.env, CLAUDE_CONFIG_DIR: path.join(WORKDIR, 'cli-config/profile') })
+
+  // Assert
+  assert.equal(done.code, 0, done.out + done.err)
+  assert.match(done.out, /Records: 1 Bash results/)
+})
+
+test('the script runs, and does not exit silently, when it is reached through a link to its folder', () => {
+  // Arrange: a link to the scripts folder
+  const bundle = write('cli-linked/bundle.js', bundleReading(KNOWN_FIELDS))
+  const types = write('cli-linked/types.d.ts', TYPES_WITH_GROUP_CONTRACT)
+  const projects = path.join(WORKDIR, 'cli-linked/projects')
+  write('cli-linked/projects/s.jsonl', resultRow(['stdout', 'stderr']))
+  const link = path.join(WORKDIR, 'scripts-link')
+  fs.symlinkSync(path.dirname(SCRIPT), link)
+
+  // Act
+  const done = spawnSync(process.execPath, [path.join(link, 'check-claude-code.mjs'), '--bundle', bundle, '--projects', projects, '--types', types, '--days', '1'], { encoding: 'utf8', timeout: 30_000 })
+
+  // Assert
+  assert.equal(done.status, 0, `${done.stdout}${done.stderr}`)
+  assert.match(done.stdout, /Bash result renderer reads 10 fields/)
+})
+
+test('the version is found three parts up the path, as a package manager lays it out', () => {
+  // Arrange, Act and Assert
+  assert.equal(versionOf(write('version-cellar/Cellar/claude-code/2.1.335/bin/claude', 'x')), '2.1.335')
+  assert.equal(versionOf(write('version-two/2.1.335/lib/claude', 'x')), '2.1.335')
+})
+
+test('a field the renderer reads by property that the table does not list is found, and a method call on the result is not', () => {
+  // Arrange
+  const destructuring = 'let {stdout:c,stderr:P}=s,p=1;'
+
+  // Act and Assert
+  assert.deepEqual(directReadsIn(`${destructuring}if(s.newWarningRow)x(s.hiddenRunFailure)`), ['newWarningRow', 'hiddenRunFailure'])
+  assert.deepEqual(directReadsIn(`${destructuring}s.trim();s.newWarningRow;s.newWarningRow`), ['newWarningRow'])
+})
+
+test('a renderer that starts reading a field the table has never listed makes the script exit 1 and name it', () => {
+  // Arrange: the renderer reads s.newWarningRow after its "(No output)" row, and no record of the last days has that key
+  const withNewRead = bundleReading(KNOWN_FIELDS).replace('"(No output)")}', '"(No output)"),s.newWarningRow}')
+  const bundle = write('cli-new-read/bundle.js', withNewRead)
+  const projects = path.join(WORKDIR, 'cli-new-read/projects')
+  write('cli-new-read/projects/s.jsonl', resultRow(['stdout', 'stderr']))
+  const types = write('cli-new-read/types.d.ts', TYPES_WITH_GROUP_CONTRACT)
+
+  // Act
+  const done = runScript(['--bundle', bundle, '--projects', projects, '--types', types, '--days', '1'])
+
+  // Assert
+  assert.equal(done.code, 1, done.out + done.err)
+  assert.match(done.out, /NEW\s+newWarningRow/)
+  assert.match(done.out, /LOOK: the renderer reads newWarningRow/)
 })
 
 test('a group contract the types stopped making makes the script exit 1', () => {

@@ -127,8 +127,9 @@ const keptAsDrawn = new Map<string, true>()
 // calls read from a resumed conversation at session start: Claude Code drew their rows before this mod was loaded (ADR 0004),
 // so colours that are ready when a drawing first asks for one still come after a drawing the screen may not be able to redo
 const resumedCalls = new Map<string, true>()
-// the first expanded drawing of a resumed call's block (by call), and of its grouped row (by call and fold state), is the one
-// the resume rule decides on: a block that fitted and was coloured is not taken back when the terminal shrinks later
+// the first drawing of a resumed call's block (by call) that was measured on the main screen, and of its grouped row (by `row:` and
+// call; those are drawn on the main screen only), is the one the resume rule decides on: a block that fitted and was coloured is not taken back when the terminal
+// shrinks later, and one first drawn folded had no tall expanded drawing before it, so expanding it later is no redraw of one
 const resumedDecided = new Map<string, true>()
 // the colours of Output blocks, per call and plan, each with the text it was made from: a lookup for any other text
 // misses (another mod can rewrite a call's record after the tool.call hook coloured it, as secret-guard masks secrets),
@@ -276,23 +277,32 @@ const keepColours = (payload: Payload, colours: Colours) => {
 }
 
 /**
- * Whether JSON the worker printed has the shape of a {@link Result}: lines of runs, each run with its text.
+ * Whether JSON the worker printed is the colouring of the text it was asked for: one line of runs for each line of the text,
+ * each run an object with a string `t`, and the runs of a line together giving the line back.
  *
- * Called by {@link runWorker} on what it parsed, so a line that is `null` or a run with no text never reaches the code that
- * reads them (`isColoured`, the row drawing), which would throw past the failure handling and leave the payload pending.
+ * Called by {@link runWorker} on what it parsed, so a line that is `null`, a run with no text, or too few lines (a command
+ * drawn as nothing) never reaches the code that reads them (`isColoured`, the row drawing), which would throw past the
+ * failure handling and leave the payload pending, or hide the text.
  *
  * @param printed - What `JSON.parse` returned.
- * @returns true when every line is an array of runs and every run is an object with a string `t`
+ * @param text - What the worker was asked to colour.
+ * @returns true when `printed` is that text's colouring
  * @example
- * isResult({ lines: [[{ t: 'ls', fg: '#fff' }]] }) // => true
- * isResult({ lines: [null] }) // => false
+ * isResultFor({ lines: [[{ t: 'ls', fg: '#fff' }]] }, 'ls') // => true
+ * isResultFor({ lines: [null] }, 'ls') // => false
+ * isResultFor({ lines: [] }, 'ls') // => false
  */
-const isResult = (printed: unknown): printed is Result =>
-  typeof printed === 'object' &&
-  printed !== null &&
-  'lines' in printed &&
-  Array.isArray(printed.lines) &&
-  printed.lines.every(runs => Array.isArray(runs) && runs.every(run => typeof run === 'object' && run !== null && typeof run.t === 'string'))
+const isResultFor = (printed: unknown, text: string): printed is Result => {
+  if (typeof printed !== 'object' || printed === null || !('lines' in printed) || !Array.isArray(printed.lines)) return false
+  const wanted = text.split('\n')
+
+  return (
+    printed.lines.length === wanted.length &&
+    printed.lines.every(
+      (runs, n) => Array.isArray(runs) && runs.every(run => typeof run === 'object' && run !== null && typeof run.t === 'string') && runs.map(run => run.t).join('') === wanted[n],
+    )
+  )
+}
 
 // whether any run of a result has a colour or a style
 const isColoured = (result: Result) => result.lines.some(runs => runs.some(r => r.fg !== null || r.b || r.i || r.u))
@@ -350,7 +360,10 @@ const runWorker = async ($: EngineInterface, payload: Payload, shouldStart: () =
     const { id: _id, plan: _plan, ...asked } = payload as Payload & { id?: string; plan?: OutputPlan }
     let done
     try {
+      // in the mod's own folder: the session's, where the engine runs it by default, may be gone (a removed worktree), and
+      // the spawn would then fail as if node were missing
       done = await $.process.run(['node', `${$.plugin.root}/tokenize.mjs`], {
+        cwd: $.plugin.root,
         stdin: JSON.stringify({ ...asked, editor: options.editor, theme: options.theme }),
         timeoutMs: WORKER_TIMEOUT_MS,
       })
@@ -374,7 +387,7 @@ const runWorker = async ($: EngineInterface, payload: Payload, shouldStart: () =
       return { failure: { message: String(error), reason: 'unexpected output', kind: 'transient' } }
     }
     // JSON of another shape would throw in the caller, past the failure handling, and leave the payload pending for good
-    if (!isResult(printed)) return { failure: { message: 'the worker printed JSON that is not coloured lines', reason: 'unexpected output', kind: 'deterministic' } }
+    if (!isResultFor(printed, 'output' in asked ? asked.output : 'code' in asked ? asked.code : asked.command)) return { failure: { message: 'the worker printed JSON that is not the coloured lines of its text', reason: 'unexpected output', kind: 'deterministic' } }
     return { result: printed }
   } finally {
     endWork()
@@ -605,8 +618,10 @@ const warmColours = ($: EngineInterface, rows: readonly SessionMessage[]) => {
   const newest: Array<{ id: string; command: string; stdout: string }> = []
   // newest first, to pick the calls the screen can still redraw and a person looks at
   for (const row of [...rows].reverse()) {
+    // one malformed row is skipped, not the rows after it
+    if (!Array.isArray(row?.toolUses)) continue
     for (const use of [...row.toolUses].reverse()) {
-      if (use.tool !== 'Bash' || typeof use.input.command !== 'string') continue
+      if (use?.tool !== 'Bash' || typeof use.input?.command !== 'string' || typeof use.tool_use_id !== 'string') continue
       const command = use.input.command.trimEnd()
       remember(commands, use.tool_use_id, command, MAX_CALLS)
       remember(resumedCalls, use.tool_use_id, true, MAX_CALLS)
@@ -616,12 +631,15 @@ const warmColours = ($: EngineInterface, rows: readonly SessionMessage[]) => {
       if (result !== null) newest.push({ id: use.tool_use_id, command, stdout: result.stdout })
     }
   }
-  // started in the order they are drawn, as the worker queue serves the newest waiting colouring first
-  for (const { id, command, stdout } of newest.reverse()) {
-    if (command !== '' && coloursOf({ command }) === undefined) void highlight($, { command })
-    const payload = outputPayload(id, capOutput(stdout).head)
-    if (payload !== null && coloursOf(payload) === undefined) void highlight($, payload)
+  // the first few start at once, on the free slots, newest call first; the rest wait for a slot, and the queue serves the one
+  // that joined it last first, so those are started oldest first: the newest calls are coloured first throughout
+  const payloads: Payload[] = []
+  for (const { id, command, stdout } of newest) {
+    if (command !== '' && coloursOf({ command }) === undefined) payloads.push({ command })
+    const output = outputPayload(id, capOutput(stdout).head)
+    if (output !== null && coloursOf(output) === undefined) payloads.push(output)
   }
+  for (const payload of [...payloads.slice(0, MAX_WORKERS), ...payloads.slice(MAX_WORKERS).reverse()]) void highlight($, payload)
 }
 
 /**
@@ -994,8 +1012,10 @@ const groupedRow = ($: EngineInterface, e: GroupedRowEvent, elements: { Box: any
   const kept = `${id}:${isFolded ? 'folded' : 'full'}`
   // (a call read from the resumed conversation was drawn by Claude Code before this mod was loaded: its colours, ready or
   // not, come after a drawing too)
-  const isResumedFirstDrawing = resumedCalls.has(id) && !resumedDecided.has(kept)
-  if (isResumedFirstDrawing) remember(resumedDecided, kept, true, MAX_CALLS)
+  const isResumedFirstDrawing = resumedCalls.has(id) && !resumedDecided.has(`row:${id}`)
+  if (isResumedFirstDrawing) remember(resumedDecided, `row:${id}`, true, MAX_CALLS)
+  // (a row first drawn folded is decided too: it fits the screen, so it is kept plain by no rule, and expanding it later
+  // redraws no tall expanded drawing of Claude Code's)
   const isStillColouring = isResumedFirstDrawing || [commandColours, outputColours].some(colours => colours === undefined || colours === 'pending')
   if (isStillColouring && !keptPlain.has(kept)) {
     const shownCommand = isFolded ? commandText.slice(0, options.collapsedLines) : commandText
@@ -1126,7 +1146,7 @@ export const register: Register = (on, userOptions) => {
     const isExpanded = e.props.isExpanded === true
     // a result of the resumed conversation was drawn by Claude Code before this mod was loaded: colours that are ready now
     // come too late for an expanded block the main screen cannot redraw, as for one whose colours were never ready
-    if (resumedCalls.has(id) && isExpanded && !resumedDecided.has(id)) {
+    if (resumedCalls.has(id) && !resumedDecided.has(id) && e.viewport?.isFullscreen === false) {
       remember(resumedDecided, id, true, MAX_CALLS)
       if (isTooTallToRedraw(result, isExpanded, e.viewport)) remember(keptAsDrawn, id, true, MAX_CALLS)
     }

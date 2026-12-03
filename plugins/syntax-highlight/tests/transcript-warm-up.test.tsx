@@ -128,7 +128,7 @@ const outputBlock = (id: string, stdout: string, isExpanded = true, viewport: { 
   }) as const
 
 /** A run of Bash calls as Claude Code asks a ToolGroup hook to draw it, expanded as ctrl+o and verbose draw it. */
-const expandedGroup = (requestId: string, ids: string[]) =>
+const expandedGroup = (requestId: string, ids: string[], isExpanded = true) =>
   ({
     plugin: PLUGIN,
     surface: 'terminal',
@@ -138,7 +138,7 @@ const expandedGroup = (requestId: string, ids: string[]) =>
     props: {
       calls: ids.map(id => ({ tool_use_id: id, tool: 'Bash', input: { command: 'cat notes.md' }, isRunning: false, isErrored: false, isInterrupted: false })),
       isActive: false,
-      isExpanded: true,
+      isExpanded,
     },
   }) as const
 
@@ -258,6 +258,100 @@ test('a block of a resumed call that fitted the screen and was coloured stays co
   expect(texts).toContain('- item 0')
   expect(texts).not.toContain(CLAUDE_CODE_DRAWS)
   await shrunk.unmount()
+})
+
+test('a block of a resumed call first drawn folded is coloured when it is expanded later, however tall, as 0.1.3 coloured it', async ($, on) => {
+  // Arrange: a 40-line `cat` coloured by the session start, drawn folded first (Claude Code drew it folded too, so no tall
+  // expanded drawing of it stands above)
+  const stdout = listOf(40)
+  const rows = conversationOf([{ id: 'resumed-folded-first', command: 'cat folded-first.md', stdout }])
+  const seen = standInForClaudeCode(on, () => ({ value: rows }))
+  await startSession($)
+  await untilColoured(seen, 2)
+  const folded = await $.ui.mount(outputBlock('resumed-folded-first', stdout, false))
+  await folded.unmount()
+
+  // Act: expanded by ctrl+o
+  const expanded = await $.ui.mount(outputBlock('resumed-folded-first', stdout))
+
+  // Assert
+  const texts = (await expanded.findAll({ type: 'Text' })).map(t => t.text)
+  expect(texts).toContain('- item 0')
+  expect(texts).not.toContain(CLAUDE_CODE_DRAWS)
+  await expanded.unmount()
+})
+
+test('a first drawing on the fullscreen screen decides nothing: the first on the main screen does', async ($, on) => {
+  // Arrange: a 40-line `cat` coloured by the session start, drawn on the fullscreen screen first, where scrollback is no worry
+  const stdout = listOf(40)
+  const rows = conversationOf([{ id: 'resumed-fullscreen-first', command: 'cat fullscreen-first.md', stdout }])
+  const seen = standInForClaudeCode(on, () => ({ value: rows }))
+  await startSession($)
+  await untilColoured(seen, 2)
+  const fullscreen = await $.ui.mount(outputBlock('resumed-fullscreen-first', stdout, true, { columns: 80, rows: 24, isFullscreen: true }))
+  expect((await fullscreen.findAll({ type: 'Text' })).map(t => t.text)).toContain('- item 0')
+  await fullscreen.unmount()
+
+  // Act: the block is drawn expanded on the main screen, taller than it
+  const mainScreen = await $.ui.mount(outputBlock('resumed-fullscreen-first', stdout))
+
+  // Assert: Claude Code drew it there before the mod was loaded, so it stays as Claude Code drew it
+  expect((await mainScreen.findAll({ type: 'Text' })).map(t => t.text)).toEqual([CLAUDE_CODE_DRAWS])
+  await mainScreen.unmount()
+})
+
+test('a grouped row of a resumed call first drawn folded is coloured when its group is unfolded, however tall', async ($, on) => {
+  // Arrange: a 40-line `cat` coloured by the session start; its group is folded when the row is first drawn
+  const tall = listOf(40)
+  const rows = conversationOf([{ id: 'resumed-group-folded-first', command: 'cat tall.md', stdout: tall }])
+  const seen = standInForClaudeCode(on, () => ({ value: rows }))
+  await startSession($)
+  await untilColoured(seen, 2)
+  const foldedGroup = await $.ui.mount(expandedGroup('group-folded-first', ['resumed-group-folded-first'], false))
+  const foldedRow = await $.ui.mount(groupedRow('resumed-group-folded-first', 'cat tall.md', tall))
+  await foldedRow.unmount()
+  await foldedGroup.unmount()
+
+  // Act: the group is unfolded, and the row drawn in full
+  const group = await $.ui.mount(expandedGroup('group-unfolded-later', ['resumed-group-folded-first'], true))
+  const row = await $.ui.mount(groupedRow('resumed-group-folded-first', 'cat tall.md', tall))
+
+  // Assert: its colours are drawn (the dark red of the stand-in's `fg`)
+  const colours = (await row.findAll({ type: 'Text' })).filter(t => t.text === '- item 0').map(t => t.props.color)
+  expect(colours).toContain('#e62626')
+  await row.unmount()
+  await group.unmount()
+})
+
+test('one malformed row of the conversation does not stop the rows after it from being coloured', async ($, on) => {
+  // Arrange: a row with no tool uses, and one whose use has no input, before a valid call
+  const valid = conversationOf([{ id: 'resumed-after-malformed', command: 'cat after-malformed.md', stdout: '# After malformed\n' }])
+  const malformed: SessionMessage[] = [JSON.parse('{"toolUses":null}'), JSON.parse('{"toolUses":[{"tool":"Bash","tool_use_id":"toolu_x"}]}')]
+  const seen = standInForClaudeCode(on, () => ({ value: [...valid, ...malformed] }))
+
+  // Act
+  await startSession($)
+  await untilColoured(seen, 2)
+
+  // Assert: the valid call's command and Output block were coloured
+  expect(seen.workerTexts.sort()).toEqual(['# After malformed', 'cat after-malformed.md'])
+})
+
+test('the newest calls of a resumed conversation are coloured first, the first few at once and the rest as the queue serves them', async ($, on) => {
+  // Arrange: six calls, oldest first, each with a command and an Output block: twelve colourings
+  const calls = Array.from({ length: 6 }, (_, n) => ({ id: `resumed-order-${n + 1}`, command: `cat c${n + 1}.md`, stdout: `# Output ${n + 1}\n` }))
+  const rows = conversationOf(calls)
+  const seen = standInForClaudeCode(on, () => ({ value: rows }))
+
+  // Act
+  await startSession($)
+  await untilColoured(seen, 12)
+
+  // Assert: the newest call's command and block first, the oldest call's last
+  expect(seen.workerTexts).toEqual([
+    'cat c6.md', '# Output 6', 'cat c5.md', '# Output 5',
+    'cat c4.md', '# Output 4', 'cat c3.md', '# Output 3', 'cat c2.md', '# Output 2', 'cat c1.md', '# Output 1',
+  ])
 })
 
 test('a grouped row of a resumed call taller than the main screen is drawn plain from its first drawing, and one that fits is coloured, though the session start coloured both', async ($, on) => {

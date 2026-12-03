@@ -1,7 +1,8 @@
 // Run after a Claude Code upgrade (README, "After a Claude Code upgrade"; docs/adr/0002 and 0003): checks that the rows
 // this mod leaves to Claude Code are still the ones Claude Code draws. Read only: it reads the installed Claude Code,
 // recent session transcripts and the mod's own files, writes nothing, and prints the names of fields and their counts,
-// never the contents of a record.
+// never the contents of a record. It is a tool of one person on their own machine: the transcripts folder is theirs, and
+// a file in it is opened with no link followed and checked to be the regular file at its path under that folder.
 //
 //   node plugins/syntax-highlight/scripts/check-claude-code.mjs [--days 3] [--bundle <claude binary or cli.js>]
 //                                                               [--projects <dir>] [--types <claude-code/index.d.ts>]
@@ -15,7 +16,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { createInterface } from 'node:readline'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
 
 import { BASH_RESULT_FIELDS, roleOf } from '../bash-result-fields.mjs'
 
@@ -49,16 +50,15 @@ export const rendererFieldsIn = text => {
 }
 
 /**
- * The fields this mod knows that a renderer reads by property (`result.hiddenRunFailure`) after its destructuring, where
- * {@link rendererFieldsIn} does not look.
+ * The fields a renderer reads by property (`result.hiddenRunFailure`) after its destructuring, where {@link rendererFieldsIn}
+ * does not look.
  *
- * Only a read of the destructured object counts (`s.name`, `s?.name`, not `meta.name`), and only a name the table lists can
- * be told from other code: a field new to this mod, read by property, is not found here. The records' keys are the check on
- * those. Called by {@link rendererFieldsOf}.
+ * Only a read of the destructured object counts (`s.name`, `s?.name`, not `meta.name`), and a method call (`s.trim()`) is no
+ * field. Called by {@link rendererFieldsOf}.
  *
  * @param {string} before - The bundle's text before the anchor, which ends with it.
  * @param {string} [after] - The text after the anchor that is still the renderer's.
- * @returns {string[]} the table's field names read as a property of the object the last destructuring of `before` takes apart
+ * @returns {string[]} the names read as a property of the object the last destructuring of `before` takes apart, once each
  * @example
  * directReadsIn('let {stdout:c}=s;if(s.hiddenRunFailure)x()') // => ['hiddenRunFailure']
  * directReadsIn('let {stdout:c}=s;if(meta.hiddenRunFailure)x()') // => []
@@ -73,9 +73,9 @@ export const directReadsIn = (before, after = '') => {
   if (from === -1) return []
   const text = before.slice(from) + after
   const escapedSource = source.replace(/\$/g, '\\$')
-  return Object.values(BASH_RESULT_FIELDS)
-    .flat()
-    .filter(field => new RegExp(`(?<![\\w$.])${escapedSource}\\??\\.${field}(?![\\w$])`).test(text))
+  const names = new Set()
+  for (const match of text.matchAll(new RegExp(`(?<![\\w$.])${escapedSource}\\??\\.([A-Za-z_$][\\w$]*)(?![\\w$(])`, 'g'))) names.add(match[1])
+  return [...names]
 }
 
 /**
@@ -184,37 +184,55 @@ export const rendererFieldsOf = bundle => {
  * Counts the keys of the Bash results in one transcript, adding them to `keys`.
  *
  * The file is opened here, with no link followed and with no wait for a writer, and checked on the descriptor: what stands
- * at the path now may not be what a walk found there (a link or a FIFO put in its place).
+ * at the path now may not be what a walk found there (a link or a FIFO put in its place, or a folder above it swapped for a
+ * link). A result counts when the call it answers is a Bash call of this transcript: other tools print a `stdout` too.
  *
  * @param {string} file - The transcript.
  * @param {Map<string, number>} keys - Where each key's count is added.
- * @returns {Promise<number | null>} the Bash results the file held, or null when it was not read (gone, a link, not a regular file)
+ * @param {string | null} [root] - The folder the walk started in: the file must be the regular file at its path under it.
+ * @returns {Promise<number | null>} the Bash results the file held, or null when it was not read (gone, a link, not a regular
+ *   file, not under `root`); a file that cannot be opened for another reason (no permission) is thrown
  * @example
  * await countKeysInTranscript('/Users/me/.claude/projects/p/s.jsonl', new Map()) // => 41
  */
-export const countKeysInTranscript = async (file, keys) => {
+export const countKeysInTranscript = async (file, keys, root = null) => {
   let handle
   try {
     handle = await fs.promises.open(file, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0) | (fs.constants.O_NOFOLLOW ?? 0))
-  } catch {
+  } catch (error) {
     // gone since the walk, or a link in its place
-    return null
+    if (['ENOENT', 'ELOOP', 'ENOTDIR'].includes(error?.code)) return null
+    throw error
   }
   try {
-    if (!(await handle.stat()).isFile()) return null
+    const opened = await handle.stat()
+    if (!opened.isFile()) return null
+    // the path stays under the folder: no folder above it was swapped for a link since the walk
+    try {
+      const real = await fs.promises.realpath(file)
+      if (root !== null && real !== path.join(await fs.promises.realpath(root), path.relative(root, file))) return null
+    } catch {
+      return null
+    }
     let records = 0
+    const bashCalls = new Set()
     const lines = createInterface({ input: handle.createReadStream({ autoClose: false }), crlfDelay: Infinity })
     for await (const line of lines) {
-      // most rows are no Bash result: skip them before parsing
-      if (!line.includes('"toolUseResult"') || !line.includes('"stdout"')) continue
+      const isCall = line.includes('"tool_use"') && line.includes('"Bash"')
+      const isResult = line.includes('"toolUseResult"') && line.includes('"stdout"')
+      // most rows are neither: skip them before parsing
+      if (!isCall && !isResult) continue
       let row
       try {
         row = JSON.parse(line)
       } catch {
         continue
       }
+      const content = Array.isArray(row?.message?.content) ? row.message.content : []
+      if (isCall) for (const item of content) if (item?.type === 'tool_use' && item.name === 'Bash' && typeof item.id === 'string') bashCalls.add(item.id)
       const result = row?.toolUseResult
-      if (result === null || typeof result !== 'object' || Array.isArray(result) || typeof result.stdout !== 'string') continue
+      if (!isResult || result === null || typeof result !== 'object' || Array.isArray(result) || typeof result.stdout !== 'string') continue
+      if (!content.some(item => item?.type === 'tool_result' && bashCalls.has(item.tool_use_id))) continue
       records++
       for (const key of Object.keys(result)) keys.set(key, (keys.get(key) ?? 0) + 1)
     }
@@ -231,34 +249,81 @@ export const countKeysInTranscript = async (file, keys) => {
  *
  * @param {string} projectsDir - Where the transcripts are, `~/.claude/projects`; searched whole, subagents' too.
  * @param {number} days - How far back, by the file's modification time.
- * @returns {Promise<{ files: number; records: number; keys: Map<string, number> }>} the transcripts read, the Bash results
- *   in them, and how many results hold each key
+ * @returns {Promise<{ files: number; records: number; keys: Map<string, number>; unreadable: number }>} the transcripts read,
+ *   the Bash results in them, how many results hold each key, and how many folders and files were there but could not be
+ *   read (no permission): what they hold is not in the counts
  * @example
  * (await keysOfRecentResults('/Users/me/.claude/projects', 3)).keys.get('bashEditDiff') // => 2993
  */
 export const keysOfRecentResults = async (projectsDir, days) => {
   const since = Date.now() - days * 86_400_000
   const files = []
-  /** @param {string} dir */
-  const walk = async dir => {
-    for (const entry of await fs.promises.readdir(dir, { withFileTypes: true })) {
+  let unreadable = 0
+  /**
+   * @param {string} dir
+   * @param {boolean} isRoot - The folder the scan started in: one that cannot be listed is the scan's failure, not a skip.
+   */
+  const walk = async (dir, isRoot) => {
+    let entries
+    try {
+      entries = await fs.promises.readdir(dir, { withFileTypes: true })
+    } catch (error) {
+      if (isRoot) throw error
+      unreadable++
+      return
+    }
+    for (const entry of entries) {
       const entryPath = path.join(dir, entry.name)
-      if (entry.isDirectory()) await walk(entryPath)
+      if (entry.isDirectory()) await walk(entryPath, false)
       // a regular file only: a FIFO would hold the scan for ever, and a link may lead out of the folder
-      else if (entry.isFile() && entry.name.endsWith('.jsonl') && (await fs.promises.stat(entryPath)).mtimeMs >= since) files.push(entryPath)
+      else if (entry.isFile() && entry.name.endsWith('.jsonl')) {
+        try {
+          if ((await fs.promises.stat(entryPath)).mtimeMs >= since) files.push(entryPath)
+        } catch {
+          // gone since the listing
+        }
+      }
     }
   }
-  await walk(projectsDir)
+  await walk(projectsDir, true)
   const keys = new Map()
   let records = 0
   let filesRead = 0
   for (const file of files) {
-    const found = await countKeysInTranscript(file, keys)
-    if (found === null) continue
-    filesRead++
-    records += found
+    try {
+      const found = await countKeysInTranscript(file, keys, projectsDir)
+      if (found === null) continue
+      filesRead++
+      records += found
+    } catch {
+      // there, and not readable: the report says so, and no source that was not read is called clean
+      unreadable++
+    }
   }
-  return { files: filesRead, records, keys }
+  return { files: filesRead, records, keys, unreadable }
+}
+
+/**
+ * The text inside the braces a header opens, up to the brace that closes them, so a search cannot run on into the next
+ * declaration. Called by {@link groupContractIn}.
+ *
+ * @param {string} text - The text to search.
+ * @param {RegExp} header - Matches the text up to and including the opening `{`.
+ * @returns {string} the text between the braces; all that follows the header when they are not closed within 6000 characters;
+ *   '' when the header is not there
+ * @example
+ * bodyAfter('type A = { a: 1 }; type B = { b: 2 }', /type A = \{/) // => ' a: 1 '
+ */
+export const bodyAfter = (text, header) => {
+  const match = header.exec(text)
+  if (match === null) return ''
+  const start = match.index + match[0].length
+  let depth = 1
+  for (let at = start; at < text.length && at < start + 6000; at++) {
+    if (text[at] === '{') depth++
+    else if (text[at] === '}' && --depth === 0) return text.slice(start, at)
+  }
+  return text.slice(start, start + 6000)
 }
 
 /**
@@ -276,16 +341,16 @@ export const groupContractIn = types => {
   // the types are comments and code over many lines: read them as one line of words
   const flat = types.replace(/\s*\n\s*(?:\*\s*)?/g, ' ')
   return [
-    { what: 'a ToolGroup event lists its calls (`calls`)', isKept: /ToolGroup: \{.{0,2500}?calls: ReadonlyArray<ToolGroupCall>/.test(flat) },
-    { what: 'each of those calls names its row (`tool_use_id`)', isKept: /export type ToolGroupCall = \{.{0,900}?tool_use_id\?: string/.test(flat) },
+    { what: 'a ToolGroup event lists its calls (`calls`)', isKept: bodyAfter(flat, /ToolGroup: \{/).includes('calls: ReadonlyArray<ToolGroupCall>') },
+    { what: 'each of those calls names its row (`tool_use_id`)', isKept: bodyAfter(flat, /export type ToolGroupCall = \{/).includes('tool_use_id?: string') },
     { what: "a group's rows draw their result inline, a standalone row's is its own ToolResult", isKept: /group's rows draw it inline; a standalone row's is its own `ToolResult`/.test(flat) },
   ]
 }
 
 /**
- * The Claude Code version an install names, read from where its files are: a folder or file named for the version
- * (`.../versions/2.1.335`, `.../2.1.335/claude`), or the `package.json` beside an npm install's `cli.js`. A version
- * elsewhere in the path (a Node prefix, a home folder) is not taken. No program is run.
+ * The Claude Code version an install names, read from where its files are: one of the last three parts of its path named
+ * for the version (`.../versions/2.1.335`, `.../2.1.335/claude`, `.../2.1.335/bin/claude`), or the `package.json` beside
+ * an npm install's `cli.js`. A version elsewhere in the path (a Node prefix, a home folder) is not taken. No program is run.
  *
  * @param {string} bundle - The path of the binary or `cli.js`, links followed.
  * @returns {string | null} the version, or null when the install does not name one
@@ -294,7 +359,8 @@ export const groupContractIn = types => {
  * versionOf('/opt/homebrew/Cellar/node/22.1.0/lib/node_modules/@anthropic-ai/claude-code/cli.js') // => version in its package.json, or null
  */
 export const versionOf = bundle => {
-  for (const name of [path.basename(bundle), path.basename(path.dirname(bundle))]) {
+  const folder = path.dirname(bundle)
+  for (const name of [path.basename(bundle), path.basename(folder), path.basename(path.dirname(folder))]) {
     const version = /^(\d+\.\d+\.\d+)(?:\.\w+)?$/.exec(name)?.[1]
     if (version !== undefined) return version
   }
@@ -316,6 +382,26 @@ export const versionOf = bundle => {
  * typesVersionOf('// Written by Claude Code 2.1.335.\n// Claude Code function hooks') // => '2.1.335'
  */
 export const typesVersionOf = types => /^\/\/ Written by Claude Code (\d+\.\d+\.\d+)\./.exec(types)?.[1] ?? null
+
+/**
+ * Whether the types can be taken for the installed Claude Code's.
+ *
+ * The engine writes the types when the mod loads and names its Claude Code on their first line. Types of another one say
+ * nothing about this one, and so do types that cannot be tied to it: for the default types, a version either side does not
+ * name is not a pass. A file the person passed with `--types` is theirs: it is held to the installed version only when both
+ * are named.
+ *
+ * @param {{ installed: string | null; writtenBy: string | null; isDefault: boolean }} versions - The installed Claude Code's
+ *   version, the version the types name, and whether the types are the default file.
+ * @returns {'ok' | 'other-version' | 'untied'} `ok`, the two named versions differ, or one is not named for the default types
+ * @example
+ * typesBinding({ installed: '2.1.335', writtenBy: '2.1.330', isDefault: true }) // => 'other-version'
+ * typesBinding({ installed: null, writtenBy: '2.1.335', isDefault: true }) // => 'untied'
+ */
+export const typesBinding = ({ installed, writtenBy, isDefault }) => {
+  if (installed !== null && writtenBy !== null) return installed === writtenBy ? 'ok' : 'other-version'
+  return isDefault ? 'untied' : 'ok'
+}
 
 /**
  * Compares what the renderer reads and what records hold with the mod's table.
@@ -370,14 +456,16 @@ export const installedClaude = (env = process.env, platform = process.platform) 
  * Reads the command line: `--days`, `--bundle`, `--projects`, `--types`.
  *
  * @param {string[]} argv - The arguments after the script's name.
- * @returns {{ days: number; bundle: string | null; projects: string; types: string }} the settings, defaulted
+ * @param {NodeJS.ProcessEnv} [env] - Where `CLAUDE_CONFIG_DIR` is read from: the folder Claude Code keeps its sessions in.
+ * @returns {{ days: number; bundle: string | null; projects: string; types: string; isTypesDefault: boolean }} the settings, defaulted
  */
-const readArguments = argv => {
+export const readArguments = (argv, env = process.env) => {
   const settings = {
     days: 3,
     bundle: /** @type {string | null} */ (null),
-    projects: path.join(os.homedir(), '.claude', 'projects'),
+    projects: path.join(env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'projects'),
     types: path.join(PLUGIN_ROOT, '.claude-plugin', 'types', 'claude-code', 'index.d.ts'),
+    isTypesDefault: true,
   }
   for (let n = 0; n < argv.length; n += 2) {
     const value = argv[n + 1]
@@ -385,7 +473,10 @@ const readArguments = argv => {
     if (argv[n] === '--days') settings.days = Number(value)
     else if (argv[n] === '--bundle') settings.bundle = value
     else if (argv[n] === '--projects') settings.projects = value
-    else if (argv[n] === '--types') settings.types = value
+    else if (argv[n] === '--types') {
+      settings.types = value
+      settings.isTypesDefault = false
+    }
     else throw new Error(`unknown argument ${argv[n]}`)
   }
   if (!(settings.days > 0)) throw new Error('--days is a number of days above 0')
@@ -430,8 +521,18 @@ const main = async argv => {
   // read from where the install keeps its files, never by running a program
   const installed = bundle === null ? null : versionOf(bundle)
   say(`Claude Code ${installed ?? 'unknown version'}: ${printable(bundle ?? 'not found on the PATH (pass --bundle)', 300)}`)
-  const renderer = bundle === null ? null : rendererFieldsOf(bundle)
-  if (renderer === null) {
+  let renderer = null
+  let bundleError = null
+  try {
+    renderer = bundle === null ? null : rendererFieldsOf(bundle)
+  } catch (error) {
+    bundleError = error
+  }
+  if (bundleError !== null) {
+    // one source that cannot be read leaves the others to be checked
+    isInconclusive = true
+    say(`Bash result renderer: could not read the bundle: ${printable(String(bundleError), 300)}`)
+  } else if (renderer === null) {
     isInconclusive = true
     say('Bash result renderer: NOT FOUND in the bundle. Its code changed shape: read it by hand (docs/adr/0002) and compare with bash-result-fields.mjs.')
   } else {
@@ -453,6 +554,11 @@ const main = async argv => {
       isInconclusive = true
       say('  none found: widen --days, or pass --projects')
     }
+    if (found.unreadable > 0) {
+      // what an unreadable folder or file holds may be the only record of a change
+      isInconclusive = true
+      say(`  ${found.unreadable} folders or files could not be read (no permission): what they hold is not counted`)
+    }
     for (const [key, count] of [...keys].sort((a, b) => b[1] - a[1]).slice(0, 60)) {
       const role = roleOf(key)
       say(`  ${role === undefined ? 'NEW ' : 'ok  '} ${printable(key).padEnd(32)} ${String(count).padStart(7)}  ${role === undefined ? 'not in bash-result-fields.mjs' : ROLE_TEXT[role]}`)
@@ -469,12 +575,24 @@ const main = async argv => {
     isInconclusive = true
     say(`Group contract: NOT CHECKED, no types at ${printable(settings.types, 300)} (load the mod once with claude --plugin-dir, or pass --types)`)
   } else {
-    const types = fs.readFileSync(settings.types, 'utf8')
-    const writtenBy = typesVersionOf(types)
-    if (installed !== null && writtenBy !== null && writtenBy !== installed) {
+    let types = null
+    try {
+      types = fs.readFileSync(settings.types, 'utf8')
+    } catch (error) {
+      isInconclusive = true
+      say(`Group contract: NOT CHECKED, could not read ${printable(settings.types, 300)}: ${printable(String(error), 300)}`)
+    }
+    const writtenBy = types === null ? null : typesVersionOf(types)
+    const binding = typesBinding({ installed, writtenBy, isDefault: settings.isTypesDefault })
+    if (types === null) {
+      // said above
+    } else if (binding === 'other-version') {
       // types of another Claude Code say nothing about this one: the mod rewrites them when it is loaded
       isInconclusive = true
       say(`Group contract: NOT CHECKED, the types were written by Claude Code ${writtenBy} and the installed one is ${installed} (load the mod once with claude --plugin-dir to write them again)`)
+    } else if (binding === 'untied') {
+      isInconclusive = true
+      say(`Group contract: NOT CHECKED, the types cannot be tied to the installed Claude Code (installed: ${installed ?? 'no version in its path'}, types written by: ${writtenBy ?? 'none named'}): pass --bundle with a path that names its version, or --types FILE`)
     } else {
       say('Group contract (docs/adr/0003), as the API types write it:')
       for (const { what, isKept } of groupContractIn(types)) {
@@ -507,8 +625,22 @@ const main = async argv => {
   return needsLook ? 1 : isInconclusive ? 2 : 0
 }
 
+/**
+ * Whether this file is the script node was started with, by their real paths: through a link to the folder (`/tmp` on macOS is
+ * one) the two URLs differ though the file is the same, and a check that did not run must not look like one that passed.
+ *
+ * @returns {boolean} true when run as a script, false when a test or another module imported it
+ */
+const isRunAsScript = () => {
+  try {
+    return process.argv[1] !== undefined && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url))
+  } catch {
+    return false
+  }
+}
+
 // run as a script, not when a test imports its functions
-if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isRunAsScript()) {
   main(process.argv.slice(2)).then(
     code => {
       process.exitCode = code

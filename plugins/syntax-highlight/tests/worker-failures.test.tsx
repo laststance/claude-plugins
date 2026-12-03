@@ -17,10 +17,10 @@ const NOT_ALLOWED = '$.process.run(node) failed to start: EPERM: operation not p
 const ODD_CODE = '$.process.run(node) failed to start: ESECRET9: /Users/someone/private-folder/node'
 
 /** What a stand-in colouring worker does for one attempt at one payload. */
-type Verdict = 'colours' | 'is killed' | 'times out' | 'crashes' | 'prints garbage' | 'cannot start' | 'cannot start, no permission' | 'cannot start, no process free' | 'cannot start, not allowed' | 'cannot start, odd code' | 'prints no lines' | 'prints lines that are not runs' | 'prints more than the engine returns' | 'hangs until released'
+type Verdict = 'colours' | 'is killed' | 'times out' | 'crashes' | 'prints garbage' | 'cannot start' | 'cannot start, no permission' | 'cannot start, no process free' | 'cannot start, not allowed' | 'cannot start, odd code' | 'prints no lines' | 'prints lines that are not runs' | 'prints an empty list of lines' | 'prints the lines of another text' | 'prints more than the engine returns' | 'hangs until released'
 
 /** What the engine stand-in saw: each text the worker was asked to colour, the pauses asked, the toasts shown and the debug log lines. */
-type Seen = { runs: string[]; waits: number[]; toasts: string[]; logs: string[]; releasePause: () => void; releaseWorkers: (count?: number) => void }
+type Seen = { runs: string[]; started: Array<{ script: string | undefined; cwd: string | undefined }>; waits: number[]; toasts: string[]; logs: string[]; releasePause: () => void; releaseWorkers: (count?: number) => void }
 
 /** How the pause before a retry (`$.clock.sleep`) ends: at once, in a refusal, only when the test lets it, or so for the first pause asked and at once for the rest. */
 type Pause = 'ends at once' | 'is refused' | 'is held' | 'is held for the first only'
@@ -43,6 +43,7 @@ const standInForWorker = (on: On, verdictFor: (text: string, attempt: number) =>
   const heldWorkers: Array<() => void> = []
   const seen: Seen = {
     runs: [],
+    started: [],
     waits: [],
     toasts: [],
     logs: [],
@@ -62,6 +63,7 @@ const standInForWorker = (on: On, verdictFor: (text: string, attempt: number) =>
     const attempt = (attempts.get(text) ?? 0) + 1
     attempts.set(text, attempt)
     seen.runs.push(text)
+    seen.started.push({ script: e.argv[1], cwd: e.init?.cwd })
     const done = (exitCode: number, stdout: string, stderr: string) => ({ value: { exitCode, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false } })
     switch (verdictFor(text, attempt)) {
       case 'cannot start':
@@ -76,6 +78,10 @@ const standInForWorker = (on: On, verdictFor: (text: string, attempt: number) =>
         return { deny: ODD_CODE }
       case 'prints lines that are not runs':
         return done(0, '{"lines":[null]}', '')
+      case 'prints an empty list of lines':
+        return done(0, '{"lines":[]}', '')
+      case 'prints the lines of another text':
+        return done(0, JSON.stringify({ lines: [[{ t: 'another text', fg: '#ff0000', b: false, i: false, u: false }]] }), '')
       case 'hangs until released':
         return new Promise<ReturnType<typeof done>>(resolve => heldWorkers.push(() => resolve(done(1, '', ''))))
       case 'prints no lines':
@@ -340,7 +346,7 @@ test('output the engine cut, or JSON with no lines, leaves the block to Claude C
   expect(seen.toasts).toEqual([])
   // and each was settled as a failure, in the debug log, not left waiting for colours that will never come
   expect(seen.logs.filter(line => line.includes('the worker printed more than the engine hands back'))).toHaveLength(4)
-  expect(seen.logs.filter(line => line.includes('the worker printed JSON that is not coloured lines'))).toHaveLength(1)
+  expect(seen.logs.filter(line => line.includes('the worker printed JSON that is not the coloured lines of its text'))).toHaveLength(1)
   for (const row of drawn) expect(await textsOf(row)).toEqual([CLAUDE_CODE_DRAWS])
   for (const row of drawn) await row.unmount()
 })
@@ -361,10 +367,47 @@ test('lines that are not lists of runs leave a command row and an Output block t
   expect(seen.waits).toEqual([])
   expect(seen.toasts).toEqual([])
   // each was settled as a failure and logged, not left waiting for colours that will never come
-  expect(seen.logs.filter(line => line.includes('the worker printed JSON that is not coloured lines'))).toHaveLength(2)
+  expect(seen.logs.filter(line => line.includes('the worker printed JSON that is not the coloured lines of its text'))).toHaveLength(2)
   expect(await textsOf(row)).toEqual([CLAUDE_CODE_DRAWS])
   expect(await textsOf(block)).toEqual([CLAUDE_CODE_DRAWS])
   await block.unmount()
+  await row.unmount()
+})
+
+test('a worker that prints no lines, or the lines of another text, for a command leaves the row to Claude Code instead of drawing nothing or the wrong text', async ($, on) => {
+  // Arrange: the worker answers one command with an empty list of lines and another with the lines of some other text
+  const seen = standInForWorker(on, text => (text === 'echo empty list' ? 'prints an empty list of lines' : 'prints the lines of another text'))
+
+  // Act
+  const empty = await $.ui.mount(commandRow('worker-24-1', 'echo empty list'))
+  await empty.redraw()
+  await empty.redraw()
+  const another = await $.ui.mount(commandRow('worker-24-2', 'echo another text'))
+  await another.redraw()
+  await another.redraw()
+
+  // Assert: each ran once with no retry, was settled as a failure, and is Claude Code's
+  expect(seen.runs).toEqual(['echo empty list', 'echo another text'])
+  expect(seen.waits).toEqual([])
+  expect(seen.logs.filter(line => line.includes('not the coloured lines of its text'))).toHaveLength(2)
+  expect(await textsOf(empty)).toEqual([CLAUDE_CODE_DRAWS])
+  expect(await textsOf(another)).toEqual([CLAUDE_CODE_DRAWS])
+  await empty.unmount()
+  await another.unmount()
+})
+
+test('the worker runs in the mod\'s own folder, not the session\'s, which may be gone', async ($, on) => {
+  // Arrange
+  const seen = standInForWorker(on, () => 'colours')
+
+  // Act
+  const row = await $.ui.mount(commandRow('worker-25', 'echo where it runs'))
+  await row.redraw()
+
+  // Assert: the folder the engine runs it in is the one the script is in
+  expect(seen.started).toHaveLength(1)
+  expect(seen.started[0]?.cwd).toBeDefined()
+  expect(`${seen.started[0]?.cwd}/tokenize.mjs`).toBe(seen.started[0]?.script)
   await row.unmount()
 })
 
