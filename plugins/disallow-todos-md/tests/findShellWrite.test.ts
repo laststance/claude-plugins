@@ -1260,3 +1260,183 @@ describe('a PowerShell command', () => {
     expect(written).toEqual([undefined, undefined])
   })
 })
+
+describe('TODO.md is refused in every form that refuses TODOS.md', () => {
+  test('refuses a redirection, a heredoc and a here-string onto TODO.md', () => {
+    // Arrange
+    const commands = [
+      'echo x > TODO.md',
+      'echo x >> ./TODO.md',
+      'echo x >| TODO.md',
+      'echo x &> TODO.md',
+      'echo x 2>> "TODO.md"',
+      'exec 3<> todo.md',
+      ': > docs/TODO.md',
+      "cat > TODO.md <<'EOF'\n- [ ] x\nEOF",
+      'cat <<EOF >> TODO.md\n- [ ] x\nEOF',
+      "cat <<< 'x' >> TODO.md",
+    ]
+
+    // Act
+    const written = commands.map(command => findShellWrite(command, 'posix'))
+
+    // Assert
+    expect(written).toEqual([
+      'TODO.md',
+      './TODO.md',
+      'TODO.md',
+      'TODO.md',
+      'TODO.md',
+      'todo.md',
+      'docs/TODO.md',
+      'TODO.md',
+      'TODO.md',
+      'TODO.md',
+    ])
+  })
+
+  test('refuses tee, sponge, touch, truncate, dd, curl and wget on TODO.md', () => {
+    // Arrange
+    const commands = [
+      'echo x | tee -a TODO.md',
+      'sort TODO.md | sponge TODO.md',
+      'touch TODO.md',
+      'truncate -s 0 TODO.md',
+      'dd of=TODO.md if=/dev/null',
+      'curl -sSLo TODO.md https://example.test/a',
+      'wget -O TODO.md https://example.test/a',
+    ]
+
+    // Act
+    const written = commands.map(command => findShellWrite(command, 'posix'))
+
+    // Assert
+    expect(written).toEqual(['TODO.md', 'TODO.md', 'TODO.md', 'TODO.md', 'TODO.md', 'TODO.md', 'TODO.md'])
+  })
+
+  test('refuses cp, mv, ln, install and git mv onto TODO.md, and into a directory under that name', () => {
+    // Arrange
+    const commands = [
+      'cp notes.md TODO.md',
+      'mv notes.md TODO.md',
+      'ln -s notes.md TODO.md',
+      'install -m 644 notes.md TODO.md',
+      'git mv notes.md TODO.md',
+      'cp /tmp/TODO.md .',
+      'mv TODO.md docs/',
+    ]
+
+    // Act
+    const written = commands.map(command => findShellWrite(command, 'posix'))
+
+    // Assert
+    expect(written).toEqual(['TODO.md', 'TODO.md', 'TODO.md', 'TODO.md', 'TODO.md', '/tmp/TODO.md', 'TODO.md'])
+  })
+
+  test('refuses sed, perl, ruby and awk that rewrite TODO.md in place', () => {
+    // Arrange
+    const commands = [
+      "sed -i 's/a/b/' TODO.md",
+      "sed -i '' 's/a/b/' TODO.md",
+      "perl -pi -e 's/a/b/' TODO.md",
+      "ruby -i -pe 'sub(/a/, \"b\")' TODO.md",
+      "awk -i inplace '{ print }' TODO.md",
+    ]
+
+    // Act
+    const written = commands.map(command => findShellWrite(command, 'posix'))
+
+    // Assert
+    expect(written).toEqual(['TODO.md', 'TODO.md', 'TODO.md', 'TODO.md', 'TODO.md'])
+  })
+
+  test('refuses interpreter scripts that open TODO.md for writing', () => {
+    // Arrange
+    const commands = [
+      `python3 -c "open('TODO.md', 'a').write('x')"`,
+      `python3 -c "from pathlib import Path; Path('TODO.md').write_text('x')"`,
+      "python3 - <<'PY'\nopen('TODO.md', 'w').write('x')\nPY",
+      `node -e "require('fs').appendFileSync('TODO.md', 'x')"`,
+      `ruby -e "File.write('TODO.md', 'x')"`,
+      `perl -e 'open(F, ">>TODO.md")'`,
+      `php -r "file_put_contents('TODO.md', 'x');"`,
+      `awk 'BEGIN { print "x" > "TODO.md" }'`,
+    ]
+
+    // Act
+    const written = commands.map(command => findShellWrite(command, 'posix'))
+
+    // Assert
+    expect(written).toEqual(['TODO.md', 'TODO.md', 'TODO.md', 'TODO.md', 'TODO.md', 'TODO.md', 'TODO.md', 'TODO.md'])
+  })
+
+  test('refuses TODO.md behind a wrapper, a shell, a substitution and a variable', () => {
+    // Arrange
+    const commands = [
+      'sudo tee -a TODO.md',
+      "bash -c 'echo x >> TODO.md'",
+      'eval "echo x >> TODO.md"',
+      'echo "$(echo x > TODO.md)"',
+      'FILE=TODO.md; echo x >> "$FILE"',
+    ]
+
+    // Act
+    const written = commands.map(command => findShellWrite(command, 'posix'))
+
+    // Assert
+    expect(written).toEqual(['TODO.md', 'TODO.md', 'TODO.md', 'TODO.md', 'TODO.md'])
+  })
+
+  test('refuses the PowerShell ways to write TODO.md', () => {
+    // Arrange
+    const commands = [
+      'Write-Output x > TODO.md',
+      "'x' | Out-File -FilePath TODO.md -Append",
+      "Set-Content TODO.md 'x'",
+      "Add-Content -Path docs\\TODO.md -Value 'x'",
+      'New-Item TODO.md -ItemType File',
+      'Copy-Item notes.md TODO.md',
+      'Rename-Item notes.md TODO.md',
+      "[System.IO.File]::WriteAllText('TODO.md', 'x')",
+    ]
+
+    // Act
+    const written = commands.map(command => findShellWrite(command, 'powershell'))
+
+    // Assert
+    expect(written).toEqual([
+      'TODO.md',
+      'TODO.md',
+      'TODO.md',
+      'docs\\TODO.md',
+      'TODO.md',
+      'TODO.md',
+      'TODO.md',
+      'TODO.md',
+    ])
+  })
+
+  test('lets TODO.md be read, searched, deleted and moved away from the name', () => {
+    // Arrange
+    const commands = [
+      'cat TODO.md',
+      'grep -n TODO TODO.md',
+      'sed -n "1,5p" TODO.md',
+      'git log -p -- TODO.md',
+      'rm TODO.md',
+      'git rm TODO.md',
+      'mv TODO.md BACKLOG.md',
+      'git mv TODO.md docs/backlog.md',
+      'cp TODO.md TODO.md.bak',
+      'touch -r TODO.md other.md',
+      `python3 -c "print(open('TODO.md').read())"`,
+      'gh issue create --title x --body-file TODO.md',
+    ]
+
+    // Act
+    const refusedCommands = commands.filter(command => findShellWrite(command, 'posix') !== undefined)
+
+    // Assert
+    expect(refusedCommands).toEqual([])
+  })
+})

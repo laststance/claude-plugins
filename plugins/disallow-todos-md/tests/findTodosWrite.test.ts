@@ -155,9 +155,44 @@ describe('a tool that does not write the file', () => {
     expect(written).toEqual([undefined, undefined])
   })
 
-  test('does not look at the arguments of a tool it does not know, an MCP tool included', () => {
+  test('does not look at the arguments of a tool that is no file tool, no shell tool and no MCP tool', () => {
     // Arrange
-    const call = { tool: 'mcp__files__create_text_file', relative_path: 'TODOS.md', content: 'x' }
+    const call = { tool: 'CustomWriter', path: 'TODOS.md', content: 'x' }
+
+    // Act
+    const written = findTodosWrite(call)
+
+    // Assert
+    expect(written).toBeUndefined()
+  })
+})
+
+describe('an MCP tool', () => {
+  test('refuses a Serena create_text_file of TODOS.md', () => {
+    // Arrange
+    const call = { tool: 'mcp__serena__create_text_file', relative_path: 'TODOS.md', content: '- [ ] retry the upload' }
+
+    // Act
+    const written = findTodosWrite(call)
+
+    // Assert
+    expect(written).toBe('TODOS.md')
+  })
+
+  test('refuses a Serena create_text_file of TODO.md', () => {
+    // Arrange
+    const call = { tool: 'mcp__serena__create_text_file', relative_path: 'docs/TODO.md', content: 'x' }
+
+    // Act
+    const written = findTodosWrite(call)
+
+    // Assert
+    expect(written).toBe('docs/TODO.md')
+  })
+
+  test('lets an MCP tool through that reads TODOS.md', () => {
+    // Arrange
+    const call = { tool: 'mcp__github__get_file_contents', path: 'TODOS.md' }
 
     // Act
     const written = findTodosWrite(call)

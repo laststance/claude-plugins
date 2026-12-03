@@ -10,6 +10,59 @@ export const FILE_TOOLS: ReadonlySet<string> = new Set(['Write', 'Edit', 'MultiE
 /** The fields of a file tool's input that can hold the path it writes: `NotebookEdit` uses the second, the others the first. */
 export const PATH_FIELDS: readonly string[] = ['file_path', 'notebook_path', 'path']
 
+/** An MCP tool is named `mcp__<server>__<tool>`; this is what starts the name. */
+export const MCP_TOOL_PREFIX = 'mcp__'
+
+/** What separates the server from the tool in an MCP tool's name. */
+export const MCP_NAME_SEPARATOR = '__'
+
+/**
+ * The words that start a segment of an MCP tool's own name when the tool does not write a file: it reads
+ * (`get_file_contents`, `obsidian_list_files_in_dir`), or it deletes, which is how an existing TODOS.md is
+ * migrated away (`delete_file`). A segment only has to start with one: `get`, `getFile`, `get_file`.
+ */
+export const MCP_NON_WRITING_VERBS: readonly string[] = [
+  'read',
+  'get',
+  'list',
+  'search',
+  'find',
+  'view',
+  'show',
+  'describe',
+  'query',
+  'delete',
+  'remove',
+]
+
+/**
+ * The fields of an MCP tool's input that hold a path, compared in lower case without `_` and `-`
+ * (`filePath`, `file_path` and `filepath` are one). A list under a plural name holds paths too.
+ */
+export const MCP_PATH_FIELDS: ReadonlySet<string> = new Set([
+  'path',
+  'paths',
+  'filepath',
+  'filepaths',
+  'relativepath',
+  'relativepaths',
+  'notebookpath',
+  'filename',
+  'filenames',
+  'file',
+  'files',
+  'target',
+  'targetpath',
+  'destination',
+  'destinationpath',
+  'dest',
+  'newpath',
+  'outputpath',
+])
+
+/** How many levels of objects and lists inside an MCP tool's input are read for a path. */
+export const MAX_MCP_INPUT_DEPTH = 6
+
 /** The shells a command line can be written for. They differ in what a quote, a backslash and an operator mean. */
 export type ShellDialect = 'posix' | 'powershell'
 

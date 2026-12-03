@@ -1,4 +1,4 @@
 {
-  "description": "disallow-todos-md: tool.call refuses a Write, Edit, MultiEdit, NotebookEdit or shell command that creates or changes TODOS.md or TODO.md, and says to file an issue instead",
+  "description": "disallow-todos-md: tool.call refuses a Write, Edit, MultiEdit, NotebookEdit, MCP file tool or shell command that creates or changes TODOS.md or TODO.md, and says to file an issue instead",
   "modules": ["./register.ts"]
 }

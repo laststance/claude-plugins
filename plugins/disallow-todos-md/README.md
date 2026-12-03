@@ -1,6 +1,6 @@
 # disallow-todos-md
 
-A Claude Code mod that keeps follow-up work out of a `TODOS.md` file. It refuses any write that would create or change a file named `TODOS.md` or `TODO.md` (any directory, any letter case), by a file tool or by a shell command, and tells Claude to file the item as an issue in the project's tracker instead.
+A Claude Code mod that keeps follow-up work out of a `TODOS.md` file. It refuses any write that would create or change a file named `TODOS.md` or `TODO.md` (any directory, any letter case), by a file tool, an MCP tool or a shell command, and tells Claude to file the item as an issue in the project's tracker instead.
 
 ```
 ⏺ Write(TODOS.md)
@@ -22,7 +22,10 @@ A tool call is read before it runs. Nothing else of a call is touched.
 | Tool | Refused |
 | --- | --- |
 | `Write`, `Edit`, `MultiEdit`, `NotebookEdit` | a path whose last component is `TODOS.md` or `TODO.md` |
+| MCP tools (`mcp__*`) | a path in the input whose last component is `TODOS.md` or `TODO.md`, unless the tool only reads or deletes (below) |
 | `Bash`, `PowerShell` | a command that creates or changes such a file, in any of the forms below |
+
+An MCP tool is read by its input, not by what its server does: a path field (`path`, `file_path`, `filePath`, `relative_path`, `filepath`, `filename`, `target`, `destination`, …), or a path inside a list or object of the input (`files: [{ path, content }]`). The tool is let through when a word of its own name, the server's name left out, starts with `read`, `get`, `list`, `search`, `find`, `view`, `show`, `describe` or `query` (it reads), or with `delete` or `remove`. So Serena's `create_text_file`, `replace_content` and `replace_in_files`, GitHub's `create_or_update_file` and `push_files`, and Obsidian's `obsidian_put_content`, `obsidian_append_content` and `obsidian_patch_content` are refused on `TODOS.md`, and `get_file_contents` and `obsidian_delete_file` are not.
 
 | Form of a shell command | Examples |
 | --- | --- |
@@ -41,8 +44,8 @@ A tool call is read before it runs. Nothing else of a call is touched.
 
 | Allowed | Examples |
 | --- | --- |
-| Reading and searching it | `Read`, `Grep`, `Glob`, `cat TODOS.md`, `grep -n TODO TODOS.md`, `sed -n '1,20p' TODOS.md`, `git log -p -- TODOS.md`, `gh issue create --body-file TODOS.md` |
-| Deleting it | `rm TODOS.md`, `git rm TODOS.md`, `unlink`, `find . -name TODOS.md -delete`, `Remove-Item` |
+| Reading and searching it | `Read`, `Grep`, `Glob`, an MCP tool such as GitHub's `get_file_contents`, `cat TODOS.md`, `grep -n TODO TODOS.md`, `sed -n '1,20p' TODOS.md`, `git log -p -- TODOS.md`, `gh issue create --body-file TODOS.md` |
+| Deleting it | `rm TODOS.md`, `git rm TODOS.md`, `unlink`, `find . -name TODOS.md -delete`, `Remove-Item`, an MCP tool such as `obsidian_delete_file` |
 | Moving or copying it away from the name | `git mv TODOS.md BACKLOG.md`, `mv TODOS.md docs/backlog.md`, `cp TODOS.md TODOS.md.bak` |
 | Another file | `MY_TODOS.md.bak`, `TODOS.md.bak`, `TODOS.mdx`, `TODO`, `TODOS.txt`, `.TODOS.md`, `docs/TODOS.md/notes.txt` |
 | Text that only mentions it | `git commit -m "Move TODOS.md to issues"`, `echo "see TODOS.md" > notes.txt`, a heredoc body that `cat`, `git` or `gh` takes as data |
@@ -89,7 +92,8 @@ Nothing else: the mod runs inside Claude Code, on every platform it runs on.
 This is a guardrail against a habit, not a security boundary.
 
 - It goes by name. `TODO.txt`, `TODO`, `docs/backlog.md` and any other file that holds follow-up work are not refused.
-- Only the tools above are read. A write through another tool, such as a file tool of an MCP server or an editor you start, is not seen.
+- Only the tools above are read. A write by an editor you start, or through a tool that is neither a file tool, a shell tool nor an `mcp__*` tool, is not seen.
+- An MCP tool is read by names. One that writes under a name that starts a word with a reading verb (`get_or_create_file`), or that takes the path in a field not named like a path, is not seen. A text field that only mentions the file (`content`, `message`) is not read.
 - A shell command is read as text and never run, so a path that is only known at run time is not known: a variable set elsewhere, `"$(…)"`, a glob such as `TODO*.md`, or a script file (`python3 migrate.py`) are not looked into. Code piped into an interpreter (`cat script.py | python3`) is not read, nor a wrapper beyond the usual ones (`uv run`, `npx`, `docker exec`, `ssh`).
 - A shell command spelled inside a script's string is read only for a `>` or `>>` in front of the name.
 - Bringing a committed copy back (`git checkout -- TODOS.md`, `git restore`, `git stash pop`) is not looked at: it restores content the repository already has. Nor is a patch that changes the file (`git apply`, `patch`), whose text is not read.
@@ -98,7 +102,7 @@ This is a guardrail against a habit, not a security boundary.
 
 ## How it works
 
-A `tool.call` hook reads each call before it runs. A file tool is judged by the path in its input. A shell command is split into its commands the way a shell does, with its quotes, heredocs, `$( )`, `;`, `&&` and `|` (PowerShell has its own quoting and cmdlets), and each command by what it writes. When one writes a protected file, the hook answers `{ deny }` with the text above, and the tool never runs. Nothing is stored or sent anywhere.
+A `tool.call` hook reads each call before it runs. A file tool is judged by the path in its input, an MCP tool by the path fields of its input and by whether its name says it only reads or deletes. A shell command is split into its commands the way a shell does, with its quotes, heredocs, `$( )`, `;`, `&&` and `|` (PowerShell has its own quoting and cmdlets), and each command by what it writes. When one writes a protected file, the hook answers `{ deny }` with the text above, and the tool never runs. Nothing is stored or sent anywhere.
 
 ## Development
 

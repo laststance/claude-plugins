@@ -7,7 +7,8 @@ import { findTodosWrite } from './utils/findTodosWrite'
  * Registers the hook that keeps follow-up work out of TODOS.md; the engine calls it at load and on every reload.
  *
  * - `tool.call`, before the tool runs: a Write, Edit, MultiEdit or NotebookEdit of a file named TODOS.md or
- *   TODO.md, and a Bash or PowerShell command that would write one, is refused. The model is told to file
+ *   TODO.md, an MCP tool that writes one (Serena's `create_text_file`, GitHub's `push_files`, …), and a Bash or
+ *   PowerShell command that would write one, is refused. The model is told to file
  *   each item as an issue in the project's tracker instead. Nothing else is touched, so the file can
  *   still be read, searched, deleted (`rm`, `git rm`) and moved away (`git mv TODOS.md BACKLOG.md`).
  *

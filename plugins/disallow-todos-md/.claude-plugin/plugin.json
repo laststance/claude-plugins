@@ -1,7 +1,7 @@
 {
   "name": "disallow-todos-md",
   "version": "0.1.0",
-  "description": "Refuses writes to TODOS.md and TODO.md (file tools and shell commands) and tells Claude to file each follow-up item as an issue in the project's tracker instead",
+  "description": "Refuses writes to TODOS.md and TODO.md (file tools, MCP tools and shell commands) and tells Claude to file each follow-up item as an issue in the project's tracker instead",
   "author": {
     "name": "Laststance.io",
     "url": "https://github.com/laststance"

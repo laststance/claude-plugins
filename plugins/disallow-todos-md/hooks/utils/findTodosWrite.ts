@@ -1,4 +1,5 @@
-import { FILE_TOOLS, PATH_FIELDS, SHELL_TOOLS } from '../constants'
+import { FILE_TOOLS, MCP_TOOL_PREFIX, PATH_FIELDS, SHELL_TOOLS } from '../constants'
+import { findMcpWrite } from './findMcpWrite'
 import { findShellWrite } from './findShellWrite'
 import { isProtectedPath } from './isProtectedPath'
 
@@ -16,8 +17,9 @@ export type ToolCall = {
  * for every tool call of the session, subagents included.
  *
  * A file tool (Write, Edit, MultiEdit, NotebookEdit) is judged by the path in its input. A shell tool (Bash,
- * PowerShell) is judged by what its command would write, see {@link findShellWrite}. Every other tool is
- * passed, so reading, searching and deleting the file stay possible.
+ * PowerShell) is judged by what its command would write, see {@link findShellWrite}. An MCP tool (`mcp__*`)
+ * is judged by the path fields of its input, see {@link findMcpWrite}. Every other tool is passed, so reading,
+ * searching and deleting the file stay possible.
  *
  * @param call - The tool call: its `tool` and the arguments it was given.
  * @returns
@@ -42,6 +44,9 @@ export function findTodosWrite(call: ToolCall): string | undefined {
   const dialect = SHELL_TOOLS.get(call.tool)
   const command = call.command
   if (dialect !== undefined && typeof command === 'string') return findShellWrite(command, dialect)
+
+  // An MCP tool is read by the path fields of its input
+  if (call.tool.startsWith(MCP_TOOL_PREFIX)) return findMcpWrite(call.tool, call)
 
   return undefined
 }

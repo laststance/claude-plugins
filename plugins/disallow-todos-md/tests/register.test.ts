@@ -157,3 +157,63 @@ describe('a shell command', () => {
     expect(ranCommands).toEqual(['git commit -m "Move the TODOS.md items to issues > #12"'])
   })
 })
+
+describe('an MCP tool', () => {
+  test('refuses a Serena create_text_file of TODOS.md, with the tool never run', async ($, on) => {
+    // Arrange
+    const ranTools: string[] = []
+    on('tool.call', (_, e) => {
+      ranTools.push(e.tool)
+      return { result: { content: [{ type: 'text', text: 'ok' }] } }
+    })
+
+    // Act
+    const answered = await $.tool.call({
+      tool: 'mcp__serena__create_text_file',
+      relative_path: 'TODOS.md',
+      content: '- [ ] retry the upload',
+    })
+
+    // Assert
+    expect(answered.deny).toStartWith('disallow-todos-md: refusing to write TODOS.md.')
+    expect(ranTools).toEqual([])
+  })
+
+  test('refuses a GitHub push_files that has a TODO.md among its files', async ($, on) => {
+    // Arrange
+    const ranTools: string[] = []
+    on('tool.call', (_, e) => {
+      ranTools.push(e.tool)
+      return { result: { content: [{ type: 'text', text: 'ok' }] } }
+    })
+
+    // Act
+    const answered = await $.tool.call({
+      tool: 'mcp__github__push_files',
+      files: [
+        { path: 'src/index.ts', content: 'a' },
+        { path: 'TODO.md', content: 'b' },
+      ],
+    })
+
+    // Assert
+    expect(answered.deny).toStartWith('disallow-todos-md: refusing to write TODO.md.')
+    expect(ranTools).toEqual([])
+  })
+
+  test('lets a GitHub get_file_contents of TODOS.md go through', async ($, on) => {
+    // Arrange
+    const ranTools: string[] = []
+    on('tool.call', (_, e) => {
+      ranTools.push(e.tool)
+      return { result: { content: [{ type: 'text', text: '- [ ] a' }] } }
+    })
+
+    // Act
+    const answered = await $.tool.call({ tool: 'mcp__github__get_file_contents', path: 'TODOS.md' })
+
+    // Assert
+    expect(answered).toEqual({ result: { content: [{ type: 'text', text: '- [ ] a' }] } })
+    expect(ranTools).toEqual(['mcp__github__get_file_contents'])
+  })
+})
