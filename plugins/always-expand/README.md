@@ -50,6 +50,11 @@ Turn the mod off in `/plugin` (or turn it off or uninstall it elsewhere and run 
 - The mod sees what you choose in `/config` in every session that has it loaded, and every session sees it at once. It does not see a choice made where it is not running: while the mod is off, in a session without it, in a project where it is off, in an older Claude Code, or by editing `settings.json` by hand. If `/expand` had turned Verbose output on, turning the mod off folds it whatever you chose there since; what `/expand` left to undo counts again when the mod is turned on.
 - Rows that version 0.1.0 unfolded are not undone, by 0.1.0 or a later version. While Verbose output is on, Claude Code shows thinking and every tool call in full by itself, so other mods that show them seem to be still on too. Run `/expand`, or turn **Verbose output** off in `/config`, once in each open session.
 
+## Limits of Claude Code
+
+- `$.config.set` and `settings.json` have no conditional write. The mod saves its own record only while no other session has saved one since it read it, but it cannot hold the setting itself to what it read: a session letting the mod go can still overwrite a choice you made in `/config` in another session in the same few milliseconds.
+- `claude plugin test` cannot tell a hook that hands the event on from one that throws and is handed on by its `.catch`, so the suite does not cover those handlers. They were checked by hand on Claude Code 2.1.335: with a malformed store file the `session.start` and `session.end` hooks fail, their `.catch` answers, and the session starts and the reload completes.
+
 ## Development
 
 ```sh
