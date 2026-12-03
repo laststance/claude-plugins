@@ -37,7 +37,7 @@ claude plugin install open-in-editor --marketplace laststance/claude-plugins
 
 In the Claude desktop app, where `/plugin` does not run: click **+** next to the prompt box, then **Plugins**, **Add marketplace** with `laststance/claude-plugins`, then **Add plugin**.
 
-Replace `open-in-editor` with any plugin name from the table above. Mods need Claude Code **2.1.287** or later.
+Replace `open-in-editor` with any plugin name from the table above. Mods need Claude Code **2.1.287** or later; each mod's README names the version it needs or was tested with, and some need a newer one.
 
 ## Adding a plugin
 

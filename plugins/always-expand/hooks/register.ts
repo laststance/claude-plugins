@@ -5,6 +5,8 @@ import {
   EXPANDED_BY_MOD_KEY,
   FOLD_CONFIRM_MS,
   FOLD_CONFIRM_POLL_MS,
+  FOLD_NOT_SAVED_TEXT,
+  MAX_LOGGED_REASON_CHARS,
   RECORD_ATTEMPTS,
   SAVE_TRUST_MS,
   VERBOSE_CONFIG_KEY,
@@ -90,6 +92,7 @@ type ToggleContext = {
 type ToggleExpandResultText =
   | 'Always expand: on. Tool output and thinking are shown in full, as ctrl+o shows them.'
   | 'Always expand: off. Long output folds again (ctrl+o to expand).'
+  | typeof FOLD_NOT_SAVED_TEXT
   | `Could not turn always-expand ${'on' | 'off'}: ${string}`
 
 /**
@@ -326,7 +329,10 @@ async function recordPersonsOn($: EngineInterface, version: number | undefined):
  * honours the choice although the store still says `/expand` turned the setting on. Once the store holds the choice, a
  * record that another session saves after it (an `/expand` there) is read as it stands.
  *
- * @param $ - The engine interface, for `$.clock.now` and `$.store.set`.
+ * A choice of off that Claude Code did not save (an unwritable `settings.json`) is not recorded: the record stays as it
+ * was, so turning the mod off still undoes what `/expand` left on.
+ *
+ * @param $ - The engine interface, for `$.clock.now`, `$.settings.read` and `$.store.set`.
  * @param isOn - What the person chose.
  * @returns Nothing; rejects when the store cannot be written.
  * @example
@@ -336,6 +342,9 @@ async function recordPersonsOn($: EngineInterface, version: number | undefined):
 async function rememberChoice($: EngineInterface, isOn: boolean): Promise<void> {
   isUnfoldedHere = false
   isOnChosenHere = isOn
+  // `$.config.set` answers before settings.json is written: a choice of off that did not read back as off was not saved, so
+  // the record stays as it was (`true` is still there for turning the mod off to undo)
+  if (!isOn && !(await confirmFoldSaved($))) return
   const savedAt = await $.clock.now()
   // Replaces whatever `/expand` recorded: the person's choice is the latest write, whatever was read before it
   await $.store.set(EXPANDED_BY_MOD_KEY, isOn ? { personsOnAt: savedAt } : { foldedAt: savedAt })
@@ -402,7 +411,8 @@ async function readToggleContext($: EngineInterface, isExpandedNow: boolean): Pr
  * @param shouldExpand - Whether `/expand` turns rows on.
  * @param context - What {@link readToggleContext} read.
  * @param recorded - What the store's save of `true` answered, when `/expand` saved it before the change.
- * @returns The `/expand` output line.
+ * @returns The `/expand` output line: {@link FOLD_NOT_SAVED_TEXT} when a fold did not read back as off in the saved settings,
+ *   with the record left as it was.
  * @example
  * await applyToggle($, true, context, { isSet: true, version: 7 }) // Verbose output was off
  * // => "Always expand: on. Tool output and thinking are shown in full, as ctrl+o shows them."
@@ -429,8 +439,13 @@ async function applyToggle(
   isOnChosenHere = false
   // The rows are as asked even if the store cannot be written; turning the mod off then folds them once more
   if (shouldExpand && isPersonsFolded) await recordPersonsOn($, held.version).catch(() => undefined)
-  // Saved as on with no record of `/expand`'s, what is folded now is the person's own
-  if (!shouldExpand) await recordFold($, held.version, isPersonsFolded || (held.record !== true && isSavedOn)).catch(() => undefined)
+  if (!shouldExpand) {
+    // `$.config.set` answers before settings.json is written: a fold that did not read back as off was not saved, so the record
+    // stays as it was (`true` is still there for turning the mod off to undo) and the person is told
+    if (!(await confirmFoldSaved($))) return FOLD_NOT_SAVED_TEXT
+    // Saved as on with no record of `/expand`'s, what is folded now is the person's own
+    await recordFold($, held.version, isPersonsFolded || (held.record !== true && isSavedOn)).catch(() => undefined)
+  }
 
   return shouldExpand
     ? 'Always expand: on. Tool output and thinking are shown in full, as ctrl+o shows them.'
@@ -450,6 +465,7 @@ async function applyToggle(
  * @returns
  * - `Always expand: on. …` after turning it on
  * - `Always expand: off. …` after turning it off
+ * - `Always expand: off in this session only. …` when the rows folded but the saved Verbose output did not read back as off
  * - `Could not turn always-expand on|off: <reason>` when the setting refused the change (a managed setting, for one),
  *   another mod answered with a value of its own, the store could not record it, or other sessions kept changing the record
  * @example
@@ -486,7 +502,7 @@ async function toggleExpand($: EngineInterface): Promise<ToggleExpandResultText>
 
 /**
  * Waits for the settings to show Verbose output as off, which shows that Claude Code saved the fold; called by
- * {@link undoExpand}.
+ * {@link applyToggle} (`/expand` folding) and {@link undoExpand}.
  *
  * `$.config.set` answers before `settings.json` is written and does not report a failed save: the settings read back the
  * new value within {@link FOLD_CONFIRM_MS} when the file was written, and never when it was not.
@@ -505,7 +521,8 @@ async function confirmFoldSaved($: EngineInterface): Promise<boolean> {
     const isSavedOn = await readIsSavedOn($).catch(() => true)
     if (!isSavedOn) return true
     if (waitedMs >= FOLD_CONFIRM_MS) return false
-    await $.clock.sleep(FOLD_CONFIRM_POLL_MS)
+    // A clock that cannot sleep ends the wait early: the read-back then counts as it stands
+    await $.clock.sleep(FOLD_CONFIRM_POLL_MS).catch(() => undefined)
   }
 }
 
@@ -517,8 +534,8 @@ async function confirmFoldSaved($: EngineInterface): Promise<boolean> {
  * Each session that has the mod loaded runs it for its own rows; the first one also turns the saved setting off.
  *
  * @param $ - The engine interface of the `session.end` hook, which answers until that hook returns.
- * @returns Nothing. Verbose output the person turned on in `/config` stays on; when the setting cannot be turned off, or
- *   Claude Code does not save the fold, a line in the transcript says so.
+ * @returns Nothing. Verbose output the person turned on in `/config` stays on; when the setting cannot be turned off,
+ *   Claude Code does not save the fold, or the store cannot be read while Verbose output is on, a line in the transcript says so.
  * @example
  * await undoExpand($) // after `/expand` turned rows on
  * // => /config shows Verbose output: false
@@ -526,7 +543,14 @@ async function confirmFoldSaved($: EngineInterface): Promise<boolean> {
 async function undoExpand($: EngineInterface): Promise<void> {
   // The person chose Verbose output on in this session and the store could not keep it: theirs, whatever the store says
   if (isOnChosenHere) return
-  const held = await readHeldRecord($)
+  let held: HeldRecord
+  try {
+    held = await readHeldRecord($)
+  } catch (error) {
+    // Nothing says whether `/expand` turned Verbose output on, so it is left as it is, and the person is told if it is on
+    await logUnreadableStore($, describeFailure(error))
+    return
+  }
   const isRecorded = held.record === true
   // Nothing in this session is `/expand`'s doing
   if (!isRecorded && !isUnfoldedHere) return
@@ -555,6 +579,43 @@ async function undoExpand($: EngineInterface): Promise<void> {
 }
 
 /**
+ * Makes an engine message fit one transcript line: control characters (a newline or an escape code in a parse error that
+ * quotes the file) become spaces, and a long message is cut; called by {@link logUnreadableStore} and {@link logFoldFailure}.
+ *
+ * @param reason - What the engine gave as the reason.
+ * @returns The reason on one line, at most {@link MAX_LOGGED_REASON_CHARS} characters and an ellipsis.
+ * @example
+ * toLogReason('bad\nline') // => 'bad line'
+ */
+function toLogReason(reason: string): string {
+  const oneLine = reason.replace(/\p{Cc}+/gu, ' ').trim()
+  return oneLine.length > MAX_LOGGED_REASON_CHARS ? `${oneLine.slice(0, MAX_LOGGED_REASON_CHARS)}…` : oneLine
+}
+
+/**
+ * Says in the transcript that turning the mod off could not read what `/expand` saved, when Verbose output is on; called by
+ * {@link undoExpand}.
+ *
+ * Without the record there is no telling whether `/expand` turned Verbose output on or the person did, so the setting is
+ * left alone and the person decides. Nothing is said while it is saved as off: there is nothing to fold.
+ *
+ * @param $ - The engine interface, for `$.settings.read` and `$.ui.log`.
+ * @param reason - Why the store could not be read, as the engine words it.
+ * @returns Nothing.
+ * @example
+ * await logUnreadableStore($, 'the store file is not valid JSON') // Verbose output is saved as on
+ * // => the transcript shows "always-expand could not read what /expand saved (the store file is not valid JSON), so it left Verbose output on. …"
+ */
+async function logUnreadableStore($: EngineInterface, reason: string): Promise<void> {
+  // Settings that cannot be read say nothing about it being off, so the person is told
+  const isSavedOn = await readIsSavedOn($).catch(() => true)
+  if (!isSavedOn) return
+  $.ui.log(
+    `always-expand could not read what /expand saved (${toLogReason(reason)}), so it left Verbose output on. If /expand turned it on, turn Verbose output off in /config to fold the rows.`,
+  )
+}
+
+/**
  * Says in the transcript that turning the mod off could not fold the rows; called by {@link undoExpand}.
  *
  * @param $ - The engine interface, for `$.ui.log`.
@@ -565,7 +626,7 @@ async function undoExpand($: EngineInterface): Promise<void> {
  * // => the transcript shows "always-expand could not fold the rows /expand unfolded (set by your organization). …"
  */
 function logFoldFailure($: EngineInterface, reason: string): void {
-  $.ui.log(`always-expand could not fold the rows /expand unfolded (${reason}). Turn Verbose output off in /config to fold them.`)
+  $.ui.log(`always-expand could not fold the rows /expand unfolded (${toLogReason(reason)}). Turn Verbose output off in /config to fold them.`)
 }
 
 /**
