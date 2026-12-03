@@ -10,7 +10,7 @@
   "repository": "https://github.com/laststance/claude-plugins",
   "license": "MIT",
   "keywords": ["testing", "hooks", "coverage", "decision-model", "ai-gateway"],
-  "engines": { "claude-code": ">=2.1.333" },
+  "engines": { "claude-code": ">=2.1.271" },
   "network": { "hosts": ["ai-gateway.vercel.sh"] },
   "userConfig": {
     "gateway_api_key": {
