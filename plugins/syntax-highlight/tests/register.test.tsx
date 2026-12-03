@@ -870,7 +870,7 @@ test('more distinct command rows than the colour cache holds, drawn again while 
   for (const row of rows) await row.unmount()
 })
 
-test('an Output block drawn in two versions sends each to a worker once while 200 other blocks are coloured', { timeoutMs: 120_000 }, async ($, on) => {
+test('an Output block drawn in two versions starts no further worker when the version still waiting is drawn again, while 200 other blocks are coloured', { timeoutMs: 120_000 }, async ($, on) => {
   // Arrange: the two versions' workers are held and every other colouring is answered at once. The mod asks for a
   // redraw once for each colouring it has kept, so counting those tells the test how many are done
   const started: string[] = []
@@ -909,9 +909,15 @@ test('an Output block drawn in two versions sends each to a worker once while 20
   handles.push(await $.ui.mount(commandRow('call-54', 'cat version.md')))
   handles.push(await $.ui.mount(outputBlock('call-54', { stdout: '# Version one\n', stderr: '', interrupted: false, isImage: false })))
   const second = await $.ui.mount({ ...outputBlock('call-54', { stdout: '# Version two\n', stderr: '', interrupted: false, isImage: false }), requestId: 'call-54-second' })
-  for (let n = 0; n < 200; n++) {
-    handles.push(await $.ui.mount(commandRow(`call-other-${n}`, `cat other-${n}.md`)))
-    handles.push(await $.ui.mount(outputBlock(`call-other-${n}`, { stdout: `# Other ${n}\n`, stderr: '', interrupted: false, isImage: false })))
+  // drawn twenty calls at a time: one at a time the 400 rows take about as long as the held workers may wait (10 s)
+  for (let from = 0; from < 200; from += 20) {
+    const batch = await Promise.all(
+      Array.from({ length: 20 }, (_, k) => from + k).flatMap(n => [
+        $.ui.mount(commandRow(`call-other-${n}`, `cat other-${n}.md`)),
+        $.ui.mount(outputBlock(`call-other-${n}`, { stdout: `# Other ${n}\n`, stderr: '', interrupted: false, isImage: false })),
+      ]),
+    )
+    handles.push(...batch)
   }
   // this call's command and the 200 other calls (a command and a block each) make 401 colourings kept
   await colouringsKept(401)
@@ -920,10 +926,15 @@ test('an Output block drawn in two versions sends each to a worker once while 20
   // drawn again
   held.shift()?.()
   await colouringsKept(402)
+  const startsBeforeRedraw = started.filter(text => text === '# Version two').length
   await second.redraw()
 
-  // Assert: the second version went to a worker once
-  expect(started.filter(text => text === '# Version two')).toEqual(['# Version two'])
+  // Assert: the second version went to a worker, and drawing it again while it waited started none. (A worker held past the
+  // test kit's 10 s hook budget, as on a machine under load, fails and is run once more by design (#33): that start comes
+  // before the redraw, so the count is compared with the count just before it, and may be one more than a single start)
+  expect(startsBeforeRedraw).toBeGreaterThanOrEqual(1)
+  expect(startsBeforeRedraw).toBeLessThanOrEqual(2)
+  expect(started.filter(text => text === '# Version two')).toHaveLength(startsBeforeRedraw)
   while (held.length > 0) held.shift()?.()
   for (const handle of [second, ...handles]) await handle.unmount()
 })
