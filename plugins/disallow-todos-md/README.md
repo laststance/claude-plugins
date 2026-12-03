@@ -1,0 +1,115 @@
+# disallow-todos-md
+
+A Claude Code mod that keeps follow-up work out of a `TODOS.md` file. It refuses any write that would create or change a file named `TODOS.md` or `TODO.md` (any directory, any letter case), by a file tool or by a shell command, and tells Claude to file the item as an issue in the project's tracker instead.
+
+```
+⏺ Write(TODOS.md)
+  ⎿  disallow-todos-md: refusing to write /repo/TODOS.md. Follow-up work is tracked in the project's issue
+     tracker, never in a TODOS.md or TODO.md file. File each item as an issue instead (on GitHub:
+     `gh issue create --title "..." --body "..."`) and link the pull request to it. If the repository already
+     has a TODOS.md, move its open items to issues and delete the file (`git rm`); reading, searching,
+     deleting and renaming it away are still allowed.
+```
+
+## Why
+
+Follow-up work belongs in the project's issue tracker (for a GitHub repository, GitHub Issues), not in a file that goes stale in the repository. Agent workflows (gstack's `/ship` and `/review` among them) still like to write their deferred findings into a `TODOS.md`. A rule in a prompt is easy to forget by the time the write happens, so this mod answers at the tool call, where the agent can still do the right thing.
+
+## What it refuses
+
+A tool call is read before it runs. Nothing else of a call is touched.
+
+| Tool | Refused |
+| --- | --- |
+| `Write`, `Edit`, `MultiEdit`, `NotebookEdit` | a path whose last component is `TODOS.md` or `TODO.md` |
+| `Bash`, `PowerShell` | a command that creates or changes such a file, in any of the forms below |
+
+| Form of a shell command | Examples |
+| --- | --- |
+| Redirection | `> TODOS.md`, `>> ./TODOS.md`, `>| TODOS.md`, `&> TODOS.md`, `2> TODOS.md`, `3<> TODOS.md`, `: > TODOS.md` |
+| Heredoc, here-string | `cat >> TODOS.md <<'EOF' … EOF`, `cat <<EOF >> TODOS.md … EOF`, `cat <<< 'x' > TODOS.md` |
+| `tee`, `sponge`, `touch`, `truncate` | `… \| tee -a TODOS.md`, `touch TODOS.md`, `truncate -s 0 TODOS.md` |
+| `cp`, `mv`, `ln`, `install`, `git mv` onto the name | `cp notes.md TODOS.md`, `mv notes.md TODOS.md`, `ln -s notes.md TODOS.md`, `git mv notes.md TODOS.md` |
+| The same into a directory, which keeps the name | `cp /tmp/TODOS.md .`, `cp -t docs /tmp/TODOS.md`, `mv TODOS.md docs/` |
+| In-place editors | `sed -i`, `sed -i ''`, `sed --in-place`, `perl -pi -e`, `perl -i.bak`, `ruby -i`, `awk -i inplace` |
+| Downloads and `dd` | `curl -o TODOS.md`, `wget -O TODOS.md`, `dd of=TODOS.md` |
+| An interpreter one-liner, or a script it reads from a heredoc | `python3 -c "open('TODOS.md', 'a')…"`, `python3 - <<'PY' … Path('TODOS.md').write_text(…) … PY`, `node -e "fs.appendFileSync('TODOS.md', …)"`, `ruby -e`, `perl -e`, `php -r`, `deno eval`, `bun -e`, `awk 'BEGIN { print > "TODOS.md" }'` |
+| Behind another command or shell | `sudo tee …`, `env`, `time`, `timeout 5`, `nohup`, `xargs`, `bash -c '…'`, `eval '…'`, `bash <<EOF … EOF`, `$( … )`, backticks, `( … )`, `FILE=TODOS.md; echo x >> "$FILE"` |
+| PowerShell | `> TODOS.md`, `Out-File`, `Set-Content`, `Add-Content`, `Clear-Content`, `New-Item`, `Tee-Object`, `Copy-Item`, `Move-Item`, `Rename-Item` onto the name, `Invoke-WebRequest -OutFile`, `[IO.File]::WriteAllText('TODOS.md', …)` |
+
+## What it allows
+
+| Allowed | Examples |
+| --- | --- |
+| Reading and searching it | `Read`, `Grep`, `Glob`, `cat TODOS.md`, `grep -n TODO TODOS.md`, `sed -n '1,20p' TODOS.md`, `git log -p -- TODOS.md`, `gh issue create --body-file TODOS.md` |
+| Deleting it | `rm TODOS.md`, `git rm TODOS.md`, `unlink`, `find . -name TODOS.md -delete`, `Remove-Item` |
+| Moving or copying it away from the name | `git mv TODOS.md BACKLOG.md`, `mv TODOS.md docs/backlog.md`, `cp TODOS.md TODOS.md.bak` |
+| Another file | `MY_TODOS.md.bak`, `TODOS.md.bak`, `TODOS.mdx`, `TODO`, `TODOS.txt`, `.TODOS.md`, `docs/TODOS.md/notes.txt` |
+| Text that only mentions it | `git commit -m "Move TODOS.md to issues"`, `echo "see TODOS.md" > notes.txt`, a heredoc body that `cat`, `git` or `gh` takes as data |
+
+## Edge cases
+
+- **A name inside another word is another file.** Only the last component of a path counts, and it has to be the whole name: `docs/Todos.MD` is refused, `MY_TODOS.md.bak` is not.
+- **A path is read as the shell reads it.** Quotes, `./`, `$PWD/`, `~/` and a name split by quotes or escapes (`TO''DOS.md`) all spell the same file, so all are refused.
+- **The name the file ends up with decides.** `mv TODOS.md BACKLOG.md` is allowed, `mv notes.md TODOS.md` and `mv TODOS.md docs/` are not (the name is kept). `touch -r TODOS.md other.md` only reads it for its time, so it runs.
+- **A variable the command line assigned is followed**, one set anywhere else is not known.
+- **A script is judged by its writes.** One that reads `TODOS.md` and writes another file, or copies or moves it to another name, runs. One in which the name is the argument of a write (`open(…, 'w')`, `writeFileSync`, `Path(…).write_text`, `file_put_contents`, a copy onto it, a `>` in front of it, also in a shell command inside a string) does not.
+- **A repository that already has a `TODOS.md` can still be cleaned up.** Read it, file each open item as an issue, then `git rm` it.
+
+## Install
+
+At the prompt of a Claude Code terminal session:
+
+```text
+/plugin install disallow-todos-md@laststance
+```
+
+The `laststance` marketplace has to be added first (`/plugin marketplace add laststance/claude-plugins`); this adds it when it is missing:
+
+```text
+/plugin install disallow-todos-md --marketplace laststance/claude-plugins
+```
+
+From a shell:
+
+```sh
+claude plugin install disallow-todos-md@laststance
+```
+
+Pick a scope (user scope covers every project).
+
+## Requirements
+
+- Claude Code 2.1.287 or later (tested with 2.1.335).
+
+Nothing else: the mod runs inside Claude Code, on every platform it runs on.
+
+## Limits
+
+This is a guardrail against a habit, not a security boundary.
+
+- It goes by name. `TODO.txt`, `TODO`, `docs/backlog.md` and any other file that holds follow-up work are not refused.
+- Only the tools above are read. A write through another tool, such as a file tool of an MCP server or an editor you start, is not seen.
+- A shell command is read as text and never run, so a path that is only known at run time is not known: a variable set elsewhere, `"$(…)"`, a glob such as `TODO*.md`, or a script file (`python3 migrate.py`) are not looked into. Code piped into an interpreter (`cat script.py | python3`) is not read, nor a wrapper beyond the usual ones (`uv run`, `npx`, `docker exec`, `ssh`).
+- A shell command spelled inside a script's string is read only for a `>` or `>>` in front of the name.
+- Bringing a committed copy back (`git checkout -- TODOS.md`, `git restore`, `git stash pop`) is not looked at: it restores content the repository already has. Nor is a patch that changes the file (`git apply`, `patch`), whose text is not read.
+- A command of more than 2,000,000 characters, or inside more than five shells (`bash -c "bash -c '…'"`), is passed on unread.
+- A hook that fails is passed by, as Claude Code does for any hook: a guard that breaks does not stop your commands and edits. Run `claude --debug` to see whether one did.
+
+## How it works
+
+A `tool.call` hook reads each call before it runs. A file tool is judged by the path in its input. A shell command is split into its commands the way a shell does, with its quotes, heredocs, `$( )`, `;`, `&&` and `|` (PowerShell has its own quoting and cmdlets), and each command by what it writes. When one writes a protected file, the hook answers `{ deny }` with the text above, and the tool never runs. Nothing is stored or sent anywhere.
+
+## Development
+
+```sh
+claude --plugin-dir ./plugins/disallow-todos-md
+claude plugin validate ./plugins/disallow-todos-md
+claude plugin test ./plugins/disallow-todos-md
+```
+
+The shell rules are in [`hooks/utils/findShellWrite.ts`](hooks/utils/findShellWrite.ts), the reader that splits a command line in [`hooks/utils/parseCommands.ts`](hooks/utils/parseCommands.ts), and the script patterns in [`hooks/utils/findScriptWrite.ts`](hooks/utils/findScriptWrite.ts). Each form has a test in [`tests/`](tests).
+
+## License
+
+[MIT](../../LICENSE)

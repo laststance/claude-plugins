@@ -24,6 +24,11 @@
       "description": "macOS desktop notification when Claude Code needs you (waiting for input, a permission prompt); clicking it brings your terminal to the front"
     },
     {
+      "name": "disallow-todos-md",
+      "source": "./plugins/disallow-todos-md",
+      "description": "Refuses writes to TODOS.md and TODO.md (Write, Edit, MultiEdit, NotebookEdit and shell commands) and tells Claude to file each follow-up item as an issue in the project's tracker instead"
+    },
+    {
       "name": "move-project",
       "source": "./plugins/move-project",
       "description": "Open another project in the same terminal with the original conversation and tool results"
