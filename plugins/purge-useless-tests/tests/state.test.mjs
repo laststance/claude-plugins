@@ -4,10 +4,30 @@ import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, utim
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { appendEvent, claimOnce, pruneOld, readEvents, replay, sha256 } from "../lib/state.mjs";
+import { appendEvent, claimOnce, dataDir, pruneOld, readEvents, replay, sha256 } from "../lib/state.mjs";
 
 const A = "a".repeat(64);
 const B = "b".repeat(64);
+
+test("the data directory is the one Claude Code names, and none is guessed when it names none", () => {
+  // Arrange
+  const named = { CLAUDE_PLUGIN_DATA: "/home/me/.claude/plugins/data/purge-useless-tests-inline" };
+  const missing = [{}, { CLAUDE_PLUGIN_DATA: "" }, { CLAUDE_PLUGIN_DATA: "   " }];
+
+  // Act
+  const found = dataDir(named);
+  const codes = missing.map((env) => {
+    try {
+      return dataDir(env);
+    } catch (error) {
+      return error.code;
+    }
+  });
+
+  // Assert
+  assert.equal(found, "/home/me/.claude/plugins/data/purge-useless-tests-inline");
+  assert.deepEqual(codes, ["NO_DATA_DIRECTORY", "NO_DATA_DIRECTORY", "NO_DATA_DIRECTORY"]);
+});
 
 test("a file the agent alone created and wrote is a candidate", () => {
   // Arrange

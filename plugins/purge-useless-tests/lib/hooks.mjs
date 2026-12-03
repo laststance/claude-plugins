@@ -579,12 +579,15 @@ export async function onStop(event, env, canRequest = true) {
  * Exists so a user can find out why nothing happened without triggering a check: it reads
  * the project file and the last snapshot, and makes no request. Called by `cli.mjs`.
  *
- * @param env - Environment of the status command (`CLAUDE_PLUGIN_DATA` may be given by `--data`).
+ * @param env - Environment of the status command (`CLAUDE_PLUGIN_DATA` and `CLAUDE_PROJECT_DIR` may be given by `--data` and `--project`).
  * @param cwd - Directory the command runs in, used when the project directory is not in the environment.
  * @returns Text for the terminal.
+ * @throws When no data directory is given (`code` `NO_DATA_DIRECTORY`).
  */
 export function status(env, cwd) {
   const root = realPath(env.CLAUDE_PROJECT_DIR || cwd);
+  // The Bash tool does not export the project directory, and its working directory moves with `cd`
+  const projectOrigin = env.CLAUDE_PROJECT_DIR ? "" : " (the current directory of this shell; --project <directory> names the project)";
   const consentLine = {
     on: "yes",
     none: `no (type /${ON_COMMAND} to turn it on)`,
@@ -600,7 +603,7 @@ export function status(env, cwd) {
   }[project.state];
   const lines = [
     "purge-useless-tests status",
-    `project: ${root}`,
+    `project: ${root}${projectOrigin}`,
     `turned on by you: ${consentLine}`,
     `project file: ${projectLine}`,
   ];

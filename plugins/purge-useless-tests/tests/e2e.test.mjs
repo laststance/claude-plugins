@@ -74,6 +74,22 @@ function hook(world, event, extraEnv = {}) {
   });
 }
 
+/**
+ * Runs the status command with the given arguments, as the status command file does, and returns
+ * its exit code and both outputs. Waits for `close`, not `exit`: the last output can still be on
+ * its way when the process has exited.
+ */
+function runStatus(args, { cwd, env = { PATH: process.env.PATH } }) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [CLI, "status", ...args], { cwd, env });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => (stdout += chunk));
+    child.stderr.on("data", (chunk) => (stderr += chunk));
+    child.on("close", (code) => resolve({ code, stdout, stderr }));
+  });
+}
+
 /** Plays one agent Write of `content` to `path`: PreToolUse, the write itself, PostToolUse. */
 async function agentWrites(world, path, content, { prompt = "p1", id = `toolu_${path}`, env = {} } = {}) {
   const file = join(world.root, path);
@@ -451,12 +467,7 @@ test("the status command shows what the last turn end saw and sends nothing", as
   const requestsBefore = gateway.requests.length;
 
   // Act
-  const output = await new Promise((resolve) => {
-    const child = spawn(process.execPath, [CLI, "status", "--data", world.data], { cwd: world.root, env: { PATH: process.env.PATH } });
-    let stdout = "";
-    child.stdout.on("data", (chunk) => (stdout += chunk));
-    child.on("exit", () => resolve(stdout));
-  });
+  const { stdout: output } = await runStatus(["--data", world.data, "--project", world.root], { cwd: world.root });
 
   // Assert
   assert.equal(gateway.requests.length, requestsBefore);
@@ -489,7 +500,7 @@ test("a wrong command fails with a usage line instead of looking like success", 
 
   // Assert
   assert.equal(result.code, 2);
-  assert.equal(result.stderr, 'unknown command "stauts". usage: cli.mjs hook | cli.mjs status [--data <dir>]\n');
+  assert.equal(result.stderr, 'unknown command "stauts". usage: cli.mjs hook | cli.mjs status --data <dir> [--project <dir>]\n');
 });
 
 test("a file a person changes while the gateway is answering is not listed, in this turn or later", async (t) => {
@@ -1155,7 +1166,7 @@ test("the status command says why a project is not checked", () => {
   const worlds = [setup({ on: false }), setup({ projectFile: '{"keep": ["a/**"]}' }), setup({ projectFile: '{"enabled": false}' }), setup({ projectFile: "{" })];
 
   // Act
-  const answers = worlds.map(({ data, root }) => spawnSync(process.execPath, [CLI, "status", "--data", data], { cwd: root, env: { PATH: process.env.PATH }, encoding: "utf8" }).stdout.split("\n").slice(2, 4));
+  const answers = worlds.map(({ data, root }) => spawnSync(process.execPath, [CLI, "status", "--data", data, "--project", root], { cwd: root, env: { PATH: process.env.PATH }, encoding: "utf8" }).stdout.split("\n").slice(2, 4));
 
   // Assert
   assert.deepEqual(answers, [
@@ -1164,6 +1175,71 @@ test("the status command says why a project is not checked", () => {
     ["turned on by you: yes", 'project file: refuses the plugin (it does not say "enabled": true), so nothing is checked'],
     ["turned on by you: yes", "project file: cannot be used (it is not valid JSON), so nothing is checked"],
   ]);
+});
+
+test("the status command names the project it is given, even when the shell has moved into a folder of it", async () => {
+  // Arrange: the project is turned on, and the shell of the Bash tool stands in src after a cd
+  const world = setup();
+  mkdirSync(join(world.root, "src"));
+
+  // Act
+  const { code, stdout } = await runStatus(["--data", world.data, "--project", world.root], { cwd: join(world.root, "src") });
+
+  // Assert
+  assert.equal(code, 0);
+  assert.deepEqual(stdout.split("\n").slice(1, 3), [`project: ${world.root}`, "turned on by you: yes"]);
+});
+
+test("without --project the status command inspects the current directory and says that it did", async () => {
+  // Arrange: the project is turned on; the shell stands in a folder of it
+  const world = setup();
+  mkdirSync(join(world.root, "src"));
+  const folder = join(world.root, "src");
+
+  // Act
+  const { stdout } = await runStatus(["--data", world.data], { cwd: folder });
+
+  // Assert
+  assert.deepEqual(stdout.split("\n").slice(1, 3), [
+    `project: ${folder} (the current directory of this shell; --project <directory> names the project)`,
+    "turned on by you: no (type /purge-useless-tests:on to turn it on)",
+  ]);
+});
+
+test("the status command without a data directory says so and names --data, and reads no path it guessed", async () => {
+  // Arrange: a snapshot at the path an earlier version guessed, under a home directory of its own
+  const world = setup();
+  const home = mkdtempSync(join(tmpdir(), "put-home-"));
+  const guessed = join(home, ".claude", "plugins", "data", "purge-useless-tests", "status");
+  mkdirSync(guessed, { recursive: true });
+  writeFileSync(join(guessed, "0123456789ab-s1.json"), "{}");
+  const env = { PATH: process.env.PATH, HOME: home };
+
+  // Act
+  const missing = await runStatus(["--project", world.root], { cwd: world.root, env });
+  const empty = await runStatus(["--data", "", "--project", world.root], { cwd: world.root, env });
+
+  // Assert
+  const line = "purge-useless-tests status: no data directory is given, and a guessed one would not be where the hooks write. Run /purge-useless-tests:status, or pass the directory with --data. usage: cli.mjs status --data <directory> [--project <directory>]\n";
+  assert.deepEqual([missing, empty], [{ code: 2, stdout: "", stderr: line }, { code: 2, stdout: "", stderr: line }]);
+});
+
+test("the status command refuses a directory that is not an absolute path, such as a variable that was never filled in", async () => {
+  // Arrange
+  const world = setup();
+
+  // Act
+  const data = await runStatus(["--data", "relative/data"], { cwd: world.root });
+  const project = await runStatus(["--data", world.data, "--project", "${CLAUDE_PROJECT_DIR}"], { cwd: world.root });
+
+  // Assert
+  assert.deepEqual(
+    [data, project],
+    [
+      { code: 2, stdout: "", stderr: 'purge-useless-tests status: --data must be an absolute path, got "relative/data". usage: cli.mjs status --data <directory> [--project <directory>]\n' },
+      { code: 2, stdout: "", stderr: 'purge-useless-tests status: --project must be an absolute path, got "${CLAUDE_PROJECT_DIR}". usage: cli.mjs status --data <directory> [--project <directory>]\n' },
+    ],
+  );
 });
 
 // Generated by /gstack-ship coverage audit
@@ -1219,12 +1295,7 @@ test("the status command explains a refused gateway address and an unknown mode,
   await turnEnds(world, env);
 
   // Act
-  const output = await new Promise((resolve) => {
-    const child = spawn(process.execPath, [CLI, "status", "--data", world.data], { cwd: world.root, env: { PATH: process.env.PATH } });
-    let stdout = "";
-    child.stdout.on("data", (chunk) => (stdout += chunk));
-    child.on("exit", () => resolve(stdout));
-  });
+  const { stdout: output } = await runStatus(["--data", world.data, "--project", world.root], { cwd: world.root });
   const stored = readdirSync(world.data, { recursive: true })
     .map((name) => join(world.data, name))
     .filter((file) => statSync(file).isFile())

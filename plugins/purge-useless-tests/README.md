@@ -74,7 +74,7 @@ You need Node.js 20.3 or later, Claude Code, and a Vercel AI Gateway key. Allow 
 
    **This transcript is illustrative.** It was recorded on 2026-11-30 against a local stand-in for the gateway that returned 0.97 for the `isBoolean` test and 0.04 for the `clamp` test (the project path is shortened here). In that run Claude deleted `src/isBoolean.test.ts` after checking the hash and kept `src/clamp.test.ts`. What the real model answers for these files has not been measured (see [Limitations](#limitations)).
 
-If nothing happens, run `/purge-useless-tests:status`. It prints what the plugin last saw (turned on or not, key set or not, model, mode, last outcome) and sends nothing.
+If nothing happens, run `/purge-useless-tests:status`. It prints what the plugin last saw (turned on or not, key set or not, model, mode, last outcome) and sends nothing. The first lines name the project directory it looked at: Claude Code gives it the project, so a `cd` in an earlier Bash call does not change it. Run by hand, the script needs the plugin's data directory, which Claude Code names per install, and says so when `--data` is missing: `node bin/cli.mjs status --data <directory> [--project <directory>]`.
 
 To see what the plugin would do without Claude acting on it, set the option `mode` to `report`.
 

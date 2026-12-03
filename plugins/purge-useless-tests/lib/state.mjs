@@ -9,7 +9,6 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
 
 /** Version stamped on every event line; a log holding another version is not replayed. */
@@ -34,11 +33,22 @@ export function sha256(data) {
 /**
  * Returns the directory the plugin may write to.
  *
- * @param env - The hook's environment; `CLAUDE_PLUGIN_DATA` is set by Claude Code.
- * @returns Absolute directory path.
+ * Exists because Claude Code names the directory per install (`purge-useless-tests-inline` for a
+ * plugin loaded with `--plugin-dir`, another one for a marketplace), so no default path can be
+ * right: a guessed one would be read by the status command and never written by the hooks. Called
+ * by every handler and by `status`.
+ *
+ * @param env - The hook's environment; `CLAUDE_PLUGIN_DATA` is set by Claude Code, or by the status command's `--data`.
+ * @returns The directory path.
+ * @throws When the variable is not set or empty; the error's `code` is `NO_DATA_DIRECTORY`.
  */
 export function dataDir(env) {
-  return env.CLAUDE_PLUGIN_DATA || join(homedir(), ".claude", "plugins", "data", "purge-useless-tests");
+  const dir = env.CLAUDE_PLUGIN_DATA;
+  // No data directory means nothing can be recorded or read: say so instead of guessing a path
+  if (typeof dir !== "string" || dir.trim() === "") {
+    throw Object.assign(new Error("CLAUDE_PLUGIN_DATA is not set"), { code: "NO_DATA_DIRECTORY" });
+  }
+  return dir;
 }
 
 /**

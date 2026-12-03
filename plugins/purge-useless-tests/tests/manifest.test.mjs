@@ -20,5 +20,5 @@ test("the status command is allowed to run the plugin's own status script and no
     frontMatter.filter((line) => line.startsWith("allowed-tools:")),
     ['allowed-tools: Bash(node "${CLAUDE_PLUGIN_ROOT}/bin/cli.mjs" status *)'],
   );
-  assert.equal(lines.includes('node "${CLAUDE_PLUGIN_ROOT}/bin/cli.mjs" status --data "${CLAUDE_PLUGIN_DATA}"'), true);
+  assert.equal(lines.includes('node "${CLAUDE_PLUGIN_ROOT}/bin/cli.mjs" status --data "${CLAUDE_PLUGIN_DATA}" --project "${CLAUDE_PROJECT_DIR}"'), true);
 });
