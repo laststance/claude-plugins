@@ -123,7 +123,7 @@ Per project, an optional `.purge-useless-tests.json` in the project root, which 
 
 `keep` patterns name test files that are never judged. A pattern starts at the project root and must match the whole path: `*` and `?` never cross a `/`, so `*.golden.test.ts` matches only files in the root itself, and `**/*.golden.test.ts` matches them in every directory (`**` crosses directories). A pattern with no `*` or `?` names a file, or a directory and everything below it: `test/contract` keeps `test/contract/api.test.ts` as `test/contract/**` does. Letter case and the way accents are composed make no difference. A pattern with a leading `/`, a `..` part or a backslash, or with `{`, `}`, `[`, `]` or `!`, matches nothing, so the file is reported as unusable (`PUT-CONFIG`) and nothing is checked.
 
-`"enabled": false` refuses the plugin for everyone who works in the project. Nothing in this file turns the plugin on.
+`"enabled": false` refuses the plugin for everyone who works in the project. `keep` must be a list of strings and `enabled` must be `true` or `false`; a `null`, or a value of any other kind, is reported as unusable (`PUT-CONFIG`) and nothing is checked, rather than read as a default. Nothing in this file turns the plugin on.
 
 Commands: `/purge-useless-tests:on`, `/purge-useless-tests:off`, `/purge-useless-tests:status`.
 

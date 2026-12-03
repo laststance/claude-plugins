@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -12,15 +12,44 @@ function projectWith(text) {
   return root;
 }
 
-test("a project file holds the plugin back unless it says enabled true or nothing about it", () => {
-  // Arrange
-  const texts = [null, "{}", '{"enabled": true}', '{"enabled": false}', '{"enabled": "false"}', '{"enabled": 0}'];
+test("a project file holds the plugin back only when it says enabled false, and is reported when enabled or keep is of the wrong kind", () => {
+  // Arrange: no file, no settings, true, false, then values that are no boolean and a keep that is null or no list
+  const texts = [null, "{}", '{"enabled": true}', '{"enabled": false}', '{"enabled": "false"}', '{"enabled": 0}', '{"enabled": null}', '{"enabled": "true"}', '{"keep": null}', '{"keep": {}}'];
 
   // Act
-  const states = texts.map((text) => readProjectFile(projectWith(text)).state);
+  const results = texts.map((text) => readProjectFile(projectWith(text))).map(({ state, error }) => [state, error]);
 
   // Assert
-  assert.deepEqual(states, ["none", "ok", "ok", "off", "off", "off"]);
+  assert.deepEqual(results, [
+    ["none", undefined],
+    ["ok", undefined],
+    ["ok", undefined],
+    ["off", undefined],
+    ["malformed", '"enabled" must be true or false'],
+    ["malformed", '"enabled" must be true or false'],
+    ["malformed", '"enabled" must be true or false'],
+    ["malformed", '"enabled" must be true or false'],
+    ["malformed", '"keep" must be a list of strings'],
+    ["malformed", '"keep" must be a list of strings'],
+  ]);
+});
+
+test("a project file that is JSON but no object, or that cannot be read, is reported with its own reason", { skip: process.getuid?.() === 0 ? "root can read any file" : false }, () => {
+  // Arrange: null, a list, a number, and a file whose permissions refuse the reader
+  const unreadable = projectWith("{}");
+  chmodSync(join(unreadable, ".purge-useless-tests.json"), 0o000);
+  const roots = [projectWith("null"), projectWith("[]"), projectWith("5"), unreadable];
+
+  // Act
+  const results = roots.map(readProjectFile);
+
+  // Assert
+  assert.deepEqual(results, [
+    { state: "malformed", keep: [], error: "the file must hold a JSON object" },
+    { state: "malformed", keep: [], error: "the file must hold a JSON object" },
+    { state: "malformed", keep: [], error: "the file must hold a JSON object" },
+    { state: "malformed", keep: [], error: "it cannot be read" },
+  ]);
 });
 
 test("a project file that cannot be used is reported, not ignored", () => {
