@@ -140,6 +140,17 @@ test("the answer to the on command names the key the word is given for and where
   assert.match(withoutKey, /sent to the Vercel AI Gateway\. No gateway key is set now: once one is set, nothing is sent until you type \/purge-useless-tests:on again, so that you see which key it is\. Type \/purge-useless-tests:off/);
 });
 
+test("the notice for a missing key says to type the on command again in the new session, which records the key", () => {
+  // Arrange / Act
+  const text = message("PUT-NO-KEY", { count: 2 });
+
+  // Assert
+  assert.equal(
+    text,
+    'purge-useless-tests (PUT-NO-KEY): 2 new test files not checked, because no gateway key is set. Set the plugin option "gateway_api_key" or export AI_GATEWAY_API_KEY, start a new session, type /purge-useless-tests:on there (it records which key you meant), and ask for a fresh test file: files from this session are not checked again in a new one. https://github.com/laststance/claude-plugins/tree/main/plugins/purge-useless-tests#messages',
+  );
+});
+
 test("the refusal for a changed key names both keys by fingerprint and says to type the on command again", () => {
   // Arrange
   const was = { fingerprint: "ba7816bf8f01", source: "environment" };

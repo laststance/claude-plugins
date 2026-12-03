@@ -1051,6 +1051,33 @@ test("a project that version 0.1.1 turned on sends nothing until the on command 
   assert.match(status.output.stopReason, /turned on by you: no \(an earlier version turned it on and did not record the key; type \/purge-useless-tests:on again\)/);
 });
 
+test("the typed status command shows the key in use now, where it comes from, and whether it is the one the project was turned on with", () => {
+  // Arrange: the word was given for the key of the environment variable
+  const world = setup({ onEnv: { AI_GATEWAY_API_KEY: "key-a" } });
+  const linesOf = (answer) => answer.output.stopReason.split("\n").slice(2, 6);
+
+  // Act
+  const same = userTypes(world, "purge-useless-tests:status", {}, { AI_GATEWAY_API_KEY: "key-a" });
+  const swapped = userTypes(world, "purge-useless-tests:status", {}, { CLAUDE_PLUGIN_OPTION_GATEWAY_API_KEY: "key-b" });
+  const removed = userTypes(world, "purge-useless-tests:status");
+
+  // Assert
+  assert.deepEqual(linesOf(same), [
+    "turned on by you: yes, with the key from the environment variable AI_GATEWAY_API_KEY (fingerprint f10f781241e2)",
+    "project file: none",
+    "gateway key now: set, from the environment variable AI_GATEWAY_API_KEY (fingerprint f10f781241e2)",
+    "key check: the key in use is the one you turned the project on with",
+  ]);
+  assert.deepEqual(linesOf(swapped).slice(2), [
+    'gateway key now: set, from the plugin option "gateway_api_key" (fingerprint a30534a53b23)',
+    "key check: the key in use is not the one you turned the project on with, so nothing is sent until you type /purge-useless-tests:on again",
+  ]);
+  assert.deepEqual(linesOf(removed).slice(2), [
+    "gateway key now: not set",
+    "key check: the key in use is not the one you turned the project on with, so nothing is sent until you type /purge-useless-tests:on again",
+  ]);
+});
+
 test("typing the on command again with another key while the gateway is answering stops further requests and the send-back", async (t) => {
   // Arrange: nine trivial test files, eight requests at once; during the first answer the user gives the word again for another key
   const world = setup({ onEnv: { AI_GATEWAY_API_KEY: "key-a" } });
