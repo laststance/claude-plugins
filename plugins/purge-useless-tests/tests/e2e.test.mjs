@@ -2395,7 +2395,7 @@ function runGuardEntry(world, event, { path = pathWith({ node: process.execPath 
     encoding: "utf8",
     timeout,
   });
-  return { code: result.status, stdout: result.stdout, stderr: result.stderr, timedOut: result.error?.code === "ETIMEDOUT" };
+  return { code: result.status, stdout: result.stdout, stderr: result.stderr };
 }
 
 /**
@@ -2461,7 +2461,7 @@ test("a node that is there but fails to start makes the guard entry fail with it
 test("a guard that hangs stays running until Claude Code ends it, and output that is not the hook schema is passed on as it was printed", () => {
   // Arrange: a node that never ends, and one that prints a decision no schema knows
   const world = setup();
-  const hanging = pathWithNodeScript("exec sleep 30");
+  const hanging = pathWithNodeScript("exec /bin/sleep 30");
   const invalid = pathWithNodeScript(`printf '%s\\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"maybe"}}'`);
 
   // Act
@@ -2469,8 +2469,9 @@ test("a guard that hangs stays running until Claude Code ends it, and output tha
   const printed = runGuardEntry(world, HARMLESS_CALL, { path: invalid });
 
   // Assert
-  assert.equal(hung.timedOut, true);
-  assert.deepEqual(printed, { code: 0, stdout: '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"maybe"}}\n', stderr: "", timedOut: false });
+  // A run that Claude Code ends at its limit has no exit code of its own
+  assert.equal(hung.code, null);
+  assert.deepEqual(printed, { code: 0, stdout: '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"maybe"}}\n', stderr: "" });
 });
 
 // Value: protects=a guard that crashes refuses the call with exit code 2 and one reason on stderr, and prints nothing on stdout, so Claude Code never reads half an answer;
