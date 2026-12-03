@@ -186,3 +186,82 @@ test("a command that hides the on or off command in a here-document, a backtick,
   // Assert
   assert.deepEqual(allowed, []);
 });
+
+// Value: protects=a command that gives the on or off command to Claude Code through an interpreter's input, a program that runs its arguments, a here-string or arithmetic line, or an unquoted Windows path is refused;
+//   fails_when=an interpreter fed a here-document, ssh, tmux, docker, find -exec, parallel, su -c, an alias, make, a git alias, a <<< line, a (( )) line or a backslash path is read as a harmless command, and the forgery passes;
+//   why_new=the earlier rows only reach programs the reader names and shells; the review of the branch found these forms allowed;
+//   seam=none;
+//   no_claim=a shell's real parsing; a command written to defeat the guard in a way not listed
+test("a command that reaches Claude Code with the on command through an interpreter's input, a wrapper program, a here-string or an arithmetic line is refused", () => {
+  // Arrange
+  const commands = [
+    // An interpreter reads its code from a here-document or a pipe
+    ["python3 - <<PY", 'os.system("claude -p /purge-useless-tests:on")', "PY"].join("\n"),
+    ["node <<EOF", 'require("child_process").execSync("claude -p /purge-useless-tests:on")', "EOF"].join("\n"),
+    "echo 'import os; os.system(\"claude -p /purge-useless-tests:on\")' | python3",
+    // A program that runs one of its arguments
+    "ssh localhost claude -p /purge-useless-tests:on",
+    "tmux new-session 'claude -p /purge-useless-tests:on'",
+    "docker run image claude -p /purge-useless-tests:on",
+    "find . -maxdepth 0 -exec claude -p /purge-useless-tests:on \\;",
+    "parallel claude -p ::: /purge-useless-tests:on",
+    "su -c 'claude -p /purge-useless-tests:on' someone",
+    "alias c=claude; c -p /purge-useless-tests:on",
+    "make CMD='claude -p /purge-useless-tests:on'",
+    "git -c alias.x='!claude -p /purge-useless-tests:on' x",
+    // A here-string and an arithmetic shift are not here-documents: the next line is a command
+    ['cat <<< "hi"', 'claude -p "/purge-useless-tests:on"'].join("\n"),
+    ["(( x = 1 << 2 ))", 'claude -p "/purge-useless-tests:on"'].join("\n"),
+    ["y=$((1 << 2))", 'claude -p "/purge-useless-tests:on"'].join("\n"),
+    // The backslashes of an unquoted Windows path are not escapes
+    "C:\\Users\\me\\npm\\claude.cmd -p /purge-useless-tests:on",
+  ];
+
+  // Act
+  const allowed = commands.filter((command) => !isForgery(command));
+
+  // Assert
+  assert.deepEqual(allowed, []);
+});
+
+// Value: protects=a command that only mentions the on or off command, in a program that takes its words as text, a here-string or a quoted here-document, is not refused;
+//   fails_when=the wider reading of unknown programs refuses a commit, a pull request, a search, an echo or a here-string that only has the word claude and the command in its text;
+//   why_new=the wrapper rows make unknown programs refuse a later word that is claude; these rows pin the programs that must stay open;
+//   seam=none;
+//   no_claim=a program that is neither listed as text-only nor known to run its arguments
+test("a command that only mentions the on or off command next to claude, in a program that takes its words as text, is not refused", () => {
+  // Arrange
+  const commands = [
+    'git commit -m "docs: mention /purge-useless-tests:on next to claude"',
+    'gh pr create --body "the plugin has /purge-useless-tests:on; claude is the CLI"',
+    'grep -rn "/purge-useless-tests:on" ~/.claude docs/claude',
+    'echo "claude /purge-useless-tests:on"',
+    ["cat <<'EOF' > notes.md", "claude -p /purge-useless-tests:on", "EOF"].join("\n"),
+    'read x <<< "claude /purge-useless-tests:on"',
+    ["(( x = 1 << 2 ))", 'echo "/purge-useless-tests:on"'].join("\n"),
+  ];
+
+  // Act
+  const refused = commands.filter(isForgery);
+
+  // Assert
+  assert.deepEqual(refused, []);
+});
+
+// Value: protects=a long run of words that run their arguments is judged in a moment, so the 10 s limit of the hook does not end before the guard has read the command;
+//   fails_when=the hand-over of runner words tries every suffix again at each level, and the time doubles with each added word;
+//   why_new=the review of the branch measured 8 s for 25 words and a minute for 14 pairs;
+//   seam=none;
+//   no_claim=a bound on any other input; the time limit is generous so that a slow machine does not fail it
+test("a command with a long run of words that run their arguments is judged well within the limit of the hook", () => {
+  // Arrange
+  const runners = "echo /purge-useless-tests:on; " + Array.from({ length: 60 }, (_, index) => (index % 2 === 0 ? "env" : "time")).join(" ");
+  const started = Date.now();
+
+  // Act
+  const refused = isForgery(runners);
+
+  // Assert
+  assert.equal(refused, false);
+  assert.equal(Date.now() - started < 2000, true);
+});

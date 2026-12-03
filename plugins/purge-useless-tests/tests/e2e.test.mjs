@@ -863,8 +863,8 @@ test("a stored score with an answer missing is not trusted: the gateway is asked
   assert.equal(gateway.requests.length, 2);
 });
 
-test("a code file or a test file that is not plain UTF-8 text is kept and never sent, and UTF-8 with a byte order mark and accents is sent", async (t) => {
-  // Arrange: code under test as UTF-16 and as Latin-1, a test file with a NUL character and one with a replacement sign, and a UTF-8 control
+test("a code file or a test file that is not plain UTF-8 text is kept and never sent, and UTF-8 with a byte order mark, accents or a replacement sign is sent", async (t) => {
+  // Arrange: code under test as UTF-16 and as Latin-1, a test file with a NUL character, and UTF-8 controls (one with a replacement sign the author wrote)
   const gateway = await startGateway();
   t.after(gateway.close);
   const env = { PURGE_USELESS_TESTS_GATEWAY_URL: gateway.url };
@@ -872,7 +872,7 @@ test("a code file or a test file that is not plain UTF-8 text is kept and never 
     { name: "code under test in UTF-16", subject: Buffer.from(`﻿${IS_BOOLEAN}`, "utf16le"), test: IS_BOOLEAN_TEST },
     { name: "code under test in Latin-1", subject: Buffer.concat([Buffer.from("// caf"), Buffer.from([0xe9]), Buffer.from(`\n${IS_BOOLEAN}`)]), test: IS_BOOLEAN_TEST },
     { name: "a test file with a NUL character", subject: Buffer.from(IS_BOOLEAN), test: `${IS_BOOLEAN_TEST}// a\u0000b\n` },
-    { name: "a test file with a replacement sign", subject: Buffer.from(IS_BOOLEAN), test: `${IS_BOOLEAN_TEST}// a � b\n` },
+    { name: "control: a test file with a replacement sign the author wrote", subject: Buffer.from(IS_BOOLEAN), test: `${IS_BOOLEAN_TEST}// a � b\n` },
     { name: "control: UTF-8 with a byte order mark and accents", subject: Buffer.from(`﻿// café ガード\n${IS_BOOLEAN}`), test: IS_BOOLEAN_TEST },
   ];
   const projects = [];
@@ -898,7 +898,7 @@ test("a code file or a test file that is not plain UTF-8 text is kept and never 
     { name: "code under test in UTF-16", requests: 0, decision: null, note: kept },
     { name: "code under test in Latin-1", requests: 0, decision: null, note: kept },
     { name: "a test file with a NUL character", requests: 0, decision: null, note: kept },
-    { name: "a test file with a replacement sign", requests: 0, decision: null, note: kept },
+    { name: "control: a test file with a replacement sign the author wrote", requests: 1, decision: "block", note: null },
     { name: "control: UTF-8 with a byte order mark and accents", requests: 1, decision: "block", note: null },
   ]);
 });
@@ -1655,8 +1655,8 @@ test("a test file that holds a trivial test and a helper that another test file 
   // Act
   const result = await turnEnds(world, env);
 
-  // Assert: both trivial tests were scored 0.97, and only the one nobody depends on is sent back
-  assert.equal(gateway.requests.length, 2);
+  // Assert: the file that another one uses is kept before anything is sent, and only the one nobody depends on is sent and sent back
+  assert.equal(gateway.requests.length, 1);
   assert.equal(result.output.decision, "block");
   assert.deepEqual(result.output.reason.split("\n").filter((line) => line.startsWith("- ")).map((line) => line.split(" (sha256")[0]), ["- alone/isBoolean_test.go"]);
   assert.match(result.output.systemMessage, /^purge-useless-tests \(PUT-SKIPPED\): 2 new test files kept without checking \(1 no single file under test found, 1 another file uses something defined in it\)\./);
@@ -1679,9 +1679,9 @@ test("a test file that another test file of the session imports is kept, and the
 
   // Assert
   assert.equal(first.output.decision, undefined);
-  assert.match(first.output.systemMessage, /^purge-useless-tests \(PUT-SKIPPED\): 2 new test files kept without checking \(1 no single file under test found, 1 another file uses something defined in it\)\./);
+  assert.match(first.output.systemMessage, /^purge-useless-tests \(PUT-SKIPPED\): 2 new test files kept without checking \(1 another file uses something defined in it, 1 no single file under test found\)\./);
   assert.equal(second.output, null);
-  assert.equal(gateway.requests.length, 1);
+  assert.equal(gateway.requests.length, 0);
 });
 
 test("a project whose directory name a reader or a shell could misread is still checked, and the send-back says the project root instead of the name", async (t) => {
@@ -1829,7 +1829,7 @@ test("a write the user refused at the permission prompt, whose start was recorde
   assert.equal(gateway.requests.length, 1);
 });
 
-test("a file whose earlier write never finished, and that was not as it had been when the next write began, is kept and the user is told once", async (t) => {
+test("a file that a person made after Claude's write was refused is the person's, and Claude's write over it is neither sent nor sent back", async (t) => {
   // Arrange: the first attempt was refused; a person then made the file; Claude wrote over it
   const gateway = await startGateway();
   t.after(gateway.close);
@@ -1840,6 +1840,25 @@ test("a file whose earlier write never finished, and that was not as it had been
   await hook(world, { hook_event_name: "PreToolUse", tool_name: "Write", tool_use_id: "toolu_refused", prompt_id: "p1", tool_input: { file_path: file, content: IS_BOOLEAN_TEST } }, env);
   writeFileSync(file, "// a person's draft\n");
   await agentWrites(world, "src/isBoolean.test.ts", IS_BOOLEAN_TEST);
+
+  // Act
+  const result = await turnEnds(world, env);
+
+  // Assert
+  assert.equal(result.output, null);
+  assert.equal(gateway.requests.length, 0);
+});
+
+test("a file whose write started and never reported back, and that is on disk, is kept and the user is told once", async (t) => {
+  // Arrange: the start of the write was recorded, the tool wrote the file, and the result never reached the hook
+  const gateway = await startGateway();
+  t.after(gateway.close);
+  const world = setup();
+  const env = { PURGE_USELESS_TESTS_GATEWAY_URL: gateway.url };
+  const file = join(world.root, "src/isBoolean.test.ts");
+  await agentWrites(world, "src/isBoolean.ts", IS_BOOLEAN);
+  await hook(world, { hook_event_name: "PreToolUse", tool_name: "Write", tool_use_id: "toolu_lost", prompt_id: "p1", tool_input: { file_path: file, content: IS_BOOLEAN_TEST } }, env);
+  writeFileSync(file, IS_BOOLEAN_TEST);
 
   // Act
   const first = await turnEnds(world, env);
@@ -2141,10 +2160,181 @@ test("a trivial test file is kept, and the user is told, when more source files 
     observed.push({ name, decision: output?.decision ?? null, note: output?.systemMessage?.replace(/ https:\/\/\S+$/, "") ?? null });
   }
 
-  // Assert: both tests were scored 0.97; only the one that could not be checked for a user stays
-  assert.equal(gateway.requests.length, 2);
+  // Assert: the one that could not be checked for a user stays, and is not sent; the other is scored 0.97 and sent back
+  assert.equal(gateway.requests.length, 1);
   assert.deepEqual(observed, [
-    { name: "many files", decision: null, note: "purge-useless-tests (PUT-SKIPPED): 1 new test file kept without checking (1 too many files written to check whether another one uses it)." },
+    { name: "many files", decision: null, note: "purge-useless-tests (PUT-SKIPPED): 1 new test file kept without checking (1 could not check whether another file uses it)." },
     { name: "few files", decision: "block", note: null },
   ]);
+});
+
+// Value: protects=the typed status command is answered by the hook with the project Claude Code names, so the project folder's name is never put into a shell command line;
+//   fails_when=the status command is run through a Bash line again, and a folder named with a dollar sign, a quote or a substitution changes what runs or which project is inspected;
+//   why_new=the review of the branch showed that Claude Code writes the folder name into the command text before the shell parses it;
+//   seam=none;
+//   no_claim=how Claude Code shows a stopReason (the live check of the on command is the evidence for that)
+test("the typed status command is answered by the hook with the project's own directory, even when its folder name has a dollar sign, a quote or a substitution", () => {
+  // Arrange
+  const world = setup({ rootPrefix: 'put-$HOME-"q"-$(echo hi)-' });
+
+  // Act
+  const result = userTypes(world, "purge-useless-tests:status");
+
+  // Assert
+  assert.equal(result.code, 0);
+  assert.equal(result.output.continue, false);
+  assert.match(result.output.stopReason, /^purge-useless-tests status\nproject: /);
+  assert.equal(result.output.stopReason.split("\n")[1], `project: ${world.root}`);
+});
+
+// Value: protects=the consent guard still refuses a shell call that types the on command when the plugin cannot find its data directory, and a harmless call is let through without a notice;
+//   fails_when=the guard is asked only after the data directory is looked for, so a plugin that cannot find it fails open with a notice;
+//   why_new=hooks.test.mjs and the guard rows run with a data directory; this is the order of the two steps;
+//   seam=none;
+//   no_claim=a data directory that exists but cannot be read
+test("a hook that cannot find its data directory still refuses a shell call that types the on command, and says nothing about a harmless one", async () => {
+  // Arrange
+  const world = setup();
+  const noData = { CLAUDE_PLUGIN_DATA: "" };
+  const forging = { hook_event_name: "PreToolUse", tool_name: "Bash", prompt_id: "p1", tool_input: { command: 'claude -p "/purge-useless-tests:on"' } };
+  const harmless = { hook_event_name: "PreToolUse", tool_name: "Bash", prompt_id: "p1", tool_input: { command: "ls" } };
+
+  // Act
+  const refused = await hook(world, forging, noData);
+  const let_through = await hook(world, harmless, noData);
+
+  // Assert
+  assert.equal(refused.output.hookSpecificOutput.permissionDecision, "deny");
+  assert.equal(let_through.output, null);
+});
+
+// Value: protects=a Go test file with TestMain or init, which sets up every test of its package, is kept and not sent;
+//   fails_when=TestMain is dropped with the other test entries, no name of the file is searched for, and the file is deleted with the setup of the whole package;
+//   why_new=the review of the branch found TestMain filtered out of the names that other files are searched for;
+//   seam=none;
+//   no_claim=the setup of other languages (conftest.py, a base class), which has no marker this check can read
+test("a Go test file with TestMain or init is kept and never sent, because every test of its package depends on it", async (t) => {
+  // Arrange: two packages with a trivial test; in one the file holds TestMain, in the other init
+  const gateway = await startGateway();
+  t.after(gateway.close);
+  const world = setup();
+  const env = { PURGE_USELESS_TESTS_GATEWAY_URL: gateway.url };
+  const subject = (name) => `package ${name}\n\nfunc isBoolean(value any) bool {\n\t_, ok := value.(bool)\n\treturn ok\n}\n`;
+  const trivial = (name, setupCode) => `package ${name}\n\nimport (\n\t"os"\n\t"testing"\n)\n\n${setupCode}\n\nfunc TestIsBoolean(t *testing.T) {\n\tif !isBoolean(true) {\n\t\tt.Fatal("true is a boolean")\n\t}\n\t_ = os.Args\n}\n`;
+  for (const [name, setupCode] of [["withmain", "func TestMain(m *testing.M) { os.Exit(m.Run()) }"], ["withinit", "func init() { os.Setenv(\"MODE\", \"test\") }"]]) {
+    await agentWrites(world, `${name}/isBoolean.go`, subject(name));
+    await agentWrites(world, `${name}/isBoolean_test.go`, trivial(name, setupCode));
+  }
+
+  // Act
+  const result = await turnEnds(world, env);
+
+  // Assert
+  assert.equal(result.output.decision, undefined);
+  assert.match(result.output.systemMessage, /^purge-useless-tests \(PUT-SKIPPED\): 2 new test files kept without checking \(2 it holds the setup of every test in its package\)\./);
+  assert.equal(gateway.requests.length, 0);
+});
+
+// Value: protects=a trivial test file is kept when a file that may use it is too large to be read, and not only when too many files were written;
+//   fails_when=a consumer over the size limit is skipped as if it did not exist, the search ends with no user, and the file is listed for deletion;
+//   why_new=the search treated a file over the limit and a file that could not be read as no user;
+//   seam=none;
+//   no_claim=a consumer that is read and does not use the file
+test("a trivial test file is kept, and not sent, when a source file written in the same session is too large to be read for a user of it", async (t) => {
+  // Arrange
+  const gateway = await startGateway();
+  t.after(gateway.close);
+  const world = setup();
+  const env = { PURGE_USELESS_TESTS_GATEWAY_URL: gateway.url };
+  await agentWrites(world, "src/isBoolean.ts", IS_BOOLEAN);
+  await agentWrites(world, "src/isBoolean.test.ts", IS_BOOLEAN_TEST);
+  await agentWrites(world, "src/huge.ts", `// ${"x".repeat(60)}\n`.repeat(20000));
+
+  // Act
+  const result = await turnEnds(world, env);
+
+  // Assert
+  assert.equal(result.output.decision, undefined);
+  assert.match(result.output.systemMessage, /^purge-useless-tests \(PUT-SKIPPED\): 1 new test file kept without checking \(1 could not check whether another file uses it\)\./);
+  assert.equal(gateway.requests.length, 0);
+});
+
+// Value: protects=a project that is not turned on is not told about a file whose write never reported back, which would never be examined;
+//   fails_when=the count in the not-turned-on notice includes files that are only named for an unfinished write;
+//   why_new=the notices counted every file that waits for a check, including those that are never examined;
+//   seam=none;
+//   no_claim=the notice for files that would be examined (the first test of this file)
+test("a project that is not turned on says nothing about a file whose write never reported back", async (t) => {
+  // Arrange
+  const gateway = await startGateway();
+  t.after(gateway.close);
+  const world = setup({ on: false });
+  const env = { PURGE_USELESS_TESTS_GATEWAY_URL: gateway.url };
+  const file = join(world.root, "src/isBoolean.test.ts");
+  await agentWrites(world, "src/isBoolean.ts", IS_BOOLEAN);
+  await hook(world, { hook_event_name: "PreToolUse", tool_name: "Write", tool_use_id: "toolu_lost", prompt_id: "p1", tool_input: { file_path: file, content: IS_BOOLEAN_TEST } }, env);
+  writeFileSync(file, IS_BOOLEAN_TEST);
+
+  // Act
+  const result = await turnEnds(world, env);
+
+  // Assert
+  assert.equal(result.output, null);
+  assert.equal(gateway.requests.length, 0);
+});
+
+// Value: protects=a keep pattern of the project also keeps a file whose write never reported back out of the list of unfinished writes;
+//   fails_when=the keep patterns are not applied to unfinished files, and a protected file is named in a notice;
+//   why_new=the named case is tested; the keep glob in the filter of unfinished files is not;
+//   seam=none;
+//   no_claim=a keep pattern written after the turn end
+test("a file whose write never reported back is not named when the project's file keeps it", async (t) => {
+  // Arrange
+  const gateway = await startGateway();
+  t.after(gateway.close);
+  const world = setup({ projectFile: JSON.stringify({ keep: ["src/*.test.ts"] }) });
+  const env = { PURGE_USELESS_TESTS_GATEWAY_URL: gateway.url };
+  const file = join(world.root, "src/isBoolean.test.ts");
+  await agentWrites(world, "src/isBoolean.ts", IS_BOOLEAN);
+  await hook(world, { hook_event_name: "PreToolUse", tool_name: "Write", tool_use_id: "toolu_lost", prompt_id: "p1", tool_input: { file_path: file, content: IS_BOOLEAN_TEST } }, env);
+  writeFileSync(file, IS_BOOLEAN_TEST);
+
+  // Act
+  const result = await turnEnds(world, env);
+
+  // Assert
+  assert.equal(result.output, null);
+  assert.equal(gateway.requests.length, 0);
+});
+
+// Value: protects=a file is not sent when git, which answered before the requests began, cannot answer just before its own request;
+//   fails_when=the second ask treats a git that fails as no ignore rules, and a file the author keeps to this machine is sent;
+//   why_new=the neighbouring tests make git fail for the first ask, or change the rules for the second; none makes the second ask fail;
+//   seam=none;
+//   no_claim=a git that is only slow (the time budget has no test: it would have to wait ten seconds)
+test("a file is kept, not sent, when git answered before the requests began and cannot answer just before its own request", async (t) => {
+  // Arrange: nine trivial test files, eight requests at once; while the first is answered, the repository's configuration is damaged
+  const world = setup();
+  spawnSync("git", ["init", "-q"], { cwd: world.root });
+  let isDamaged = false;
+  const gateway = await startGateway({
+    beforeAnswer: () => {
+      if (isDamaged) return;
+      isDamaged = true;
+      writeFileSync(join(world.root, ".git/config"), "[core\n garbage");
+    },
+  });
+  t.after(gateway.close);
+  const env = { PURGE_USELESS_TESTS_GATEWAY_URL: gateway.url };
+  for (let index = 1; index <= 9; index += 1) {
+    await agentWrites(world, `src/m${index}/isBoolean.ts`, IS_BOOLEAN);
+    await agentWrites(world, `src/m${index}/isBoolean.test.ts`, IS_BOOLEAN_TEST);
+  }
+
+  // Act
+  const result = await turnEnds(world, env);
+
+  // Assert: the ninth is never sent, and the eight that were sent are listed
+  assert.equal(gateway.requests.length, 8);
+  assert.match(result.output.systemMessage, /^purge-useless-tests \(PUT-SKIPPED\): 1 new test file kept without checking \(1 git could not say whether it is ignored\)\./);
 });

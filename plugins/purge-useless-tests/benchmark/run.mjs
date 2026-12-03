@@ -61,8 +61,15 @@ export function readCutoff(value) {
   return cutoff > 0 && cutoff <= 1 ? cutoff : null;
 }
 
-/** Reads `--name value` from the command line. */
+/** Says whether `--name value` or `--name=value` is on the command line. */
+function hasFlag(args, name) {
+  return args.includes(name) || args.some((arg) => arg.startsWith(`${name}=`));
+}
+
+/** Reads `--name value` or `--name=value` from the command line. */
 function flag(args, name) {
+  const joined = args.find((arg) => arg.startsWith(`${name}=`));
+  if (joined !== undefined) return joined.slice(name.length + 1);
   const at = args.indexOf(name);
   return at === -1 ? undefined : args[at + 1];
 }
@@ -75,7 +82,7 @@ function flag(args, name) {
  * Called by {@link main}.
  *
  * @param args - The command line arguments.
- * @returns The model ids after `--models`, the nine candidates when the flag is absent, or null when
+ * @returns The model ids after `--models` (or in `--models=a,b`), the nine candidates when the flag is absent, or null when
  *   the flag has no usable list (no value, another flag in its place, or an empty entry).
  *
  * @example
@@ -85,7 +92,7 @@ function flag(args, name) {
  * ```
  */
 export function readModels(args) {
-  if (!args.includes("--models")) return CANDIDATE_MODELS;
+  if (!hasFlag(args, "--models")) return CANDIDATE_MODELS;
   const value = flag(args, "--models");
   // No value, or the next flag where the list belongs
   if (value === undefined || value.startsWith("--")) return null;
@@ -100,7 +107,7 @@ async function main(args) {
   const items = smoke ? allItems.slice(0, 2) : allItems;
   const listed = readModels(args);
   const models = smoke ? [DEFAULTS.model] : listed;
-  const cutoff = readCutoff(args.includes("--cutoff") ? (flag(args, "--cutoff") ?? "") : undefined);
+  const cutoff = readCutoff(hasFlag(args, "--cutoff") ? (flag(args, "--cutoff") ?? "") : undefined);
   if (cutoff === null) {
     console.error("--cutoff must be a number above 0 and at most 1.");
     process.exitCode = 2;

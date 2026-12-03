@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { appendFileSync, lutimesSync, mkdirSync, mkdtempSync, readdirSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, lutimesSync, mkdirSync, mkdtempSync, readdirSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -451,4 +451,74 @@ test("the clean-up never deletes through a link: not a linked file, not a linked
   assert.equal(deleted, 0);
   assert.deepEqual(readdirSync(outside).sort(), ["abcdef012345-not-enabled", "precious.txt"]);
   assert.deepEqual(readdirSync(join(dir, "sessions")).sort(), ["abcdef012345-s1.jsonl", "abcdef012345-s2.jsonl"]);
+});
+
+// Value: protects=a path that held a file when the retry of a failed write began is not called the agent's own, even when the retry then says it created it;
+//   fails_when=replay keeps the ownership answer of the failed first start, and a file that git or a person brought in between is judged and deleted as Claude's;
+//   why_new=the review of the branch found that a failed start fixed the answer for the whole session;
+//   seam=none;
+//   no_claim=how the hook learns that git knows the path (the e2e tests for staged deletions cover that)
+test("a file that was there when the retry of a failed write began is not the agent's, though the retry creates it", () => {
+  // Arrange
+  const first = { t: "pre", id: "a", path: "src/a.test.ts", existed: false, sha: null, prompt: "p1" };
+  const failed = { t: "failed", id: "a", path: "src/a.test.ts" };
+  const retry = (existed) => ({ t: "pre", id: "b", path: "src/a.test.ts", existed, sha: null, prompt: "p1" });
+  const created = { t: "post", id: "b", path: "src/a.test.ts", sha: "s1", ok: true, kind: "create", orig: null, prompt: "p1" };
+
+  // Act
+  const meanwhileTheirs = replay([first, failed, retry(true), created]).files.get("src/a.test.ts");
+  const stillAbsent = replay([first, failed, retry(false), created]).files.get("src/a.test.ts");
+
+  // Assert
+  assert.equal(meanwhileTheirs.created, false);
+  assert.equal(stillAbsent.created, true);
+});
+
+// Value: protects=a hook that took longer than the stale limit cannot release the lock of the hook that took over, and only one of two hooks takes over a stale lock;
+//   fails_when=release deletes whatever file stands at the path, or the takeover deletes a lock without checking that it is the one judged stale, and two hooks check the same turn;
+//   why_new=the one lock test has a lock that is released by its own holder only;
+//   seam=none;
+//   no_claim=two processes racing for the same stale file at the same instant (a rename is atomic, but the test runs the two in turn)
+test("a hook that outlived the stale limit cannot release the lock of the one that took over, and the stale file is not left behind", () => {
+  // Arrange: a lock that was left long enough to be stale
+  const dir = mkdtempSync(join(tmpdir(), "put-state-"));
+  const root = "/work/app";
+  const first = lockTurnEnd(dir, root, "session-1");
+  const old = new Date(Date.now() - 200_000);
+  utimesSync(join(dir, "locks", readdirSync(join(dir, "locks"))[0]), old, old);
+
+  // Act
+  const second = lockTurnEnd(dir, root, "session-1");
+  first();
+  const whileSecondHolds = lockTurnEnd(dir, root, "session-1");
+  second();
+  const afterSecond = lockTurnEnd(dir, root, "session-1");
+
+  // Assert
+  assert.equal(typeof second, "function");
+  assert.equal(whileSecondHolds, null);
+  assert.equal(typeof afterSecond, "function");
+  assert.equal(readdirSync(join(dir, "locks")).length, 1);
+});
+
+// Value: protects=a lock folder that cannot be written is reported to the caller, so the user sees PUT-INTERNAL, and not read as a lock held by someone else;
+//   fails_when=any error but EEXIST is swallowed, and every turn end of the session is skipped without a word;
+//   why_new=no test reaches the rethrow of an error that is not EEXIST;
+//   seam=none;
+//   no_claim=a full disk (the same branch, other code)
+test("a lock folder that cannot be written is an error and not a lock held by someone else", { skip: process.getuid?.() === 0 ? "root can write anywhere" : false }, () => {
+  // Arrange
+  const dir = mkdtempSync(join(tmpdir(), "put-state-"));
+  mkdirSync(join(dir, "locks"));
+  chmodSync(join(dir, "locks"), 0o555);
+
+  // Act
+  const attempt = () => lockTurnEnd(dir, "/work/app", "session-1");
+
+  // Assert
+  try {
+    assert.throws(attempt, { code: "EACCES" });
+  } finally {
+    chmodSync(join(dir, "locks"), 0o755);
+  }
 });

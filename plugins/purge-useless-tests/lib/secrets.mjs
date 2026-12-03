@@ -87,7 +87,8 @@ const NAMED_SECRET =
  * @returns True when a credential after `Authorization: Basic` decodes to printable text with a colon in it.
  */
 function holdsBasicCredential(text) {
-  for (const match of text.matchAll(/\bAuthorization:[ \t]*Basic[ \t]+([A-Za-z0-9+/]{4,}={0,2})/gi)) {
+  // The header as a raw line, in a JavaScript object (`Authorization: 'Basic …'`) or in JSON (`"Authorization": "Basic …"`)
+  for (const match of text.matchAll(/\bAuthorization["'`]?[ \t]*[:=][ \t]*["'`]?[ \t]*Basic[ \t]+([A-Za-z0-9+/]{4,}={0,2})/gi)) {
     if (/^[\x20-\x7e]*:[\x20-\x7e]*$/.test(Buffer.from(match[1], "base64").toString("latin1"))) return true;
   }
   return false;

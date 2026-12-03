@@ -1,6 +1,7 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   appendFileSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   readFileSync,
@@ -209,6 +210,7 @@ export function replay(events) {
         preSha: null,
         preExisted: null,
         unfinished: false,
+        posted: false,
         skips: new Set(),
         sentBack: false,
         verdicts: [],
@@ -232,6 +234,9 @@ export function replay(events) {
         file.ineligible = true;
         file.unfinished = true;
       }
+      // No write of the agent's has been confirmed yet, and the path already holds a file (or git knows
+      // one there): it came after an earlier start that failed, and it is not the agent's
+      if (!file.posted && event.existed === true) file.firstExisted = true;
       // Content differs from what the agent last wrote: someone else changed the file
       if (file.lastSha !== null && event.sha !== file.lastSha) file.foreign = true;
       // Kept apart from the id, which a host may leave out: an unfinished write must still show
@@ -257,6 +262,7 @@ export function replay(events) {
       if (typeof event.orig === "string" && event.orig !== file.preSha) file.foreign = true;
       file.pending = false;
       file.open = null;
+      file.posted = true;
       // The bytes on disk were not what the tool wrote
       if (event.ok !== true) file.foreign = true;
       file.lastSha = event.sha ?? null;
@@ -380,7 +386,11 @@ export function claimOnce(dir, name) {
  * would each read the session record before the other wrote its verdict and its send-back, and
  * both could send the same file to the gateway. The hook that holds the lock checks; the other
  * leaves its files to a later look. The claim is a file created with the `wx` flag, so only one
- * process can make it, as {@link claimOnce} does. Called by `onStop`, which releases it at its end.
+ * process can make it, as {@link claimOnce} does, and it holds a token of its own: the lock is
+ * released only while the file still holds that token, so a holder that took too long cannot
+ * release the lock of the one that took over. A stale lock (left by a hook that was killed) is
+ * moved aside by a rename, which only one of two hooks that found it stale can win; a hook that
+ * finds it moved a lock that was not stale puts it back. Called by `onStop`, which releases it at its end.
  *
  * @param dir - Data directory.
  * @param root - Absolute project root.
@@ -391,20 +401,42 @@ export function claimOnce(dir, name) {
 export function lockTurnEnd(dir, root, sessionId) {
   const folder = join(dir, "locks");
   mkdirSync(folder, { recursive: true });
-  const file = join(folder, `${projectHash(root)}-${safeSessionName(sessionId)}.lock`);
+  const base = `${projectHash(root)}-${safeSessionName(sessionId)}`;
+  const file = join(folder, `${base}.lock`);
+  // Tells this holder's lock from the one of whoever holds the path later
+  const token = `${process.pid}-${randomBytes(8).toString("hex")}`;
+  const release = () => {
+    try {
+      if (readFileSync(file, "utf8") === token) rmSync(file, { force: true });
+    } catch {
+      // Already gone
+    }
+  };
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
-      writeFileSync(file, String(process.pid), { flag: "wx" });
-      return () => rmSync(file, { force: true });
+      writeFileSync(file, token, { flag: "wx" });
+      return release;
     } catch (error) {
       if (error.code !== "EEXIST") throw error;
     }
     try {
       // A lock held for longer than any check can last was left by a hook that was killed
       if (Date.now() - lstatSync(file).mtimeMs <= STALE_LOCK_MS) return null;
-      rmSync(file, { force: true });
+      const aside = join(folder, `${base}-stale-${token.slice(-8)}.lock`);
+      renameSync(file, aside);
+      // What was moved is what was judged stale; a lock that another hook created in the meantime is put back
+      if (Date.now() - lstatSync(aside).mtimeMs > STALE_LOCK_MS) rmSync(aside, { force: true });
+      else {
+        try {
+          linkSync(aside, file);
+        } catch {
+          // Somebody holds a lock again: theirs stands
+        }
+        rmSync(aside, { force: true });
+        return null;
+      }
     } catch {
-      // Released in the meantime: the next attempt takes it
+      // Released or taken over in the meantime: the next attempt looks again
     }
   }
   return null;

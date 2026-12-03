@@ -211,3 +211,25 @@ test("text built to make a pattern backtrack is answered at once", () => {
   // Assert
   assert.equal(Date.now() - started < 2000, true);
 });
+
+// Value: protects=a Basic credential in a JavaScript header object or in JSON is found, as the raw header line is;
+//   fails_when=the pattern needs the colon to follow the word Authorization directly, and the opening quote of the value or the closing quote of the name hides it;
+//   why_new=the only test writes the header as a raw line;
+//   seam=none;
+//   no_claim=a credential built at run time (btoa of two variables), which has no literal to find
+test("recognises a Basic credential in a header object, in JSON and in a template, and not one that decodes to a word", () => {
+  // Arrange: user:hunter2 in an object, in JSON with a quoted name, in a template literal and in a call with a quoted name and a colon; and a word with no colon
+  const texts = [
+    "const headers = { Authorization: 'Basic dXNlcjpodW50ZXIy' };",
+    '{"Authorization": "Basic dXNlcjpodW50ZXIy"}',
+    "fetch(url, { headers: { 'Authorization': `Basic dXNlcjpodW50ZXIy` } });",
+    'headers = {"authorization" : "Basic dXNlcjpodW50ZXIy"}',
+    '{"Authorization": "Basic YWJjZGVm"}',
+  ];
+
+  // Act
+  const results = texts.map((text) => holdsCredential(text, ""));
+
+  // Assert
+  assert.deepEqual(results, [true, true, true, true, false]);
+});

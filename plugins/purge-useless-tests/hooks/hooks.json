@@ -3,7 +3,7 @@
   "hooks": {
     "UserPromptExpansion": [
       {
-        "matcher": "^purge-useless-tests:(on|off)$",
+        "matcher": "^purge-useless-tests:(on|off|status)$",
         "hooks": [{ "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/cli.mjs\" hook", "timeout": 10 }]
       }
     ],

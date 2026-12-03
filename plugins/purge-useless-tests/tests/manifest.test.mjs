@@ -6,7 +6,7 @@ import { DEFAULTS } from "../lib/config.mjs";
 /** Reads a JSON file of the plugin. */
 const readJson = (path) => JSON.parse(readFileSync(new URL(`../${path}`, import.meta.url), "utf8"));
 
-test("hooks.json registers the five events, and the typed-command hook reaches the on and off commands only", () => {
+test("hooks.json registers the five events, and the typed-command hook reaches the on, off and status commands only", () => {
   // Arrange
   const { hooks } = readJson("hooks/hooks.json");
   const typed = new RegExp(hooks.UserPromptExpansion[0].matcher);
@@ -18,7 +18,7 @@ test("hooks.json registers the five events, and the typed-command hook reaches t
   // Assert
   assert.deepEqual(Object.keys(hooks).sort(), ["PostToolUse", "PostToolUseFailure", "PreToolUse", "Stop", "UserPromptExpansion"]);
   assert.equal(hooks.UserPromptExpansion.length, 1);
-  assert.deepEqual(matched, ["purge-useless-tests:on", "purge-useless-tests:off"]);
+  assert.deepEqual(matched, ["purge-useless-tests:on", "purge-useless-tests:off", "purge-useless-tests:status"]);
 });
 
 test("each hook matches the tools it records or guards: Bash and PowerShell for the guard, the four file tools for what Claude writes", () => {
@@ -106,5 +106,7 @@ test("the status command is allowed to run the plugin's own status script and no
     frontMatter.filter((line) => line.startsWith("allowed-tools:")),
     ['allowed-tools: Bash(node "${CLAUDE_PLUGIN_ROOT}/bin/cli.mjs" status *)'],
   );
-  assert.equal(lines.includes('node "${CLAUDE_PLUGIN_ROOT}/bin/cli.mjs" status --data "${CLAUDE_PLUGIN_DATA}" --project "${CLAUDE_PROJECT_DIR}"'), true);
+  assert.equal(lines.includes('node "${CLAUDE_PLUGIN_ROOT}/bin/cli.mjs" status --data "${CLAUDE_PLUGIN_DATA}"'), true);
+  // The project's folder name is the user's, so it is never written into the command line
+  assert.equal(text.includes("CLAUDE_PROJECT_DIR"), false);
 });

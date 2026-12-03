@@ -82,3 +82,39 @@ test("a kept file prints nothing", () => {
   // Assert
   assert.equal(text, "");
 });
+
+// Value: protects=the notice for a file that is still there and one that git could not answer for says both, in that order;
+//   fails_when=the two lists are joined wrongly, or the second is dropped when the first is not empty;
+//   why_new=each list is tested alone;
+//   seam=none;
+//   no_claim=the wording of the notice for each list alone
+test("the notice for files that are still there and files that git could not answer for says both", () => {
+  // Arrange
+  const paths = ["src/a.test.ts"];
+  const unchecked = ["src/b.test.ts"];
+
+  // Act
+  const text = message("PUT-STILL-THERE", { paths, unchecked });
+
+  // Assert
+  assert.match(text, /still present in the working tree or in git: src\/a\.test\.ts\. Nothing more is asked for these files; remove them yourself if you agree\. Also, the working copy of src\/b\.test\.ts is gone, but git gave no answer about its index/);
+});
+
+// Value: protects=the failure line says how many requests had gone out, in the plural, and leaves out the place when none is known;
+//   fails_when=the plural reads "1 requests was", or an empty place leaves a comma and a space in the line;
+//   why_new=only one request and a known place are tested;
+//   seam=none;
+//   no_claim=the stage and code wording
+test("the failure line counts two requests in the plural and has no place after the code when none is known", () => {
+  // Arrange
+  const known = { stage: "while asking the gateway and recording its answers", code: "ENOSPC", where: "lib/state.mjs:10:5", sent: 2 };
+  const unknown = { stage: "while reading the status", code: "unknown error", sent: 0 };
+
+  // Act
+  const plural = message("PUT-INTERNAL", known);
+  const unplaced = message("PUT-INTERNAL", unknown);
+
+  // Assert
+  assert.match(plural, /\(ENOSPC, lib\/state\.mjs:10:5\)\. 2 requests were already sent to the gateway, with the files in them; nothing was listed to Claude\./);
+  assert.match(unplaced, /\(unknown error\)\. Nothing was sent to the gateway and no file was listed\./);
+});

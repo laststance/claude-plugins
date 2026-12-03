@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -185,13 +185,34 @@ test("a helper that passes a title on to the runner is not a test", () => {
 
 test("a file in a language whose comments are not known is kept rather than guessed at", () => {
   // Arrange
-  const clojure = '; (test "x")\n(test "x")';
+  const racket = '; (test "x")\n(test "x")';
 
   // Act
-  const result = hasTestCase(clojure, ".clj");
+  const result = hasTestCase(racket, ".rkt");
 
   // Assert
   assert.equal(result, false);
+});
+
+test("a test case written in a comment of a Clojure, Erlang, Haskell, OCaml or Visual Basic file is not one, and one written in code is", () => {
+  // Arrange
+  const commented = [
+    ['; (test "x")\n(def x 1)', ".clj"],
+    ['% it "x"\nok.', ".erl"],
+    ['-- it "x"\nmain = 1', ".hs"],
+    ['{- it "x" -}\nmain = 1', ".elm"],
+    ['(* it "x" *)\nlet a = 1', ".ml"],
+    ["' it \"x\"\nDim a", ".vb"],
+  ];
+  const real = [['(test "x")', ".clj"], ['it "x"', ".hs"]];
+
+  // Act
+  const fromComments = commented.map(([text, extension]) => hasTestCase(text, extension));
+  const fromCode = real.map(([text, extension]) => hasTestCase(text, extension));
+
+  // Assert
+  assert.deepEqual(fromComments, [false, false, false, false, false, false]);
+  assert.deepEqual(fromCode, [true, true]);
 });
 
 test("a Python test that imports a name from a package gets no local file with that name", () => {
@@ -326,7 +347,7 @@ test("when more files were written than can be read, no answer is given and the 
   assert.deepEqual(result, { status: "unchecked" });
 });
 
-test("bytes are plain text only when they are UTF-8 throughout: a byte order mark and accents are, a NUL byte, UTF-16 and Latin-1 are not", () => {
+test("bytes are plain text only when they are UTF-8 throughout: a byte order mark, accents and a replacement sign the author wrote are, a NUL byte, UTF-16 and Latin-1 are not", () => {
   // Arrange
   const bytes = [
     Buffer.from("export const a = 1;\n"),
@@ -339,10 +360,10 @@ test("bytes are plain text only when they are UTF-8 throughout: a byte order mar
   ];
 
   // Act
-  const results = bytes.map((value) => isPlainText(value, value.toString("utf8")));
+  const results = bytes.map((value) => isPlainText(value));
 
   // Assert
-  assert.deepEqual(results, [true, true, false, false, false, false, false]);
+  assert.deepEqual(results, [true, true, false, false, false, false, true]);
 });
 
 test("code under test that is not plain UTF-8 text is never read as the code under test", () => {
@@ -633,4 +654,68 @@ test("a TypeScript source imported under its JavaScript name is the code under t
 
   // Assert
   assert.deepEqual(subject, { status: "found", path: "src/foo.ts", text: "export const from = 'ts';\n" });
+});
+
+// Value: protects=a Go test file with TestMain or init is reported as the setup of its package, and a file with neither is not;
+//   fails_when=TestMain and init are dropped with the other test entries, and the file that sets up every test of its package is listed for deletion;
+//   why_new=declaredNames drops names that start like a test entry, which includes TestMain;
+//   seam=none;
+//   no_claim=the setup of other languages
+test("a Go test file with TestMain or init is the setup of its package, and a plain one is not", () => {
+  // Arrange
+  const root = project({ "pkg/a_test.go": "", "pkg/b_test.go": "", "pkg/c_test.go": "" });
+  const withMain = 'package pkg\n\nfunc TestMain(m *testing.M) { os.Exit(m.Run()) }\n\nfunc TestA(t *testing.T) {}\n';
+  const withInit = 'package pkg\n\nfunc init() { setup() }\n\nfunc TestB(t *testing.T) {}\n';
+  const plain = "package pkg\n\nfunc TestC(t *testing.T) {}\n";
+
+  // Act
+  const results = [
+    findUserOf(root, "pkg/a_test.go", withMain, ["pkg/a_test.go"]),
+    findUserOf(root, "pkg/b_test.go", withInit, ["pkg/b_test.go"]),
+    findUserOf(root, "pkg/c_test.go", plain, ["pkg/c_test.go"]),
+  ];
+
+  // Assert
+  assert.deepEqual(results, [{ status: "package-setup" }, { status: "package-setup" }, { status: "unused" }]);
+});
+
+// Value: protects=a source file of the session that is too large to read, or is a link, or cannot be read, may use the test file, so no answer is given;
+//   fails_when=such a file is skipped as if it did not exist, and the search ends with unused;
+//   why_new=the existing unchecked test is about the number and the total size of the files;
+//   seam=none;
+//   no_claim=a consumer that is read and does not use the file
+test("a source file that is too large, a link, or unreadable gives no answer about who uses the test file", { skip: process.getuid?.() === 0 ? "root can read anything" : false }, () => {
+  // Arrange
+  const root = project({ "src/a.test.ts": "", "src/big.ts": `// ${"x".repeat(60)}\n`.repeat(20000), "src/real.ts": "export const x = 1;\n", "src/locked.ts": "export const y = 1;\n" });
+  symlinkSync(join(root, "src/real.ts"), join(root, "src/linked.ts"));
+  chmodSync(join(root, "src/locked.ts"), 0o000);
+  const testText = "export const sampleRows = [1];\n";
+
+  // Act
+  const results = ["src/big.ts", "src/linked.ts", "src/locked.ts", "src/real.ts"].map((path) => findUserOf(root, "src/a.test.ts", testText, [path]));
+  chmodSync(join(root, "src/locked.ts"), 0o644);
+
+  // Assert
+  assert.deepEqual(results, [{ status: "unchecked" }, { status: "unchecked" }, { status: "unchecked" }, { status: "unused" }]);
+});
+
+// Value: protects=a Ruby test that requires its subject with require_relative gets that file as the code under test, not a namesake beside it;
+//   fails_when=require_relative is no longer read as an import, and the decoy next to the test is judged as the code under test;
+//   why_new=the import reader has no Ruby row, and it now reads code only;
+//   seam=none;
+//   no_claim=require with a load path, which needs the project's own setup
+test("a Ruby test that requires its subject with require_relative gets that file as the code under test, not a namesake beside it", () => {
+  // Arrange
+  const root = project({
+    "lib/parser.rb": "def parse(text)\n  text.split\nend\n",
+    "spec/parser.rb": "# a decoy next to the test\n",
+    "spec/parser_spec.rb": "",
+  });
+  const testText = "require_relative '../lib/parser'\nRSpec.describe 'parse' do\n  it('splits') { expect(parse('a b')).to eq(%w[a b]) }\nend\n";
+
+  // Act
+  const subject = findSubject(root, "spec/parser_spec.rb", testText, []);
+
+  // Assert
+  assert.deepEqual(subject, { status: "found", path: "lib/parser.rb", text: "def parse(text)\n  text.split\nend\n" });
 });

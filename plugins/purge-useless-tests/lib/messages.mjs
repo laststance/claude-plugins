@@ -6,6 +6,7 @@ export const MESSAGES_URL = "https://github.com/laststance/claude-plugins/tree/m
 /** The commands with which the user turns a project on and off, as Claude Code names them. */
 export const ON_COMMAND = "purge-useless-tests:on";
 export const OFF_COMMAND = "purge-useless-tests:off";
+export const STATUS_COMMAND = "purge-useless-tests:status";
 
 /** What each purge question means, in the words shown beside a listed file. */
 const REASONS = Object.freeze({

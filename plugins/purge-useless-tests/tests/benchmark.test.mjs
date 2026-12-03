@@ -115,3 +115,25 @@ test("the benchmark runs when it is started through a link or a path with spaces
   // Assert
   assert.equal(run.stdout.trim().split("\n").at(-1), "dry run: no request was sent");
 });
+
+// Value: protects=--models=a/x,b/y is read as the list it names, and a bad list in that form or next to --smoke stops the run, so no run is widened to the nine default models;
+//   fails_when=only the separate-argument form is read, and the equals form is ignored in silence, so a dry run lists nine models and a real run sends 63 requests;
+//   why_new=the tests give --models as a separate argument only, and --smoke is run with a good list only;
+//   seam=none;
+//   no_claim=the requests of a real run (a dry run sends none)
+test("--models=a/x,b/y lists exactly the models given, and a bad list in that form or beside --smoke stops the benchmark", () => {
+  // Arrange
+  const script = fileURLToPath(new URL("../benchmark/run.mjs", import.meta.url));
+  const run = (...args) => spawnSync(process.execPath, [script, "--dry-run", ...args], { encoding: "utf8", env: { PATH: process.env.PATH } });
+
+  // Act
+  const given = run("--models=a/x,b/y");
+  const empty = run("--models=");
+  const withEmptyEntry = run("--models=a/x,,b/y");
+  const smokeWithBadList = run("--smoke", "--models=");
+
+  // Assert
+  assert.equal(given.stdout.split("\n")[2], "models: a/x, b/y");
+  assert.deepEqual([empty.status, withEmptyEntry.status, smokeWithBadList.status], [2, 2, 2]);
+  assert.equal(empty.stdout + withEmptyEntry.stdout + smokeWithBadList.stdout, "");
+});

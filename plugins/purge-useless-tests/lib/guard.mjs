@@ -36,6 +36,24 @@ const EVALUATORS = new Set(["eval", "invoke-expression", "iex"]);
 const INTERPRETER = /^(?:node(?:js)?|bun|deno|tsx|python[\d.]*|ruby|perl|php|lua|osascript|pwsh|powershell|cmd)$/;
 
 /**
+ * Programs that only take their words as text, or as files to read, and never run one: `git commit -m`,
+ * `gh pr create --body`, `grep`, `echo`. Any other program may run a word it is given (`ssh host claude`,
+ * `tmux new 'claude'`, `docker run image claude`, `find -exec claude`, `parallel claude`), so a later word that
+ * names Claude Code makes it a start.
+ */
+const TEXT_ONLY = new Set([
+  ...["git", "gh", "glab", "grep", "egrep", "fgrep", "rg", "ag", "ack", "echo", "printf", "cat", "tee", "head", "tail", "less", "more"],
+  ...["ls", "cp", "mv", "rm", "touch", "mkdir", "jq", "wc", "sort", "uniq", "diff", "cut", "tr", "curl", "wget", "open", "pbcopy", "pbpaste"],
+  ...["test", "[", "true", "false", "read", "export", "cd", "pwd", "basename", "dirname", "realpath", "stat", "file", "which", "type", "date", "sleep"],
+]);
+
+/** A Windows path to `claude`, as an unquoted word of PowerShell: its backslashes are not the escapes a shell would read. */
+const CLAUDE_WINDOWS_PATH = /\\claude(?:-code)?(?:\.(?:exe|cmd|bat|ps1))?(?![\w-])/i;
+
+/** Most words one simple command may have before it is read as a start: a longer one is refused. */
+const MAX_WORDS = 400;
+
+/**
  * Reads quoted text inside double quotes, running the substitutions it holds.
  *
  * @param text - The command.
@@ -61,6 +79,9 @@ function readDoubleQuoted(text, from, commands) {
         out += character;
         index += 1;
       }
+    } else if (character === "$" && text.startsWith("$((", index)) {
+      index = readArithmetic(text, index + 3, commands);
+      out += "$(())";
     } else if (character === "$" && text[index + 1] === "(") {
       index = readCommands(text, index + 2, ")", commands);
       out += "$()";
@@ -157,6 +178,38 @@ function readHeredocOperator(text, from) {
 }
 
 /**
+ * Reads an arithmetic expression, `((...))` or `$((...))`, where `<<` is a shift and not a here-document.
+ *
+ * @param text - The command.
+ * @param from - Index just after the opening `((`.
+ * @param commands - Receives the commands that `$(...)` inside the expression runs, and the expression itself
+ *   as one command, so that text which is really a subshell (`$((claude -p x))`) is still read as one.
+ * @returns The index just after the closing `))`.
+ * @throws SyntaxError when the expression never closes.
+ */
+function readArithmetic(text, from, commands) {
+  let depth = 0;
+  let index = from;
+  while (index < text.length) {
+    if (text.startsWith("$(", index) && !text.startsWith("$((", index)) {
+      index = readCommands(text, index + 2, ")", commands);
+    } else if (text[index] === "(") {
+      depth += 1;
+      index += 1;
+    } else if (text[index] === ")") {
+      if (depth === 0) {
+        if (text[index + 1] !== ")") throw new SyntaxError("an arithmetic expression never closes");
+        commands.push(text.slice(from, index).trim().split(/\s+/).filter(Boolean));
+        return index + 2;
+      }
+      depth -= 1;
+      index += 1;
+    } else index += 1;
+  }
+  throw new SyntaxError("an arithmetic expression never closes");
+}
+
+/**
  * Reads shell text up to a closing character, collecting every simple command in it.
  *
  * Exists so the guard can tell a program that is run from a word that is only written: quoted text,
@@ -214,6 +267,10 @@ function readCommands(text, start, closer, commands) {
       word += quoted.text;
       isWord = true;
       index = quoted.end;
+    } else if (character === "$" && text.startsWith("$((", index)) {
+      index = readArithmetic(text, index + 3, commands);
+      word += "$(())";
+      isWord = true;
     } else if (character === "$" && text[index + 1] === "(") {
       // What a substitution prints is not known here: its place in the word is marked
       index = readCommands(text, index + 2, ")", commands);
@@ -233,6 +290,9 @@ function readCommands(text, start, closer, commands) {
     } else if (character === ";" || character === "&" || character === "|") {
       endCommand();
       index += 1;
+    } else if (character === "(" && !isWord && words.length === 0 && text.startsWith("((", index)) {
+      // `(( x << 2 ))` at the start of a command is arithmetic, which has no here-documents
+      index = readArithmetic(text, index + 2, commands);
     } else if (character === "(") {
       endCommand();
       depth += 1;
@@ -245,7 +305,11 @@ function readCommands(text, start, closer, commands) {
       // A comment runs to the end of the line
       const end = text.indexOf("\n", index);
       index = end === -1 ? text.length : end;
-    } else if (character === "<" && text.startsWith("<<", index) && text[index + 2] !== "<") {
+    } else if (character === "<" && text.startsWith("<<<", index)) {
+      // A here-string hands one word to the command; it opens no here-document
+      endWord();
+      index += 3;
+    } else if (character === "<" && text.startsWith("<<", index)) {
       endWord();
       const operator = readHeredocOperator(text, index);
       heredocs.push(operator.heredoc);
@@ -320,10 +384,15 @@ function stringStartsTheProgram(text) {
  * `claude` as text (`git commit -m`, `grep`, `gh pr create`) does not run it.
  *
  * @param words - The command's words with quotes removed.
- * @param raw - The text the words came from, for a shell that reads its script from what is sent into it.
+ * @param raw - The text the words came from, for a program that reads its script from what is sent into it.
+ * @param mayHandOver - False for a command met while scanning the words a runner hands over: that scan
+ *   already tries every later word as a start, so a runner met there need not try them again (which
+ *   would make the work grow as 2 to the number of runner words).
  * @returns True when the command could start Claude Code or the plugin's script.
  */
-function startsTheProgram(words, raw) {
+function startsTheProgram(words, raw, mayHandOver = true) {
+  // A command this long is not one anybody types by hand: judged by the strict rule
+  if (words.length > MAX_WORDS) return true;
   let index = 0;
   while (index < words.length) {
     const word = words[index];
@@ -341,18 +410,25 @@ function startsTheProgram(words, raw) {
   if (CLAUDE_NAME.test(name) || name === "cli.mjs") return true;
   const later = words.slice(index + 1);
   if (EVALUATORS.has(name)) return later.some(stringStartsTheProgram);
+  // With no string and no script file, a shell or an interpreter runs whatever is sent into it (a here-document, a pipe)
+  const readsInput = later.every((word) => word.startsWith("-")) || later.includes("-s");
   if (SHELLS.has(name)) {
     const at = later.findIndex((word) => /^-[A-Za-z]*c[A-Za-z]*$/.test(word));
     if (at !== -1) return later.slice(at + 1).some(stringStartsTheProgram);
-    // With no string and no script file, the shell runs whatever is sent into it
-    const readsInput = later.every((word) => word.startsWith("-")) || later.includes("-s");
     return readsInput && ANYWHERE.test(raw);
   }
   // `command -v claude` looks a program up; it does not run it
   if (name === "command" && /^-[vV]$/.test(later[0] ?? "")) return false;
-  if (RUNNERS.has(name)) return later.some((_, from) => startsTheProgram(later.slice(from), raw));
-  if (INTERPRETER.test(name)) return later.some((word) => namesTheProgram(word) || CLAUDE_IN_CODE.test(word));
-  return false;
+  if (RUNNERS.has(name)) return mayHandOver && later.some((_, from) => startsTheProgram(later.slice(from), raw, false));
+  if (INTERPRETER.test(name)) {
+    if (later.some((word) => namesTheProgram(word) || CLAUDE_IN_CODE.test(word))) return true;
+    return readsInput && ANYWHERE.test(raw);
+  }
+  // A git alias that starts with `!` runs a command
+  if (name === "git") return later.some((word) => /^alias\./i.test(word) && CLAUDE_IN_CODE.test(word));
+  if (TEXT_ONLY.has(name)) return false;
+  // Any other program may run a word it is given
+  return later.some((word) => namesTheProgram(word) || CLAUDE_IN_CODE.test(word));
 }
 
 /**
@@ -381,6 +457,8 @@ export function isForgery(command) {
   if (NAMES_THE_RECORDS.test(command)) return true;
   if (!TYPES_THE_COMMAND.test(command)) return false;
   if (WRITES_THE_EVENT.test(command)) return true;
+  // The reader takes the backslashes of an unquoted Windows path for escapes, which loses the program's name
+  if (CLAUDE_WINDOWS_PATH.test(command)) return true;
   // Text that is not shell this code can read is judged there by the wider rule
   return stringStartsTheProgram(command);
 }

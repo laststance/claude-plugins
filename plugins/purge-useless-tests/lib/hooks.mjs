@@ -6,7 +6,7 @@ import { INPUT_BUDGET_CHARS, MAX_FILE_BYTES, findSubject, findUserOf, hasTestCas
 import { gitIgnored, gitTracks } from "./git.mjs";
 import { isForgery } from "./guard.mjs";
 import { QUESTIONS, QUESTION_CHARS, QUESTION_SET_HASH, buildInput, judge, validScores } from "./judge.mjs";
-import { OFF_COMMAND, ON_COMMAND, message } from "./messages.mjs";
+import { OFF_COMMAND, ON_COMMAND, STATUS_COMMAND, message } from "./messages.mjs";
 import { holdsCredential } from "./secrets.mjs";
 import {
   appendEvent,
@@ -33,6 +33,12 @@ const REQUEST_TIMEOUT_MS = 5000;
 /** Time allowed for all judge requests of one turn end. */
 const TURN_TIMEOUT_MS = 30000;
 /**
+ * Time one turn end may spend waiting for git to say which files are ignored. Git is asked in the
+ * hook's own thread, so a git that hangs would otherwise hold the whole turn end, and its lock, for
+ * up to a timeout per file. Past it git is treated as unable to answer, and the files are kept.
+ */
+const GIT_BUDGET_MS = 10000;
+/**
  * Reasons for keeping a file that stay true of the same bytes. A file kept for one of them is named
  * in `PUT-SKIPPED` once per version of its content, not at every later turn end. The other reasons
  * (a change while the check ran, a user who turned the plugin off, git that could not answer) are
@@ -49,6 +55,7 @@ const LASTING_SKIPS = new Set([
   "ignored by git",
   "an earlier write did not finish",
   "another file uses something defined in it",
+  "it holds the setup of every test in its package",
 ]);
 
 /**
@@ -176,7 +183,8 @@ function insideNestedRepository(root, path) {
 }
 
 /**
- * Turns the plugin on or off for the project, when the user types the command for it.
+ * Turns the plugin on or off for the project, when the user types the command for it, and answers
+ * the typed status command.
  *
  * Exists because sending code needs the user's own word. Claude Code raises this event for a
  * command the person typed and not for one Claude invokes, so neither the agent nor anything
@@ -191,8 +199,11 @@ function insideNestedRepository(root, path) {
 export function onUserPromptExpansion(event, env) {
   const isTyped = event.expansion_type === "slash_command" && event.command_source === "plugin" && event.agent_id === undefined;
   const isOn = event.command_name === ON_COMMAND;
+  const isStatus = event.command_name === STATUS_COMMAND;
   // Another plugin's or another source's command of the same name is not this one
-  if (!isTyped || (!isOn && event.command_name !== OFF_COMMAND)) return null;
+  if (!isTyped || (!isOn && !isStatus && event.command_name !== OFF_COMMAND)) return null;
+  // The status is answered here, where Claude Code names the project and nothing has to be put into a shell command line
+  if (isStatus) return { continue: false, stopReason: status(env, event.cwd ?? process.cwd()) };
   const { root, dir } = contextOf(event, env);
   if (isOn) turnOn(dir, root);
   else turnOff(dir, root);
@@ -210,7 +221,6 @@ export function onUserPromptExpansion(event, env) {
  * @returns Hook output that denies the call, or null to let it through.
  */
 export function onPreToolUse(event, env) {
-  const { root, dir, logFile, prompt } = contextOf(event, env);
   const deny = {
     hookSpecificOutput: {
       hookEventName: "PreToolUse",
@@ -219,8 +229,10 @@ export function onPreToolUse(event, env) {
     },
   };
   const command = event.tool_input?.command;
-  // Only the user turns the plugin on: not a shell command that types it, or that writes the record
+  // Only the user turns the plugin on: not a shell command that types it, or that writes the record.
+  // Judged before the data directory is looked for, so a plugin that cannot find its records still keeps the guard
   if (typeof command === "string") return isForgery(command) ? deny : null;
+  const { root, dir, logFile, prompt } = contextOf(event, env);
   const target = targetOf(event, root);
   if (target === null) return null;
   // The same for file tools, whatever letter case or link leads to the records
@@ -307,19 +319,28 @@ export function onPostToolUseFailure(event, env) {
  * @param limit - Most tasks running at once.
  * @param task - Async function per input.
  * @returns Results in input order.
+ * @throws The first failure of a task, once every task that had started has settled and no new one has been taken
+ *   (a worker still sending a file must not outlive the lock of the turn end that started it).
  */
 async function pool(items, limit, task) {
   const results = new Array(items.length);
   let next = 0;
+  let failure = null;
   const worker = async () => {
-    // Each worker takes the next unclaimed input until none are left
-    while (next < items.length) {
+    // Each worker takes the next unclaimed input until none are left, or until one has failed
+    while (failure === null && next < items.length) {
       const index = next;
       next += 1;
-      results[index] = await task(items[index]);
+      try {
+        results[index] = await task(items[index]);
+      } catch (error) {
+        failure ??= { error };
+      }
     }
   };
+  // Workers never reject: the others are waited for before a failure is raised
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  if (failure !== null) throw failure.error;
   return results;
 }
 
@@ -439,28 +460,26 @@ async function checkTurn(event, env, canRequest, { root, dir, sessionId, logFile
   const created = [...view.files.values()].filter((file) => file.created && !file.sentBack && isTestPath(file.path));
   // Files that cannot be shown to be Claude's own because an earlier write of theirs never finished.
   // One that is not on disk (the user refused the write) has nothing to name
-  const unfinished = [...view.files.values()]
-    .filter(
-      (file) =>
-        file.unfinished &&
-        !file.created &&
-        !file.foreign &&
-        !file.gone &&
-        !file.sentBack &&
-        file.firstExisted === false &&
-        isTestPath(file.path) &&
-        !project.keep.some((glob) => matchesGlob(glob, file.path)),
-    )
-    .map((file) => ({ file, now: fingerprint(join(root, file.path)) }))
-    .filter(({ now }) => now.exists);
-  if (created.length === 0 && unfinished.length === 0) return finish("no new test file", null);
-  // What a notice counts: the files that wait for a check, whichever way they got here
-  const waiting = created.length + unfinished.length;
+  const unfinishedFiles = [...view.files.values()].filter(
+    (file) =>
+      file.unfinished &&
+      !file.created &&
+      !file.foreign &&
+      !file.gone &&
+      !file.sentBack &&
+      file.firstExisted === false &&
+      isTestPath(file.path) &&
+      !project.keep.some((glob) => matchesGlob(glob, file.path)),
+  );
+  if (created.length === 0 && unfinishedFiles.length === 0) return finish("no new test file", null);
+  // What the notices before a check count: the files that would be examined. A file named for an
+  // unfinished write is never examined, so it is not counted
+  const waiting = created.length;
 
   const once = (name) => claimOnce(dir, `${projectHash(root)}-${safeSession}-${name}`);
   if (consent === "none") {
-    // Never turned on: nothing is sent; said once per project
-    const first = claimOnce(dir, `${projectHash(root)}-not-enabled`);
+    // Never turned on: nothing is sent; said once per project, and only when a file would have been examined
+    const first = waiting > 0 && claimOnce(dir, `${projectHash(root)}-not-enabled`);
     return finish("project not turned on", first ? say(message("PUT-NOT-ENABLED", { count: waiting })) : null);
   }
   if (consent !== "on") {
@@ -480,7 +499,7 @@ async function checkTurn(event, env, canRequest, { root, dir, sessionId, logFile
     return finish("gateway override refused", say(message("PUT-CONFIG", { detail: `${GATEWAY_URL_ENV} is honoured for a loopback address only, found ${gateway.ignoredOverride}` })));
   }
   if (!gateway.loopback && options.key === "") {
-    const first = claimOnce(dir, `${projectHash(root)}-${safeSession}-no-key`);
+    const first = waiting > 0 && claimOnce(dir, `${projectHash(root)}-${safeSession}-no-key`);
     return finish("no gateway key", first ? say(message("PUT-NO-KEY", { count: waiting })) : null);
   }
   if (!canRequest) return finish("Node.js too old", once("node") ? say(message("PUT-NODE", { version: process.versions.node })) : null);
@@ -538,7 +557,7 @@ async function checkTurn(event, env, canRequest, { root, dir, sessionId, logFile
     }
     const text = now.bytes.toString("utf8");
     // Text in another encoding cannot be scanned reliably: kept, never sent
-    if (!isPlainText(now.bytes, text)) {
+    if (!isPlainText(now.bytes)) {
       skip(file, "not plain UTF-8 text");
       continue;
     }
@@ -562,6 +581,18 @@ async function checkTurn(event, env, canRequest, { root, dir, sessionId, logFile
       skip(file, "inside a nested repository");
       continue;
     }
+    // A helper, a type or a fixture that another file of this session uses would be deleted with the
+    // file, and that file would stop working: a file that is trivial as a test stays. Asked before
+    // anything is sent, so a file that is kept for it is not uploaded for a verdict that cannot be used
+    const user = findUserOf(root, file.path, text, sessionPaths);
+    if (user.status !== "unused") {
+      const reasons = {
+        used: "another file uses something defined in it",
+        "package-setup": "it holds the setup of every test in its package",
+      };
+      skip(file, reasons[user.status] ?? "could not check whether another file uses it");
+      continue;
+    }
     const input = buildInput(file.path, text, subject.path, subject.text);
     if (input.length + QUESTION_CHARS > INPUT_BUDGET_CHARS) {
       skip(file, "too large to send");
@@ -574,10 +605,24 @@ async function checkTurn(event, env, canRequest, { root, dir, sessionId, logFile
     }
     examined.push({ file, absolute, input, text, sha: now.sha, subject, subjectSha: sha256(subject.text) });
   }
-  // A file whose earlier write never finished cannot be shown to be Claude's own: kept, and named once
-  for (const { file, now } of unfinished) skip(file, "an earlier write did not finish", "tried", now.sha);
+  // A file whose earlier write never finished cannot be shown to be Claude's own: kept, and named
+  // once. Read only after the checks above, at most as many as a turn examines, and only its hash is kept
+  for (const file of unfinishedFiles.slice(0, MAX_FILES_PER_TURN)) {
+    const now = fingerprint(join(root, file.path));
+    // One that is not on disk (the user refused the write) has nothing to name
+    if (now.exists) skip(file, "an earlier write did not finish", "tried", now.sha);
+  }
+  // Git is asked in this thread: its waits are added up, and past the budget it counts as unable to answer
+  let spentOnGit = 0;
+  const askGit = (paths) => {
+    if (spentOnGit >= GIT_BUDGET_MS) return null;
+    const started = Date.now();
+    const answer = gitIgnored(root, paths);
+    spentOnGit += Date.now() - started;
+    return answer;
+  };
   // A file git ignores is one its author keeps to this machine: local settings, generated code
-  const ignored = gitIgnored(root, examined.flatMap((entry) => [entry.file.path, entry.subject.path]));
+  const ignored = askGit(examined.flatMap((entry) => [entry.file.path, entry.subject.path]));
   const candidates = [];
   for (const entry of examined) {
     if (ignored === null) skip(entry.file, "git could not say whether it is ignored");
@@ -610,13 +655,18 @@ async function checkTurn(event, env, canRequest, { root, dir, sessionId, logFile
     }
     // The ignore rules may have changed since the check before the requests began (a request earlier
     // in this turn end, or a long wait for a free slot): asked again for this one file, right before it is sent
-    const ignoredNow = gitIgnored(root, [candidate.file.path, candidate.subject.path]);
+    const ignoredNow = askGit([candidate.file.path, candidate.subject.path]);
     if (ignoredNow === null) {
       skip(candidate.file, "git could not say whether it is ignored");
       return null;
     }
     if (ignoredNow.has(candidate.file.path) || ignoredNow.has(candidate.subject.path)) {
       skip(candidate.file, "ignored by git");
+      return null;
+    }
+    // Git was asked in this thread, so the user's word may have changed while it ran: asked again, right before the send
+    if (!stillAllowed(candidate.file.path)) {
+      skip(candidate.file, "turned off or protected during the check");
       return null;
     }
     const { url, token } = gateway;
@@ -672,13 +722,6 @@ async function checkTurn(event, env, canRequest, { root, dir, sessionId, logFile
     }
     if (!stillAllowed(entry.file.path)) {
       skip(entry.file, "turned off or protected during the check");
-      continue;
-    }
-    // A helper, a type or a fixture that another file of this session uses would be deleted with
-    // the file, and that file would stop working: a file that is trivial as a test stays
-    const user = findUserOf(root, entry.file.path, entry.text, sessionPaths);
-    if (user.status !== "unused") {
-      skip(entry.file, user.status === "used" ? "another file uses something defined in it" : "too many files written to check whether another one uses it");
       continue;
     }
     items.push({ path: entry.file.path, sha: entry.sha, question, score });

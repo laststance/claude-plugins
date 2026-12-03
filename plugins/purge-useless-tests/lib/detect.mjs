@@ -40,8 +40,12 @@ const SLASH_COMMENTS = new Set([
   ...LANGUAGES[0],
   ...LANGUAGES[1],
   ...LANGUAGES[2],
-  ...[".go", ".rs", ".swift", ".cs", ".php", ".dart", ".zig", ".sol"],
+  ...[".go", ".rs", ".swift", ".cs", ".fs", ".php", ".dart", ".zig", ".sol"],
 ]);
+/** Languages whose comments start with `--`: Lua, Haskell, Elm. */
+const DASH_COMMENTS = new Set([".lua", ".hs", ".elm"]);
+/** Languages whose comments start with `;`: Clojure. */
+const SEMICOLON_COMMENTS = new Set([".clj", ".cljs", ".cljc"]);
 /** Languages whose comments start with `#`. */
 const HASH_COMMENTS = new Set([".py", ".rb", ".pl", ".pm", ".ex", ".exs", ".cr", ".nim", ".jl", ".r", ".sh", ".bash", ".zsh", ".ps1"]);
 /** Languages in which `'` opens a text of any length; elsewhere it holds one character. */
@@ -298,8 +302,14 @@ function endOfRegex(text, from) {
 function codeOnly(text, extension, texts = null) {
   const hasSlash = SLASH_COMMENTS.has(extension);
   const hasHash = HASH_COMMENTS.has(extension);
-  const hasDash = extension === ".lua";
-  if (!hasSlash && !hasHash && !hasDash) return "";
+  const hasDash = DASH_COMMENTS.has(extension);
+  const hasSemicolon = SEMICOLON_COMMENTS.has(extension);
+  // Erlang `%`, Visual Basic `'`, and the block comments of Haskell and Elm `{- -}` and of OCaml and F# `(* *)`
+  const hasPercent = extension === ".erl";
+  const hasApostrophe = extension === ".vb";
+  const hasBraceBlock = extension === ".hs" || extension === ".elm";
+  const hasParenBlock = extension === ".ml" || extension === ".fs";
+  if (!hasSlash && !hasHash && !hasDash && !hasSemicolon && !hasPercent && !hasApostrophe && !hasParenBlock) return "";
   const isScript = LANGUAGES[0].includes(extension);
   const isLong = LONG_TEXT.has(extension);
   const endOfLine = (from) => (text.indexOf("\n", from) === -1 ? text.length : text.indexOf("\n", from));
@@ -310,8 +320,11 @@ function codeOnly(text, extension, texts = null) {
     const character = text[index];
     if (hasSlash && text.startsWith("//", index)) index = endOfLine(index);
     else if (hasSlash && text.startsWith("/*", index)) index = after(text.indexOf("*/", index + 2), 2);
-    else if (hasDash && text.startsWith("--[[", index)) index = after(text.indexOf("]]", index + 4), 2);
+    else if (extension === ".lua" && text.startsWith("--[[", index)) index = after(text.indexOf("]]", index + 4), 2);
+    else if (hasBraceBlock && text.startsWith("{-", index)) index = after(text.indexOf("-}", index + 2), 2);
+    else if (hasParenBlock && text.startsWith("(*", index)) index = after(text.indexOf("*)", index + 2), 2);
     else if (hasDash && text.startsWith("--", index)) index = endOfLine(index);
+    else if ((hasSemicolon && character === ";") || (hasPercent && character === "%") || (hasApostrophe && character === "'")) index = endOfLine(index);
     else if (hasHash && character === "#") index = endOfLine(index);
     else if (hasHash || extension === ".php") {
       // A here-document: lines of text up to the line that repeats its name
@@ -467,25 +480,32 @@ function subjectsIn(directory, base, preferredExtension, importedName = "") {
 }
 
 /**
- * Says whether the bytes of a file are plain text in UTF-8: no NUL byte, and nothing that decoding
- * had to replace.
+ * Says whether the bytes of a file are plain text in UTF-8: no NUL byte, and no sequence that is
+ * not valid UTF-8.
  *
  * Exists because the scans that run before a request read UTF-8 text. A file in another encoding
  * (UTF-16, Latin-1) cannot be scanned reliably, so it is kept and never sent. Called by
  * {@link readRegularFile} for the code under test and by `onStop` for the test file.
  *
  * @param bytes - The file's bytes.
- * @param text - The same bytes decoded as UTF-8.
- * @returns True for a file that is UTF-8 text throughout.
+ * @returns True for a file that is UTF-8 text throughout. A replacement character the author wrote
+ *   is valid text; one that decoding had to put in place of invalid bytes is not.
  *
  * @example
  * ```js
- * isPlainText(Buffer.from("café"), "café"); // true
- * isPlainText(Buffer.from("ab", "utf16le"), Buffer.from("ab", "utf16le").toString("utf8")); // false
+ * isPlainText(Buffer.from("café")); // true
+ * isPlainText(Buffer.from("ab", "utf16le")); // false
  * ```
  */
-export function isPlainText(bytes, text) {
-  return !bytes.includes(0) && !text.includes("�");
+export function isPlainText(bytes) {
+  if (bytes.includes(0)) return false;
+  try {
+    // Strict: an invalid sequence throws, and a valid U+FFFD that the author wrote is not taken for one
+    new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -512,10 +532,9 @@ function readRegularFile(real) {
     const now = lstatSync(real);
     // The path must still lead, through no link, to the very file that was read
     if (realpathSync(real) !== real || now.ino !== opened.ino || now.dev !== opened.dev) return { status: "none" };
-    const text = bytes.toString("utf8");
     // Text in another encoding is not read, and not sent
-    if (!isPlainText(bytes, text)) return { status: "not-text" };
-    return { status: "found", text };
+    if (!isPlainText(bytes)) return { status: "not-text" };
+    return { status: "found", text: bytes.toString("utf8") };
   } catch {
     return { status: "none" };
   } finally {
@@ -753,8 +772,9 @@ function importsFile(userText, userPath, targetPath, root) {
  * @param testPath - Project-relative path of the test file about to be listed.
  * @param testText - Its contents.
  * @param otherPaths - Project-relative paths the agent wrote in this session.
- * @returns `{status: "used", by}` with the path of a user; `{status: "unused"}`; or
- *   `{status: "unchecked"}` when more files than the limit would have to be read.
+ * @returns `{status: "used", by}` with the path of a user; `{status: "package-setup"}` for a Go
+ *   file with `TestMain` or `init`; `{status: "unused"}`; or `{status: "unchecked"}` when more files
+ *   than the limit would have to be read, or a file that may use it cannot be read.
  */
 export function findUserOf(root, testPath, testText, otherPaths) {
   const names = declaredNames(testText, extname(testPath));
@@ -762,6 +782,8 @@ export function findUserOf(root, testPath, testText, otherPaths) {
   const uses = escaped.length === 0 ? null : new RegExp(`(?<![\\w$])(?:${escaped.join("|")})(?![\\w$])`);
   // A Go helper is seen by the files of its own package, which is its own directory, and by no other
   const isGo = extname(testPath).toLowerCase() === ".go";
+  // `TestMain` and `init` of a Go test file run for every test of the package, with no call anyone could search for
+  if (isGo && /^func\s+(?:TestMain|init)\s*\(/m.test(codeOnly(testText, ".go"))) return { status: "package-setup" };
   let files = 0;
   let bytes = 0;
   for (const path of otherPaths) {
@@ -773,8 +795,10 @@ export function findUserOf(root, testPath, testText, otherPaths) {
       // Deleted since: nothing there to use anything
       continue;
     }
-    // A link, a directory or a file too large for the plugin to read is not looked into
-    if (!stats.isFile() || stats.size > MAX_FILE_BYTES) continue;
+    // A directory with a source name cannot use anything
+    if (stats.isDirectory()) continue;
+    // A link, a file too large for the plugin to read or another kind of file may use it, and is not looked into: no answer
+    if (!stats.isFile() || stats.size > MAX_FILE_BYTES) return { status: "unchecked" };
     files += 1;
     bytes += stats.size;
     // More to read than a turn end can afford: no answer, and the file stays
@@ -783,7 +807,8 @@ export function findUserOf(root, testPath, testText, otherPaths) {
     try {
       text = readFileSync(join(root, path), "utf8");
     } catch {
-      continue;
+      // It exists and could not be read: it may be a user
+      return { status: "unchecked" };
     }
     const isSeen = !isGo || dirname(path) === dirname(testPath);
     if ((isSeen && uses?.test(text)) || importsFile(text, path, testPath, root)) return { status: "used", by: path };
