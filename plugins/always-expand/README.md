@@ -25,7 +25,7 @@ From a shell:
 claude plugin install always-expand --marketplace laststance/claude-plugins
 ```
 
-Requires Claude Code 2.1.287 or later (tested with 2.1.334). Folding the rows when the mod is turned off needs 2.1.333.
+Requires Claude Code 2.1.333 or later (tested with 2.1.333, 2.1.334 and 2.1.335). Earlier versions neither tell a mod that it is being turned off nor let it save a record only while no other session has saved one since.
 
 ## Usage
 
@@ -43,11 +43,17 @@ When an organization's managed settings fix Verbose output, `/expand` says it co
 
 Turn the mod off in `/plugin` (or turn it off or uninstall it elsewhere and run `/reload-plugins`), and the rows `/expand` unfolded fold again. Verbose output is saved as off, and every session that has the mod loaded folds its own rows as it lets the mod go. Verbose output you turned on yourself in `/config` stays on, also after `/expand` folded it and turned it on again.
 
-- This needs Claude Code 2.1.333 or later. Earlier versions do not tell a mod that it is being turned off, and no version does when an organization's policy or a crash takes the mod away.
-- When Verbose output cannot be turned off (an organization's setting, or another mod keeps it on), a line in the transcript says so and why.
+- Claude Code does not tell a mod that it is being turned off when an organization's policy or a crash takes the mod away.
+- When Verbose output cannot be turned off (an organization's setting, another mod keeps it on, or Claude Code does not save the change), a line in the transcript says so and why, and turning the mod off the next time tries again.
 - A session also lets the mod go when the mod is turned off for one project only, or when `/cd` takes it to such a project. If you use the mod in some projects only, run `/expand` again where you want rows unfolded.
-- A mod turned off while no session has it loaded cannot undo anything, and neither can one turned off from a shell if you quit its sessions instead of running `/reload-plugins` in them. Run `/expand` first, or turn **Verbose output** off in `/config` afterwards. What you choose in `/config` while the mod is off is not seen: what `/expand` left to undo counts again when the mod is turned on.
+- A mod turned off while no session has it loaded cannot undo anything, and neither can one turned off from a shell if you quit its sessions instead of running `/reload-plugins` in them. Run `/expand` first, or turn **Verbose output** off in `/config` afterwards.
+- The mod sees what you choose in `/config` in every session that has it loaded, and every session sees it at once. It does not see a choice made where it is not running: while the mod is off, in a session without it, in a project where it is off, in an older Claude Code, or by editing `settings.json` by hand. If `/expand` had turned Verbose output on, turning the mod off folds it whatever you chose there since; what `/expand` left to undo counts again when the mod is turned on.
 - Rows that version 0.1.0 unfolded are not undone, by 0.1.0 or a later version. While Verbose output is on, Claude Code shows thinking and every tool call in full by itself, so other mods that show them seem to be still on too. Run `/expand`, or turn **Verbose output** off in `/config`, once in each open session.
+
+## Limits of Claude Code
+
+- `$.config.set` and `settings.json` have no conditional write. The mod saves its own record only while no other session has saved one since it read it, but it cannot hold the setting itself to what it read: a session letting the mod go can still overwrite a choice you made in `/config` in another session in the same few milliseconds.
+- `claude plugin test` cannot tell a hook that hands the event on from one that throws and is handed on by its `.catch`, so the suite does not cover those handlers. They were checked by hand on Claude Code 2.1.335: with a malformed store file the `session.start` and `session.end` hooks fail, their `.catch` answers, and the session starts and the reload completes.
 
 ## Development
 
