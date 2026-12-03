@@ -77,6 +77,24 @@ test("an update reads a bare empty line as an empty context line, several chunks
   });
 });
 
+// Value: protects=after "*** End of File" a blank line is skipped and the next @@ starts another chunk, so the end-of-file chunk keeps only its own lines;
+//   fails_when=the blank line becomes an empty context line of the end-of-file chunk (it would then have to match an empty last line), or the next @@ is refused;
+//   why_new=no test puts anything after the end-of-file mark, so patch.mjs 119-122 never ran; seam=none;
+//   no_claim=Codex's own parser (the rule is restated from its documented grammar and not run against it)
+test("after the end-of-file mark a blank line is skipped and the next @@ starts another chunk", () => {
+  // Arrange
+  const text = patch("*** Update File: a.txt", "@@", "-one", "+uno", "*** End of File", "", "@@", "-two", "+dos");
+
+  // Act
+  const parsed = parsePatch(text);
+
+  // Assert
+  assert.deepEqual(parsed.operations[0].chunks, [
+    { context: null, old: ["one"], new: ["uno"], eof: true },
+    { context: null, old: ["two"], new: ["dos"], eof: false },
+  ]);
+});
+
 test("an update without an @@ line starts an implicit first chunk, and the environment line after the first line is accepted", () => {
   // Arrange
   const text = patch("*** Environment ID: local", "*** Update File: a.txt", "-old", "+new");
@@ -88,6 +106,10 @@ test("an update without an @@ line starts an implicit first chunk, and the envir
   assert.deepEqual(parsed.operations[0].chunks, [{ context: null, old: ["old"], new: ["new"], eof: false }]);
 });
 
+// Value: protects=a patch with a line after "*** End of File", or with an update that holds no change before another hunk, is not read, so nothing is recorded from a patch Codex refuses;
+//   fails_when=the after-end-of-file rule (patch.mjs 119-122) or the empty-update check between two hunks (line 68) is dropped, and such a patch is read as valid;
+//   why_new=no row put a line after the end-of-file mark or an empty update mid-patch; the existing rows reach only the last operation's check; seam=none;
+//   no_claim=Codex's own parser (the rules are restated from its documented grammar and not run against it)
 test("a patch that Codex would read differently or reject is not read at all", () => {
   // Arrange: each text breaks one rule of the grammar this reader insists on
   const unreadable = {
@@ -105,6 +127,8 @@ test("a patch that Codex would read differently or reject is not read at all", (
     "a stray line in an update": patch("*** Update File: a.txt", "@@", "-one", "+two", "stray"),
     "two @@ lines in a row": patch("*** Update File: a.txt", "@@", "@@", "-one", "+two"),
     "a move after the first chunk": patch("*** Update File: a.txt", "@@", "-one", "+two", "*** Move to: b.txt"),
+    "a line after the end-of-file mark": patch("*** Update File: a.txt", "@@", "+one", "*** End of File", "+two"),
+    "an update without lines, followed by another hunk": patch("*** Update File: a.txt", "*** Delete File: b.txt"),
     "a header without a path": patch("*** Add File: ", "+one"),
     "a patch without operations": "*** Begin Patch\n*** End Patch",
   };

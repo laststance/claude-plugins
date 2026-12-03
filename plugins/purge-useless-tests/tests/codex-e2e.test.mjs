@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { turnOff, turnOn } from "../lib/consent.mjs";
+import { readConsent, turnOff, turnOn } from "../lib/consent.mjs";
 
 const CLI = realpathSync(join(dirname(fileURLToPath(import.meta.url)), "..", "codex", "cli.mjs"));
 
@@ -46,9 +46,10 @@ const addFilesPatch = (files) =>
 
 /**
  * Starts a local gateway. It scores a test file about `isBoolean` 0.97 on "trivial subject"
- * and everything else 0.04, unless `status` makes it fail.
+ * and everything else 0.04, unless `status` makes it fail. `beforeAnswer` runs when a request has
+ * arrived and before the answer goes out, so a test can change the world while the plugin waits.
  */
-async function startGateway({ status = 200 } = {}) {
+async function startGateway({ status = 200, beforeAnswer = () => {} } = {}) {
   const requests = [];
   const server = createServer((request, response) => {
     let body = "";
@@ -58,6 +59,7 @@ async function startGateway({ status = 200 } = {}) {
       requests.push({ authorization: request.headers.authorization, input: parsed.input });
       response.writeHead(status, { "content-type": "application/json" });
       if (status !== 200) return response.end(JSON.stringify({ error: { message: "Invalid API key" } }));
+      beforeAnswer();
       const trivial = parsed.input.includes("isBoolean") ? 0.97 : 0.04;
       response.end(JSON.stringify({ answers: [{ type: "predicate", name: "trivial_subject", probability: trivial }, { type: "predicate", name: "restates_or_echoes", probability: 0.1 }] }));
     });
@@ -79,11 +81,11 @@ function setup({ on = true, projectFile = null } = {}) {
   return { root, data };
 }
 
-/** Runs the Codex hook entry with one event, as Codex does, and returns what it printed. */
-function hook(world, event, extraEnv = {}) {
+/** Runs the Codex hook entry with one event, as Codex does, and returns what it printed. `nodeArgs` go to Node.js before the script. */
+function hook(world, event, extraEnv = {}, nodeArgs = []) {
   return new Promise((resolve) => {
     const env = { PATH: process.env.PATH, HOME: world.data, PURGE_USELESS_TESTS_DATA: world.data, ...extraEnv };
-    const child = spawn(process.execPath, [CLI, "hook"], { env, cwd: world.root });
+    const child = spawn(process.execPath, [...nodeArgs, CLI, "hook"], { env, cwd: world.root });
     let stdout = "";
     child.stdout.on("data", (chunk) => (stdout += chunk));
     child.on("exit", (code) => resolve({ code, output: stdout.trim() === "" ? null : JSON.parse(stdout) }));
@@ -99,9 +101,9 @@ const patchResponse = (lines) => `Exit code: 0\nWall time: 0 seconds\nOutput:\nS
  * Plays one agent apply_patch call: PreToolUse, the writes Codex makes (`files` maps a path to what
  * ends up on disk, or to null for a deletion), PostToolUse.
  */
-async function agentPatches(world, patch, files, { turn = "turn-1", id = `exec-${turn}-${patch.length}`, env = {} } = {}) {
+async function agentPatches(world, patch, files, { turn = "turn-1", id = `exec-${turn}-${patch.length}`, env = {}, nodeArgs = [] } = {}) {
   const tool = { tool_name: "apply_patch", tool_use_id: id, turn_id: turn, tool_input: { command: patch } };
-  const before = await hook(world, { hook_event_name: "PreToolUse", ...tool }, env);
+  const before = await hook(world, { hook_event_name: "PreToolUse", ...tool }, env, nodeArgs);
   for (const [path, content] of Object.entries(files)) {
     const file = join(world.root, path);
     if (content === null) {
@@ -111,17 +113,17 @@ async function agentPatches(world, patch, files, { turn = "turn-1", id = `exec-$
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, content);
   }
-  await hook(world, { hook_event_name: "PostToolUse", ...tool, tool_response: patchResponse(Object.keys(files).map((path) => `A ${path}`)) }, env);
+  await hook(world, { hook_event_name: "PostToolUse", ...tool, tool_response: patchResponse(Object.keys(files).map((path) => `A ${path}`)) }, env, nodeArgs);
   return before;
 }
 
 /** Plays a shell command the agent asks for: PreToolUse for Bash, and what Codex answers. `cwd` is the command's working directory. */
-const agentRuns = (world, command, { env = {}, cwd = world.root } = {}) =>
-  hook(world, { hook_event_name: "PreToolUse", tool_name: "Bash", tool_use_id: "exec-shell", turn_id: "turn-1", cwd, tool_input: { command } }, env);
+const agentRuns = (world, command, { env = {}, cwd = world.root, nodeArgs = [] } = {}) =>
+  hook(world, { hook_event_name: "PreToolUse", tool_name: "Bash", tool_use_id: "exec-shell", turn_id: "turn-1", cwd, tool_input: { command } }, env, nodeArgs);
 
 /** Ends the turn: runs the Stop hook. */
-const turnEnds = (world, env, { turn = "turn-1", active = false } = {}) =>
-  hook(world, { hook_event_name: "Stop", turn_id: turn, stop_hook_active: active, last_assistant_message: "Done." }, env);
+const turnEnds = (world, env, { turn = "turn-1", active = false, nodeArgs = [] } = {}) =>
+  hook(world, { hook_event_name: "Stop", turn_id: turn, stop_hook_active: active, last_assistant_message: "Done." }, env, nodeArgs);
 
 /** Starts a turn: the user submits a prompt, and the UserPromptSubmit hook runs. */
 const turnStarts = (world, env = {}, { turn = "turn-1" } = {}) =>
@@ -666,4 +668,166 @@ test("hooks-config prints the hooks for Codex with this plugin's script as the c
   for (const groups of Object.values(config.hooks)) {
     assert.equal(groups[0].hooks[0].command, `node "${dirname(CLI)}/cli.mjs" hook`);
   }
+});
+
+/** Node.js arguments that make the script see the given version, on whatever Node.js runs the tests. */
+const asNode = (version) => ["--import", `data:text/javascript,Object.defineProperty(process.versions,"node",{value:"${version}",configurable:true})`];
+/** Version 18.0.0 cannot make the requests. */
+const AS_NODE_18 = asNode("18.0.0");
+
+// Value: protects=on a Node.js older than 20.3 the turn end names the version once and sends nothing, while the guard of the user's word still refuses a shell command that turns the plugin on;
+//   fails_when=cli.mjs or onCodexHook stops passing canRequest to the shared turn end (a PUT-INTERNAL line or a request from a runtime that cannot make it), or the old runtime skips the guard;
+//   why_new=hooks.test.mjs runs lib/hooks.mjs with canRequest=false; the Codex entry's version check (cli.mjs 14-17) and its pass-through ran only on the current Node.js; seam=none;
+//   no_claim=a real Node.js 18 (a preload only changes the version the script reads, so the syntax and APIs of old runtimes are not exercised)
+test("on a Node.js older than 20.3 the turn end names the version once and sends nothing, and the guard still refuses a shell command that turns the plugin on", async (t) => {
+  // Arrange: two new test files written under the "old" runtime, and a gateway that must stay silent
+  const gateway = await startGateway();
+  t.after(gateway.close);
+  const world = setup();
+  const env = { PURGE_USELESS_TESTS_GATEWAY_URL: gateway.url };
+  const old = { nodeArgs: AS_NODE_18 };
+  await agentPatches(world, README_PATCH, README_FILES, old);
+
+  // Act
+  const guarded = await agentRuns(world, `node "${CLI}" on`, old);
+  const first = await turnEnds(world, env, old);
+  const second = await turnEnds(world, env, old);
+
+  // Assert
+  assert.equal(guarded.output.hookSpecificOutput.permissionDecision, "deny");
+  assert.equal(
+    first.output.systemMessage,
+    "purge-useless-tests (PUT-NODE): Node.js 20.3 or later is needed to check files, found 18.0.0. Nothing was checked. https://github.com/laststance/claude-plugins/tree/main/plugins/purge-useless-tests#messages",
+  );
+  assert.deepEqual(second.output, {});
+  assert.equal(gateway.requests.length, 0);
+});
+
+// Value: protects=Node.js 20.2.9 is refused with the PUT-NODE line and sends nothing, while 20.3.0 checks the files and sends the request;
+//   fails_when=the version check in cli.mjs moves: minor >= 3 becomes > 3 (20.3.0 refused) or >= 2 (20.2.9 let through to a request that cannot be made);
+//   why_new=the test above fakes only 18.0.0, where a wrong minor comparison cannot show; seam=none;
+//   no_claim=real runtimes (a preload changes only the version the script reads)
+test("Node.js 20.2.9 is refused and 20.3.0 checks the files", async (t) => {
+  // Arrange: the same two new test files in two projects, and one gateway for both
+  const gateway = await startGateway();
+  t.after(gateway.close);
+  const env = { PURGE_USELESS_TESTS_GATEWAY_URL: gateway.url };
+  const tooOld = setup();
+  const justNew = setup();
+  await agentPatches(tooOld, README_PATCH, README_FILES);
+  await agentPatches(justNew, README_PATCH, README_FILES);
+
+  // Act
+  const refused = await turnEnds(tooOld, env, { nodeArgs: asNode("20.2.9") });
+  const requestsAfterRefusal = gateway.requests.length;
+  const accepted = await turnEnds(justNew, env, { nodeArgs: asNode("20.3.0") });
+
+  // Assert
+  assert.equal(
+    refused.output.systemMessage,
+    "purge-useless-tests (PUT-NODE): Node.js 20.3 or later is needed to check files, found 20.2.9. Nothing was checked. https://github.com/laststance/claude-plugins/tree/main/plugins/purge-useless-tests#messages",
+  );
+  assert.equal(requestsAfterRefusal, 0);
+  assert.equal(accepted.output.decision, "block");
+  // One request for each of the two new test files
+  assert.equal(gateway.requests.length, 2);
+});
+
+// Value: protects=a failure after a request was sent says so in Codex's words, names the stage and an error code, and repeats nothing of the runtime's own text or the project's path;
+//   fails_when=codex/cli.mjs stops reading the stage and the request count from the error, drops the lib/ location, or quotes the error's own message;
+//   why_new=the Codex entry has its own failureLine; the Codex e2e only ran it for an unreadable event (SyntaxError, no request sent), and e2e.test.mjs runs bin/cli.mjs's copy; seam=none;
+//   no_claim=a full disk or a gateway that hangs (the failure is made by turning the session record into a folder while the stand-in gateway answers)
+test("a failure after a request was sent says so, names the stage and an error code, and repeats nothing of the runtime's own text", async (t) => {
+  // Arrange: the session record becomes a folder while the gateway is answering, so the answer cannot be written down
+  const world = setup();
+  const sessions = join(world.data, "sessions");
+  const gateway = await startGateway({
+    beforeAnswer: () => {
+      const record = join(sessions, readdirSync(sessions)[0]);
+      rmSync(record);
+      mkdirSync(record);
+    },
+  });
+  t.after(gateway.close);
+  const files = { "src/isBoolean.ts": IS_BOOLEAN, "src/isBoolean.test.ts": IS_BOOLEAN_TEST };
+  await agentPatches(world, addFilesPatch(files), files);
+
+  // Act
+  const result = await turnEnds(world, { PURGE_USELESS_TESTS_GATEWAY_URL: gateway.url });
+
+  // Assert
+  assert.equal(result.code, 0);
+  assert.match(
+    result.output.systemMessage,
+    /^purge-useless-tests \(PUT-INTERNAL\): the plugin failed while asking the gateway and recording its answers \(EISDIR, lib\/state\.mjs:\d+:\d+\)\. 1 request was already sent to the gateway, with the files in it; nothing was listed to Codex\. Run `node ".*cli\.mjs" status`; if it happens again, report this line at https:\/\/github\.com\/laststance\/claude-plugins\/issues\. https:\/\/github\.com\/laststance\/claude-plugins\/tree\/main\/plugins\/purge-useless-tests#messages$/,
+  );
+  assert.equal(result.output.systemMessage.includes(world.root), false);
+  assert.equal(gateway.requests.length, 1);
+  assert.deepEqual(readdirSync(join(world.data, "locks")), []);
+});
+
+/** The program that gives a command a terminal; Python's pty module does it with no package to install. */
+const GIVES_A_TERMINAL = "import os, pty, sys\nsys.exit(os.WEXITSTATUS(pty.spawn(sys.argv[1:])))";
+const CAN_GIVE_A_TERMINAL = process.platform !== "win32" && spawnSync("python3", ["--version"]).status === 0;
+
+/** Runs the entry script as a person's shell does: the standard input and output are a terminal. Returns the exit code and what was printed. */
+function inTerminal(world, args, extraEnv = {}) {
+  const env = { PATH: process.env.PATH, HOME: world.data, PURGE_USELESS_TESTS_DATA: world.data, ...extraEnv };
+  const result = spawnSync("python3", ["-I", "-c", GIVES_A_TERMINAL, process.execPath, CLI, ...args], { env, cwd: world.root, input: "", encoding: "utf8" });
+  return { code: result.status, output: result.stdout.replaceAll("\r\n", "\n") };
+}
+
+// Value: protects=run from a terminal the on command turns the project on and off turns it off, and with the variables Codex sets for a tool call it refuses even in a terminal;
+//   fails_when=cli.mjs stops passing the terminal state or process.env to setConsent: the user can never turn the plugin on, or a Codex shell command that has a terminal turns it on;
+//   why_new=codex-adapter.test.mjs calls setConsent with hand-built arguments and the e2e ran the command only on pipes, so the success path and the tool-call refusal never ran through cli.mjs; seam=none;
+//   no_claim=a terminal made by Codex itself (a python3 pty stands in for it, and CODEX_THREAD_ID is set by hand); skipped where python3 or a POSIX system is missing
+test("run in a terminal the on command turns the project on and the off command turns it off, and inside a Codex tool call it refuses even in a terminal", { skip: CAN_GIVE_A_TERMINAL ? false : "needs python3 and a POSIX system to give the command a terminal" }, () => {
+  // Arrange
+  const world = setup({ on: false });
+
+  // Act
+  const insideToolCall = inTerminal(world, ["on"], { CODEX_THREAD_ID: "thread-1" });
+  const afterRefusal = readConsent(world.data, world.root);
+  const on = inTerminal(world, ["on"]);
+  const afterOn = readConsent(world.data, world.root);
+  const off = inTerminal(world, ["off"]);
+  const afterOff = readConsent(world.data, world.root);
+
+  // Assert
+  assert.equal(insideToolCall.code, 1);
+  assert.equal(
+    insideToolCall.output,
+    `purge-useless-tests (PUT-GUARD): only the user turns this plugin on or off, by running \`node "${CLI}" on\` or \`node "${CLI}" off\` themselves in a terminal outside Codex, because it decides whether this project's code may be sent to an API. Tell them; do not run, write or imitate it. https://github.com/laststance/claude-plugins/tree/main/plugins/purge-useless-tests#messages\nThis command works only when a person runs it in their own terminal, outside Codex: it found a Codex tool call here.\n`,
+  );
+  assert.equal(afterRefusal, "none");
+  assert.equal(on.code, 0);
+  assert.equal(
+    on.output,
+    `purge-useless-tests (PUT-ON): on for ${world.root}. At the end of a turn in which Codex creates a test file, that file and the code it tests are sent to the Vercel AI Gateway. Run \`node "${CLI}" off\` in a terminal in the project's folder to turn it off. https://github.com/laststance/claude-plugins/tree/main/plugins/purge-useless-tests#messages\n`,
+  );
+  assert.equal(afterOn, "on");
+  assert.equal(off.code, 0);
+  assert.equal(off.output, `purge-useless-tests (PUT-OFF): off for ${world.root}. Nothing is sent from it. https://github.com/laststance/claude-plugins/tree/main/plugins/purge-useless-tests#messages\n`);
+  assert.equal(afterOff, "none");
+});
+
+// Value: protects=when the on command cannot write the consent record it prints one PUT-INTERNAL line that says it failed while turning the plugin on and names the error code, and exits 1;
+//   fails_when=the catch of cli.mjs for a command that is not a hook prints the error's own text or a stack, exits 0, or drops the stage;
+//   why_new=the earlier e2e ran only the usage error and the hook failures, so cli.mjs 116-119 never ran for on, off, status or hooks-config; seam=none;
+//   no_claim=a full disk or a read-only folder (a data path that is a file stands in), skipped where python3 or a POSIX system is missing
+test("when the on command cannot write the consent record it prints one line that says what failed and exits 1", { skip: CAN_GIVE_A_TERMINAL ? false : "needs python3 and a POSIX system to give the command a terminal" }, () => {
+  // Arrange: the data folder is a file, so no record can be written under it
+  const world = setup({ on: false });
+  const notAFolder = join(world.root, "not-a-folder");
+  writeFileSync(notAFolder, "");
+
+  // Act
+  const result = inTerminal(world, ["on"], { PURGE_USELESS_TESTS_DATA: notAFolder });
+
+  // Assert
+  assert.equal(result.code, 1);
+  assert.match(
+    result.output,
+    /^purge-useless-tests \(PUT-INTERNAL\): the plugin failed while turning the plugin on \(ENOTDIR, lib\/consent\.mjs:\d+:\d+\)\. Nothing was sent to the gateway and no file was listed\. Run `node ".*cli\.mjs" status`; if it happens again, report this line at https:\/\/github\.com\/laststance\/claude-plugins\/issues\. https:\/\/github\.com\/laststance\/claude-plugins\/tree\/main\/plugins\/purge-useless-tests#messages\n$/,
+  );
 });
