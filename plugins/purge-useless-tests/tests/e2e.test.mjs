@@ -455,8 +455,8 @@ test("a session record with an unreadable line checks nothing for the rest of th
   assert.equal(gateway.requests.length, 0);
 });
 
-test("an event the plugin cannot read ends the hook quietly with one line and exit code 0", async () => {
-  // Arrange
+test("an event the plugin cannot read ends the hook quietly with one line and exit code 0, naming the stage and a code but not the text it could not read", async () => {
+  // Arrange: text that Node.js would quote in its own error message
   const world = setup();
 
   // Act
@@ -464,7 +464,56 @@ test("an event the plugin cannot read ends the hook quietly with one line and ex
 
   // Assert
   assert.equal(result.code, 0);
-  assert.match(result.output.systemMessage, /^purge-useless-tests \(PUT-INTERNAL\): the plugin failed and did nothing/);
+  assert.match(
+    result.output.systemMessage,
+    /^purge-useless-tests \(PUT-INTERNAL\): the plugin failed while reading the hook event \(SyntaxError, bin\/cli\.mjs:\d+:\d+\)\. Nothing was sent to the gateway and no file was listed\. Run \/purge-useless-tests:status; if it happens again, report this line at https:\/\/github\.com\/laststance\/claude-plugins\/issues\. https:\/\/github\.com\/laststance\/claude-plugins\/tree\/main\/plugins\/purge-useless-tests#messages$/,
+  );
+  assert.equal(result.output.systemMessage.includes("this is not JSON"), false);
+});
+
+test("a failure after a request was sent says so, names the stage and an error code, and repeats nothing of the runtime's own text", async (t) => {
+  // Arrange: the session record becomes a directory while the gateway is answering, so that the answer cannot be written down
+  const world = setup();
+  const sessions = join(world.data, "sessions");
+  const gateway = await startGateway({
+    beforeAnswer: () => {
+      const record = join(sessions, readdirSync(sessions)[0]);
+      rmSync(record);
+      mkdirSync(record);
+    },
+  });
+  t.after(gateway.close);
+  const env = { PURGE_USELESS_TESTS_GATEWAY_URL: gateway.url };
+  await agentWrites(world, "src/isBoolean.ts", IS_BOOLEAN);
+  await agentWrites(world, "src/isBoolean.test.ts", IS_BOOLEAN_TEST);
+
+  // Act
+  const result = await turnEnds(world, env);
+
+  // Assert
+  assert.equal(result.code, 0);
+  assert.match(
+    result.output.systemMessage,
+    /^purge-useless-tests \(PUT-INTERNAL\): the plugin failed while asking the gateway and recording its answers \(EISDIR, lib\/state\.mjs:\d+:\d+\)\. 1 request was already sent to the gateway, with the files in it; nothing was listed to Claude\. Run \/purge-useless-tests:status; if it happens again, report this line at /,
+  );
+  assert.equal(result.output.systemMessage.includes(world.root), false);
+  assert.equal(gateway.requests.length, 1);
+  assert.deepEqual(readdirSync(join(world.data, "locks")), []);
+});
+
+test("a hook that is given no data directory fails with a code of its own and writes nothing to a guessed path", () => {
+  // Arrange: a home directory that must stay empty, and a Stop event with no CLAUDE_PLUGIN_DATA in the environment
+  const world = setup();
+  const home = mkdtempSync(join(tmpdir(), "put-home-"));
+  const input = JSON.stringify({ session_id: "s1", cwd: world.root, hook_event_name: "Stop", prompt_id: "p1", stop_hook_active: false });
+
+  // Act
+  const result = spawnSync(process.execPath, [CLI, "hook"], { env: { PATH: process.env.PATH, HOME: home, CLAUDE_PROJECT_DIR: world.root }, cwd: world.root, input, encoding: "utf8" });
+
+  // Assert
+  assert.equal(result.status, 0);
+  assert.match(JSON.parse(result.stdout).systemMessage, /^purge-useless-tests \(PUT-INTERNAL\): the plugin failed while checking the turn end \(NO_DATA_DIRECTORY, lib\/state\.mjs:\d+:\d+\)\. Nothing was sent to the gateway and no file was listed\./);
+  assert.deepEqual(readdirSync(home), []);
 });
 
 test("the status command shows what the last turn end saw and sends nothing", async (t) => {

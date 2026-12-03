@@ -32,6 +32,44 @@ const usageError = (text) => {
   process.exitCode = 2;
 };
 
+/** What each hook event was doing, for a failure that did not say where it happened. */
+const STAGE_OF_EVENT = {
+  UserPromptExpansion: "while turning the plugin on or off",
+  PreToolUse: "while recording a file write",
+  PostToolUse: "while recording a file write",
+  Stop: "while checking the turn end",
+};
+
+/**
+ * Words one failure for the user without the runtime's own text.
+ *
+ * Exists because an error's message can quote what the plugin was reading: a prompt, a path, a file,
+ * a key. Only names of a bounded shape are taken from the error: its code (`ENOSPC`) or its class
+ * (`SyntaxError`), where in the plugin's own files it happened, the stage the hook had reached and
+ * how many requests had gone to the gateway. Called when anything fails.
+ *
+ * @param error - What was thrown, of any kind.
+ * @param eventName - `hook_event_name` of the event being handled, empty when it was not read yet.
+ * @returns The PUT-INTERNAL line.
+ */
+const failureLine = async (error, eventName) => {
+  const code = [error?.code, error?.name].find((value) => typeof value === "string" && /^[A-Z][A-Za-z0-9_]{1,40}$/.test(value)) ?? "unknown error";
+  const given = typeof error?.stage === "string" && /^while [a-z ,']{3,80}$/.test(error.stage) ? error.stage : "";
+  const stage = given || STAGE_OF_EVENT[eventName] || (command === "status" ? "while reading the status" : "while reading the hook event");
+  const where = /(?:lib|bin)\/[\w.-]+\.mjs:\d+:\d+/.exec(String(error?.stack ?? ""))?.[0] ?? "";
+  const sent = Number.isInteger(error?.sent) && error.sent > 0 ? Math.min(error.sent, 999) : 0;
+  try {
+    const { message } = await import("../lib/messages.mjs");
+    return message("PUT-INTERNAL", { stage, code, where, sent });
+  } catch {
+    // The wording itself cannot be loaded: a plain line still says what failed
+    return `purge-useless-tests (PUT-INTERNAL): the plugin failed ${stage} (${code}). Report this line at https://github.com/laststance/claude-plugins/issues.`;
+  }
+};
+
+/** `hook_event_name` of the event being handled, once it has been read. */
+let eventName = "";
+
 try {
   if (command === "status") {
     const { status } = await import("../lib/hooks.mjs");
@@ -59,6 +97,7 @@ try {
     process.stdin.setEncoding("utf8");
     for await (const chunk of process.stdin) input += chunk;
     const event = JSON.parse(input);
+    eventName = typeof event?.hook_event_name === "string" ? event.hook_event_name : "";
     const handlers = { UserPromptExpansion: onUserPromptExpansion, PreToolUse: onPreToolUse, PostToolUse: onPostToolUse, Stop: onStop };
     const handler = handlers[event.hook_event_name];
     // An event this plugin did not ask for is ignored
@@ -69,10 +108,7 @@ try {
     process.exitCode = 2;
   }
 } catch (error) {
-  // The failing location makes a report actionable without a debug run
-  const where = String(error?.stack ?? "").split("\n")[1]?.trim() ?? "";
-  const detail = `${String(error?.message ?? error).slice(0, 300)}${where ? `; ${where}` : ""}`;
-  const text = `purge-useless-tests (PUT-INTERNAL): the plugin failed and did nothing (${detail}). No file was checked or listed. Run /purge-useless-tests:status; if it happens again, report this line at https://github.com/laststance/claude-plugins/issues. https://github.com/laststance/claude-plugins/tree/main/plugins/purge-useless-tests#messages`;
+  const text = await failureLine(error, eventName);
   // A hook reports through its JSON output and never fails the session; the status command fails normally
   if (command === "hook") emit({ systemMessage: text });
   else {

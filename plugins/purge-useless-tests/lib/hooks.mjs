@@ -318,8 +318,12 @@ export async function onStop(event, env, canRequest = true) {
   const release = lockTurnEnd(context.dir, context.root, context.sessionId);
   // Another turn end of this session is being checked this moment, and it sees the same files
   if (release === null) return null;
+  const progress = { stage: "while reading the session record and the settings", sent: 0 };
   try {
-    return await checkTurn(event, env, canRequest, context);
+    return await checkTurn(event, env, canRequest, context, progress);
+  } catch (error) {
+    // The one line that tells the user needs to know how far the check had come
+    throw Object.assign(error instanceof Error ? error : new Error("unexpected failure"), { stage: progress.stage, sent: progress.sent });
   } finally {
     release();
   }
@@ -332,9 +336,10 @@ export async function onStop(event, env, canRequest = true) {
  * @param env - The hook's environment.
  * @param canRequest - Whether this Node.js can make the requests.
  * @param context - What {@link contextOf} found for the event: a project, a data directory, a session and a prompt.
+ * @param progress - Written to as the check goes on: the `stage` it is in and how many requests it has `sent`.
  * @returns Hook output, or null for silence.
  */
-async function checkTurn(event, env, canRequest, { root, dir, sessionId, logFile, prompt }) {
+async function checkTurn(event, env, canRequest, { root, dir, sessionId, logFile, prompt }, progress) {
   const options = readOptions(env);
   const gateway = resolveGateway(env, options.key);
   const { events, complete } = readEvents(logFile);
@@ -439,6 +444,7 @@ async function checkTurn(event, env, canRequest, { root, dir, sessionId, logFile
   // Scores are stored under a digest of the gateway address, which may carry a credential
   const gatewayId = sha256(gateway.url).slice(0, 16);
   const sessionPaths = [...view.files.keys()];
+  progress.stage = "while choosing the files to check";
   // Files never examined come first, so the cap cannot starve a file forever
   const ordered = created
     .filter((file) => !project.keep.some((glob) => matchesGlob(glob, file.path)))
@@ -512,6 +518,7 @@ async function checkTurn(event, env, canRequest, { root, dir, sessionId, logFile
 
   const deadline = AbortSignal.timeout(TURN_TIMEOUT_MS);
   const errors = {};
+  progress.stage = "while asking the gateway and recording its answers";
   const judged = await pool(candidates, MAX_CONCURRENT, async (candidate) => {
     const stored = candidate.file.verdicts.findLast(
       (verdict) =>
@@ -533,6 +540,8 @@ async function checkTurn(event, env, canRequest, { root, dir, sessionId, logFile
       return null;
     }
     const { url, token } = gateway;
+    // From here the files are on their way: a failure after this point is not one that "did nothing"
+    progress.sent += 1;
     const result = await judge({
       url,
       token,
@@ -561,6 +570,7 @@ async function checkTurn(event, env, canRequest, { root, dir, sessionId, logFile
     return { ...candidate, scores: result.scores };
   });
 
+  progress.stage = "while preparing the answer to Claude";
   const items = [];
   for (const entry of judged) {
     if (entry === null) continue;

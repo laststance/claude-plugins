@@ -145,7 +145,7 @@ Every line the plugin prints starts with `purge-useless-tests (CODE)`.
 | `PUT-GUARD` | Claude | Claude tried to turn the plugin on or off in your place: a shell command that starts `claude` or the plugin's script and names the command, or one that writes the record. Only you do that, by typing the command. A command that only mentions the name is not refused. |
 | `PUT-STATE` | you | This session's record has a line that cannot be read, so nothing more is checked in this session. Start a new session. |
 | `PUT-NODE` | you | Node.js older than 20.3 was found, which cannot make the requests. Nothing was checked. Said once per session. |
-| `PUT-INTERNAL` | you | The plugin failed (the reason and the failing code location are shown) and did nothing. Run `/purge-useless-tests:status`; if it happens again, [open an issue](https://github.com/laststance/claude-plugins/issues) with that line. |
+| `PUT-INTERNAL` | you | The plugin failed. The line names the stage it was in, a short error code (`ENOSPC`, `EISDIR`, `NO_DATA_DIRECTORY` and the like) and the place in the plugin's own files, never the runtime's wording, which can quote your files or prompts. It says that nothing was sent to the gateway, or, when the failure came after requests were sent, how many were; either way nothing was listed to Claude. Run `/purge-useless-tests:status`; if it happens again, [open an issue](https://github.com/laststance/claude-plugins/issues) with that line. |
 
 ## Limitations
 

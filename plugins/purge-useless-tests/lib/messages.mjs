@@ -60,8 +60,12 @@ export const MESSAGES = Object.freeze({
     ]
       .filter(Boolean)
       .join(" "),
-  "PUT-INTERNAL": ({ detail }) =>
-    `${PREFIX} (PUT-INTERNAL): the plugin failed and did nothing (${detail}). No file was checked or listed. Run /purge-useless-tests:status; if it happens again, report this line at https://github.com/laststance/claude-plugins/issues.`,
+  "PUT-INTERNAL": ({ stage, code, where = "", sent = 0 }) =>
+    `${PREFIX} (PUT-INTERNAL): the plugin failed ${stage} (${code}${where ? `, ${where}` : ""}). ${
+      sent > 0
+        ? `${sent} request${sent === 1 ? " was" : "s were"} already sent to the gateway, with the files in ${sent === 1 ? "it" : "them"}; nothing was listed to Claude.`
+        : "Nothing was sent to the gateway and no file was listed."
+    } Run /purge-useless-tests:status; if it happens again, report this line at https://github.com/laststance/claude-plugins/issues.`,
   "PUT-GUARD": () =>
     `${PREFIX} (PUT-GUARD): only the user turns this plugin on or off, by typing /${ON_COMMAND} or /${OFF_COMMAND} themselves, because it decides whether this project's code may be sent to an API. Tell them; do not run, write or imitate it.`,
   "PUT-REPORT": ({ items }) =>
