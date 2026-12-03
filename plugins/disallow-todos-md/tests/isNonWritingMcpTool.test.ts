@@ -103,4 +103,40 @@ describe('isNonWritingMcpTool', () => {
     // Assert
     expect(results).toEqual([false, false, false])
   })
+
+  test('reads the tools that inspect, parse, check or fetch as non-writing', () => {
+    // Arrange
+    const toolNames = [
+      'mcp__rea__inspect_artifact',
+      'mcp__firecrawl__firecrawl_parse',
+      'mcp__x__check_file',
+      'mcp__x__fetch_page',
+      'mcp__x__validate_schema',
+    ]
+
+    // Act
+    const results = toolNames.map(toolName => isNonWritingMcpTool(toolName))
+
+    // Assert
+    expect(results).toEqual([true, true, true, true, true])
+  })
+
+  test('reads a tool that writes something that is not a file as non-writing, unless its name also names a file', () => {
+    // Arrange
+    const toolNames = [
+      'mcp__github__add_comment_to_pending_review',
+      'mcp__github__create_pull_request_review',
+      'mcp__github__create_issue',
+      'mcp__github__create_branch',
+      'mcp__github__create_or_update_file',
+      'mcp__github__push_files',
+      'mcp__x__create_issue_attachment_file',
+    ]
+
+    // Act
+    const results = toolNames.map(toolName => isNonWritingMcpTool(toolName))
+
+    // Assert
+    expect(results).toEqual([true, true, true, true, false, false, false])
+  })
 })

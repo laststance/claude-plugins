@@ -33,7 +33,7 @@ describe('parseCommands in a POSIX shell', () => {
     const commands = parseCommands(source, 'posix')
 
     // Assert
-    expect(commands).toEqual([
+    expect(commands).toMatchObject([
       { words: ['git', 'commit', '-m', 'fix > TODOS.md; then | more'], redirects: [] },
     ])
   })
@@ -46,7 +46,7 @@ describe('parseCommands in a POSIX shell', () => {
     const commands = parseCommands(source, 'posix')
 
     // Assert
-    expect(commands).toEqual([{ words: ['echo', 'a b', '>', 'c'], redirects: [] }])
+    expect(commands).toMatchObject([{ words: ['echo', 'a b', '>', 'c'], redirects: [] }])
   })
 
   test('takes the redirections out of the words, with a file descriptor or without one', () => {
@@ -57,7 +57,7 @@ describe('parseCommands in a POSIX shell', () => {
     const commands = parseCommands(source, 'posix')
 
     // Assert
-    expect(commands).toEqual([
+    expect(commands).toMatchObject([
       {
         words: ['echo', 'hi'],
         redirects: [
@@ -93,7 +93,7 @@ describe('parseCommands in a POSIX shell', () => {
     const commands = parseCommands(source, 'posix')
 
     // Assert
-    expect(commands).toEqual([
+    expect(commands).toMatchObject([
       { words: ['echo', 'a2'], redirects: [{ operator: '>', target: 'out', body: undefined }] },
     ])
   })
@@ -106,7 +106,7 @@ describe('parseCommands in a POSIX shell', () => {
     const commands = parseCommands(source, 'posix')
 
     // Assert
-    expect(commands).toEqual([
+    expect(commands).toMatchObject([
       { words: ['cat'], redirects: [{ operator: '<<', target: 'EOF', body: 'line 1\nline 2' }] },
       { words: ['echo', 'done'], redirects: [] },
     ])
@@ -142,7 +142,7 @@ describe('parseCommands in a POSIX shell', () => {
     const commands = parseCommands(source, 'posix')
 
     // Assert
-    expect(commands).toEqual([
+    expect(commands).toMatchObject([
       {
         words: ['cat'],
         redirects: [
@@ -161,7 +161,7 @@ describe('parseCommands in a POSIX shell', () => {
     const commands = parseCommands(source, 'posix')
 
     // Assert
-    expect(commands).toEqual([
+    expect(commands).toMatchObject([
       { words: ['cat'], redirects: [{ operator: '<<<', target: 'hello world', body: undefined }] },
     ])
   })
@@ -185,7 +185,7 @@ describe('parseCommands in a POSIX shell', () => {
     const commands = parseCommands(source, 'posix')
 
     // Assert
-    expect(commands).toEqual([
+    expect(commands).toMatchObject([
       { words: ['cat'], redirects: [{ operator: '<<', target: 'EOF', body: 'Subject\n\nBody > TODOS.md' }] },
       { words: ['git', 'commit', '-m', '$(…)'], redirects: [] },
     ])
@@ -213,7 +213,7 @@ describe('parseCommands in a POSIX shell', () => {
     const commands = parseCommands(source, 'posix')
 
     // Assert
-    expect(commands[0]).toEqual({
+    expect(commands[0]).toMatchObject({
       words: ['echo', 'x'],
       redirects: [{ operator: '>', target: 'TODOS.md', body: undefined }],
     })
@@ -238,7 +238,7 @@ describe('parseCommands in a POSIX shell', () => {
     const commands = parseCommands(source, 'posix')
 
     // Assert
-    expect(commands).toEqual([
+    expect(commands).toMatchObject([
       { words: ['echo', 'a'], redirects: [] },
       { words: ['echo', 'd'], redirects: [] },
     ])
@@ -252,7 +252,7 @@ describe('parseCommands in a POSIX shell', () => {
     const commands = parseCommands(source, 'posix')
 
     // Assert
-    expect(commands).toEqual([{ words: ['echo', 'a#b', '${#path}'], redirects: [] }])
+    expect(commands).toMatchObject([{ words: ['echo', 'a#b', '${#path}'], redirects: [] }])
   })
 
   test('joins two lines at a backslash line break between words', () => {
@@ -263,7 +263,7 @@ describe('parseCommands in a POSIX shell', () => {
     const commands = parseCommands(source, 'posix')
 
     // Assert
-    expect(commands).toEqual([{ words: ['echo', 'a', 'b'], redirects: [] }])
+    expect(commands).toMatchObject([{ words: ['echo', 'a', 'b'], redirects: [] }])
   })
 
   test('joins the two halves of a word that a backslash line break splits', () => {
@@ -274,7 +274,7 @@ describe('parseCommands in a POSIX shell', () => {
     const commands = parseCommands(source, 'posix')
 
     // Assert
-    expect(commands).toEqual([
+    expect(commands).toMatchObject([
       { words: ['echo', 'x'], redirects: [{ operator: '>', target: 'TODOS.md', body: undefined }] },
     ])
   })
@@ -287,7 +287,7 @@ describe('parseCommands in a POSIX shell', () => {
     const commands = sources.map(source => parseCommands(source, 'posix'))
 
     // Assert
-    expect(commands).toEqual([
+    expect(commands).toMatchObject([
       [{ words: ['echo', 'abc > TODOS.md'], redirects: [] }],
       [{ words: ['echo', 'abc > TODOS.md'], redirects: [] }],
       [{ words: ['cat'], redirects: [{ operator: '<<', target: 'EOF', body: 'body' }] }],
@@ -317,7 +317,7 @@ describe('parseCommands in a POSIX shell', () => {
     const commands = sources.map(source => parseCommands(source, 'posix'))
 
     // Assert
-    expect(commands).toEqual([[], [], []])
+    expect(commands).toMatchObject([[], [], []])
   })
 })
 
@@ -330,7 +330,7 @@ describe('parseCommands in PowerShell', () => {
     const commands = parseCommands(source, 'powershell')
 
     // Assert
-    expect(commands).toEqual([{ words: ['Set-Content', 'C:\\repo\\TODOS.md', 'x'], redirects: [] }])
+    expect(commands).toMatchObject([{ words: ['Set-Content', 'C:\\repo\\TODOS.md', 'x'], redirects: [] }])
   })
 
   test('reads the backtick as the escape character', () => {
@@ -341,7 +341,7 @@ describe('parseCommands in PowerShell', () => {
     const commands = parseCommands(source, 'powershell')
 
     // Assert
-    expect(commands).toEqual([{ words: ['Write-Output', 'a b'], redirects: [] }])
+    expect(commands).toMatchObject([{ words: ['Write-Output', 'a b'], redirects: [] }])
   })
 
   test('reads a doubled quote inside a quoted text as one quote', () => {
@@ -352,7 +352,7 @@ describe('parseCommands in PowerShell', () => {
     const commands = parseCommands(source, 'powershell')
 
     // Assert
-    expect(commands).toEqual([{ words: ['Write-Output', "it's", 'say "hi"'], redirects: [] }])
+    expect(commands).toMatchObject([{ words: ['Write-Output', "it's", 'say "hi"'], redirects: [] }])
   })
 
   test('reads a here-string as one word that holds its lines', () => {
@@ -363,7 +363,7 @@ describe('parseCommands in PowerShell', () => {
     const commands = parseCommands(source, 'powershell')
 
     // Assert
-    expect(commands).toEqual([{ words: ['Set-Content', 'x', 'line 1\nline 2'], redirects: [] }])
+    expect(commands).toMatchObject([{ words: ['Set-Content', 'x', 'line 1\nline 2'], redirects: [] }])
   })
 
   test('reads the commands inside the braces of a script block one by one', () => {
@@ -400,9 +400,75 @@ describe('parseCommands in PowerShell', () => {
     const commands = parseCommands(source, 'powershell')
 
     // Assert
-    expect(commands).toEqual([
+    expect(commands).toMatchObject([
       { words: ['Get-Content', 'a', 'd'], redirects: [] },
       { words: ['Get-Content', 'g'], redirects: [] },
+    ])
+  })
+})
+
+describe('parseCommands scopes, conditionals and clobber operators', () => {
+  test('tells the commands of two sibling subshells apart, and the commands of the line from both', () => {
+    // Arrange
+    const source = 'a; (b; c); (d); e'
+
+    // Act
+    const commands = parseCommands(source, 'posix')
+
+    // Assert
+    expect(commands.map(command => [command.words[0], command.scopeDepth])).toEqual([
+      ['a', 0],
+      ['b', 1],
+      ['c', 1],
+      ['d', 1],
+      ['e', 0],
+    ])
+    expect(commands[1]?.scopeId).toBe(commands[2]?.scopeId)
+    expect(commands[1]?.scopeId).not.toBe(commands[3]?.scopeId)
+    expect(commands[0]?.scopeId).toBe(0)
+  })
+
+  test('puts the commands of a substitution one scope deeper than the command that holds it', () => {
+    // Arrange
+    const source = 'echo $(a; b) `c`'
+
+    // Act
+    const commands = parseCommands(source, 'posix')
+
+    // Assert
+    expect(commands.map(command => [command.words[0], command.scopeDepth])).toEqual([
+      ['a', 1],
+      ['b', 1],
+      ['c', 1],
+      ['echo', 0],
+    ])
+    expect(commands[0]?.scopeId).not.toBe(commands[2]?.scopeId)
+  })
+
+  test('reads a > inside [[ ]] as a word and the command after it as a command of its own', () => {
+    // Arrange
+    const source = '[[ "$a" > TODO.md ]] && echo x > out.md'
+
+    // Act
+    const commands = parseCommands(source, 'posix')
+
+    // Assert
+    expect(commands.map(command => command.words)).toEqual([['[[', '$a', '>', 'TODO.md', ']]'], ['echo', 'x']])
+    expect(commands.map(command => command.redirects.map(redirect => redirect.target))).toEqual([[], ['out.md']])
+  })
+
+  test('reads >!, >>! and >&! as redirections that write their target', () => {
+    // Arrange
+    const source = 'echo a >! one.md; echo b >>! two.md; echo c >&! three.md'
+
+    // Act
+    const commands = parseCommands(source, 'posix')
+
+    // Assert
+    expect(commands.map(command => command.redirects.map(redirect => [redirect.operator, redirect.target]))).toEqual([
+      [['>!', 'one.md']],
+      [['>>!', 'two.md']],
+      [['>&!', 'three.md']],
     ])
   })
 })

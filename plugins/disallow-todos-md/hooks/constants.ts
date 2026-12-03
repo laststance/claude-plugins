@@ -33,6 +33,69 @@ export const MCP_NON_WRITING_VERBS: readonly string[] = [
   'query',
   'delete',
   'remove',
+  'inspect',
+  'parse',
+  'analyze',
+  'analyse',
+  'check',
+  'validate',
+  'verify',
+  'lint',
+  'diff',
+  'compare',
+  'count',
+  'preview',
+  'fetch',
+  'resolve',
+  'explain',
+  'summarize',
+  'scan',
+  'audit',
+]
+
+/**
+ * The words in an MCP tool's own name that name a thing which is not a file (an issue, a review comment, a
+ * branch). A tool whose name has one and has none of {@link MCP_FILE_OBJECT_WORDS} does not write a file, so the
+ * `path` it takes (the line a review comment is left on) is not one it writes.
+ */
+export const MCP_NON_FILE_OBJECT_WORDS: readonly string[] = [
+  'issue',
+  'comment',
+  'review',
+  'discussion',
+  'label',
+  'milestone',
+  'release',
+  'workflow',
+  'notification',
+  'message',
+  'thread',
+  'event',
+  'ticket',
+  'task',
+  'branch',
+  'tag',
+  'fork',
+  'reaction',
+]
+
+/** The words in an MCP tool's own name that name a file or text kept in one: they bring a `path` back to being a file written. */
+export const MCP_FILE_OBJECT_WORDS: readonly string[] = [
+  'file',
+  'content',
+  'note',
+  'doc',
+  'text',
+  'page',
+  'blob',
+  'gist',
+  'wiki',
+  'snippet',
+  'folder',
+  'dir',
+  'path',
+  'tree',
+  'notebook',
 ]
 
 /**
@@ -82,10 +145,49 @@ export const MCP_PATH_FIELDS: ReadonlySet<string> = new Set([
   'dest',
   'newpath',
   'outputpath',
+  'name',
+  'to',
+  'topath',
+  'uri',
+  'output',
+  'outputfile',
+  'outpath',
+  'savepath',
+  'localpath',
+  'fullpath',
 ])
 
+/**
+ * The fields of an MCP tool's input that hold the file a move, rename or copy starts from, compared like
+ * {@link MCP_PATH_FIELDS}. They are not written: `rename_file { from, to }` writes `to` only.
+ */
+export const MCP_SOURCE_FIELDS: ReadonlySet<string> = new Set([
+  'source',
+  'src',
+  'from',
+  'frompath',
+  'sourcepath',
+  'oldpath',
+  'oldname',
+  'origin',
+])
+
+/** The fields of an MCP tool's input that hold where a move, rename or copy ends up, compared like {@link MCP_PATH_FIELDS}. */
+export const MCP_DESTINATION_FIELDS: ReadonlySet<string> = new Set([
+  'destination',
+  'destinationpath',
+  'dest',
+  'newpath',
+  'newname',
+  'to',
+  'topath',
+])
+
+/** The words in an MCP tool's own name that make it a move, rename or copy: its `path` is the source when a destination field is given. */
+export const MCP_TRANSFER_VERBS: readonly string[] = ['move', 'rename', 'copy', 'mv', 'cp']
+
 /** How many levels of objects and lists inside an MCP tool's input are read for a path. */
-export const MAX_MCP_INPUT_DEPTH = 6
+export const MAX_MCP_INPUT_DEPTH = 16
 
 /** The shells a command line can be written for. They differ in what a quote, a backslash and an operator mean. */
 export type ShellDialect = 'posix' | 'powershell'
@@ -122,6 +224,27 @@ export const MAX_EXPANDED_WORD_CHARS = 10_000
 /** How many variables that hold a path a script is followed through; the patterns that name them stay small. */
 export const MAX_PATH_VARIABLES = 50
 
+/** How many levels of subshells and substitutions keep a variable scope of their own; commands nested deeper share the last one. */
+export const MAX_SCOPE_DEPTH = 32
+
+/** How many shell variables a command line is followed through; one that assigns more keeps the first ones. */
+export const MAX_KNOWN_VARIABLES = 200
+
+/** The longest value a shell variable is remembered with: a path is never longer, and a longer value cannot be one. */
+export const MAX_VARIABLE_VALUE_CHARS = 4096
+
+/**
+ * How many characters the variables of a whole command line may add to its words and values together. Past it
+ * the rest stay as written, so a command line of copies of one long value cannot ask for gigabytes.
+ */
+export const MAX_EXPANDED_TOTAL_CHARS = 1_000_000
+
+/** How many words one word with braces (`{a,b}.md`) may spell out; past it the word is read as written. */
+export const MAX_BRACE_ALTERNATIVES = 64
+
+/** How many `{` a word may hold and still be spelled out; a word with more is read as written, so that no word costs more than a few steps. */
+export const MAX_BRACES_PER_WORD = 8
+
 /** A word that assigns a variable in front of a command: `FILE=TODOS.md`, `PATH+=:/bin`. */
 export const ASSIGNMENT_WORD = /^[A-Za-z_][A-Za-z0-9_]*\+?=/
 
@@ -136,7 +259,7 @@ export const ASSIGNMENT_BUILTINS: ReadonlySet<string> = new Set(['export', 'decl
 export const LITERAL_DOLLAR = '\uE000'
 
 /** The redirection operators that open their target for writing. A file descriptor in front is not part of the operator. */
-export const WRITING_OPERATORS: ReadonlySet<string> = new Set(['>', '>>', '>|', '&>', '&>>', '>&', '<>'])
+export const WRITING_OPERATORS: ReadonlySet<string> = new Set(['>', '>>', '>|', '&>', '&>>', '>&', '<>', '>!', '>>!', '>&!'])
 
 /**
  * Commands that write every file operand they are given, each with the flags that take the next word
@@ -147,10 +270,18 @@ export const OPERAND_WRITERS: ReadonlyMap<string, ReadonlySet<string>> = new Map
   ['sponge', new Set<string>()],
   ['touch', new Set(['-r', '-t', '-d', '--reference', '--date'])],
   ['truncate', new Set(['-s', '-r', '--size', '--reference'])],
+  ['ed', new Set<string>()],
+  ['ex', new Set(['-c', '-S', '-u', '-t'])],
+])
+
+/** Programs that write the file their output flag names: the short flag letters and the long flag (`sort -o FILE`, `sort --output=FILE`). */
+export const OUTPUT_FLAG_WRITERS: ReadonlyMap<string, { shortFlags: string; longFlag: string }> = new Map([
+  ['sort', { shortFlags: 'o', longFlag: '--output' }],
+  ['shuf', { shortFlags: 'o', longFlag: '--output' }],
 ])
 
 /** Commands that copy, move or link their sources to a destination. `git mv` is read by the same rule. */
-export const COPY_COMMANDS: ReadonlySet<string> = new Set(['cp', 'mv', 'ln', 'install'])
+export const COPY_COMMANDS: ReadonlySet<string> = new Set(['cp', 'mv', 'ln', 'install', 'rsync'])
 
 /** The PowerShell cmdlets and aliases that copy, move or rename (`cp` and `mv` are aliases there too, read as above). */
 export const POWERSHELL_COPY_COMMANDS: ReadonlySet<string> = new Set([
@@ -243,8 +374,8 @@ export const IN_PLACE_FLAGS_WITH_VALUE: ReadonlyMap<string, ReadonlySet<string>>
   ['gsed', new Set(['-e', '-f', '-l', '--expression', '--file', '--line-length'])],
   ['perl', new Set(['-e', '-E', '-I'])],
   ['ruby', new Set(['-e', '-I', '-r'])],
-  ['awk', new Set(['-f', '-v', '-F', '--file', '--assign', '--field-separator'])],
-  ['gawk', new Set(['-f', '-v', '-F', '--file', '--assign', '--field-separator'])],
+  ['awk', new Set(['-f', '-v', '-F', '-i', '--file', '--assign', '--field-separator', '--include'])],
+  ['gawk', new Set(['-f', '-v', '-F', '-i', '--file', '--assign', '--field-separator', '--include'])],
 ])
 
 /** The `awk` programs that rewrite files in place with `-i inplace`. */
@@ -297,11 +428,26 @@ export const POWERSHELL_COMMAND_FLAG = /^-c(?:ommand)?$/i
  */
 export const SCRIPT_INTERPRETERS = /^(?:python[\d.]*|pypy[\d.]*|node(?:js)?|deno|bun|tsx|ts-node|ruby|perl|php|lua(?:jit)?|[gmn]?awk|rscript|osascript)$/
 
+/** A flag, or a cluster of flags, that ends in one that takes its code in the next word: `-c`, `-e`, `-pe`, `-lne`, `-r`, `-p`. */
+export const CODE_FLAG_CLUSTER = /^-[A-Za-z]*[ceEpr]$/
+
 /**
  * The flag at the start of a word that carries its code with it (`-eFile.write(…)`, `-pe'…'`, `-cprint(1)`,
  * `--eval=…`): the code starts after the first of `c`, `e`, `E` or `r`, which are the flags that take code.
  */
 export const INLINE_CODE_FLAG_PREFIX = /^(?:-[A-Za-z]*?[ceEr]|--(?:eval|print|command)=)/
+
+/** The programs whose script is their first operand when no `-e` or `-f` gives one: that operand is not a file they write. */
+export const SCRIPT_OPERAND_PROGRAMS: ReadonlySet<string> = new Set(['sed', 'gsed', 'awk', 'gawk'])
+
+/** The flags that give a sed script, which leaves every operand a file. */
+export const SED_SCRIPT_FLAGS: ReadonlySet<string> = new Set(['-e', '-f', '--expression', '--file'])
+
+/** The PowerShell programs that run the text they are given as a command line, and the cmd.exe ones: `iex`, `cmd /c`. */
+export const POWERSHELL_EVAL_COMMANDS: ReadonlySet<string> = new Set(['iex', 'invoke-expression'])
+
+/** The Windows command interpreters: they run the text after `/c` or `/k`. */
+export const CMD_INTERPRETERS: ReadonlySet<string> = new Set(['cmd', 'cmd.exe'])
 
 /** The PowerShell cmdlets (and aliases) that write the file their path parameter, or first positional word, names. */
 export const POWERSHELL_WRITERS: ReadonlySet<string> = new Set([
@@ -338,6 +484,23 @@ export const POWERSHELL_PATH_PARAMETERS: ReadonlySet<string> = new Set([
   'lp',
 ])
 
+/** The PowerShell switches and flags of the writing cmdlets that take no value: an abbreviation that fits one of them is not a path parameter. */
+export const POWERSHELL_SWITCH_PARAMETERS: ReadonlySet<string> = new Set([
+  'passthru',
+  'force',
+  'nonewline',
+  'append',
+  'noclobber',
+  'confirm',
+  'whatif',
+  'asbytestream',
+  'raw',
+  'usebasicparsing',
+  'verbose',
+  'debug',
+  'recurse',
+])
+
 /** The PowerShell parameters whose value is something else (text to write, an encoding), so it is not read as a file. */
 export const POWERSHELL_VALUE_PARAMETERS: ReadonlySet<string> = new Set([
   'value',
@@ -368,6 +531,80 @@ export const POWERSHELL_VALUE_PARAMETERS: ReadonlySet<string> = new Set([
   'outbuffer',
   'pipelinevariable',
 ])
+
+/**
+ * curl's flags that take the next word as their value and name no file the download is saved to: a header, a body,
+ * a user. What they hold (`-d '-o TODOS.md'`) is data, not a flag.
+ */
+export const CURL_FLAGS_WITH_VALUE: ReadonlySet<string> = new Set([
+  '-d',
+  '--data',
+  '--data-raw',
+  '--data-binary',
+  '--data-urlencode',
+  '--data-ascii',
+  '-H',
+  '--header',
+  '-X',
+  '--request',
+  '-u',
+  '--user',
+  '-A',
+  '--user-agent',
+  '-e',
+  '--referer',
+  '-b',
+  '--cookie',
+  '-F',
+  '--form',
+  '--url',
+  '-x',
+  '--proxy',
+  '-m',
+  '--max-time',
+  '--connect-timeout',
+  '--retry',
+  '-T',
+  '--upload-file',
+  '-w',
+  '--write-out',
+  '--json',
+])
+
+/** curl's flags whose value is a file curl writes besides the download: a cookie jar, a header dump, a trace. */
+export const CURL_SIDE_FILE_FLAGS: ReadonlySet<string> = new Set(['-c', '--cookie-jar', '-D', '--dump-header', '--trace', '--trace-ascii', '--stderr'])
+
+/** wget's flags that take the next word as their value and name no file the download is saved to (a directory, a header, a user). */
+export const WGET_FLAGS_WITH_VALUE: ReadonlySet<string> = new Set([
+  '-P',
+  '--directory-prefix',
+  '-e',
+  '--execute',
+  '-U',
+  '--user-agent',
+  '--header',
+  '-t',
+  '--tries',
+  '-T',
+  '--timeout',
+  '-w',
+  '--wait',
+  '--user',
+  '--password',
+  '-i',
+  '--input-file',
+  '--post-data',
+  '--post-file',
+  '-B',
+  '--base',
+  '--referer',
+])
+
+/** wget's flags whose value is a log file wget writes besides the download. */
+export const WGET_LOG_FILE_FLAGS: ReadonlySet<string> = new Set(['-o', '--output-file', '-a', '--append-output'])
+
+/** The wget flags that fetch nothing to save: `--spider` only checks that the URL is there. */
+export const WGET_NO_DOWNLOAD_FLAGS: ReadonlySet<string> = new Set(['--spider'])
 
 /** curl's flags that save a download under the name the URL ends in: `-O`, `-sSLO`, `--remote-name`, `--remote-name-all`. */
 export const CURL_REMOTE_NAME_FLAG = /^(?:-[A-Za-z]*O[A-Za-z]*|--remote-name(?:-all)?)$/

@@ -238,7 +238,7 @@ describe('an MCP tool that does not write a protected file', () => {
       {},
       { path: 42 },
       { path: null },
-      { path: { name: 'TODOS.md' } },
+      { path: { size: 'TODOS.md' } },
       { files: [{ content: 'TODOS.md' }] },
     ]
 
@@ -251,7 +251,7 @@ describe('an MCP tool that does not write a protected file', () => {
 
   test('does not read an input nested deeper than the limit, and does not fail on one', () => {
     // Arrange
-    const input = { a: { b: { c: { d: { e: { f: { g: { h: { path: 'TODOS.md' } } } } } } } } }
+    const input = { a: { b: { c: { d: { e: { f: { g: { h: { i: { j: { k: { l: { m: { n: { o: { p: { q: { path: 'TODOS.md' } } } } } } } } } } } } } } } } } }
 
     // Act
     const written = findMcpWrite('mcp__files__write_file', input)

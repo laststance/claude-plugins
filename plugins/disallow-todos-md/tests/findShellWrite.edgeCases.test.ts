@@ -175,13 +175,7 @@ describe('curl and wget that name the file after the URL', () => {
     const written = commands.map(command => findShellWrite(command, 'posix'))
 
     // Assert
-    expect(written).toEqual([
-      'https://example.test/TODOS.md',
-      'https://example.test/docs/todo.md?raw=1',
-      'https://example.test/a/TODO.md',
-      'https://example.test/TODOS.md',
-      'https://example.test/docs/todo.md#top',
-    ])
+    expect(written).toEqual(['TODOS.md', 'todo.md', 'TODO.md', 'TODOS.md', 'todo.md'])
   })
 
   test('lets a download of a URL that ends in TODOS.md go to standard output or to another file', () => {

@@ -1,43 +1,65 @@
 import { MAX_EXPANDED_WORD_CHARS } from '../constants'
 import type { ShellDialect } from '../constants'
 
-/** `$NAME` and `${NAME}`, the way a variable is written in both shells. */
-const VARIABLE_REFERENCE = /\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))/g
+/**
+ * `$NAME`, `${NAME}`, `${NAME:-default}` (also `-`, `:=` and `=`) and the positional `$1`, `${10}`: the way a
+ * variable is written in both shells. Its groups: the braced name, the default after the operator, the bare name.
+ */
+const VARIABLE_REFERENCE = /\$(?:\{([A-Za-z_]\w*|\d+)(?::?[-=]([^}]*))?\}|([A-Za-z_]\w*|\d))/g
+
+/** What a command line may still add to its words and values with the variables it holds: shared by every call of one command line. */
+export type ExpansionBudget = { remainingChars: number }
 
 /**
  * Replaces the variables of a word with the values that earlier parts of the same command line assigned.
  *
  * Why it exists: `FILE=TODOS.md; echo x >> "$FILE"` writes TODOS.md all the same. Only what the command
- * line itself assigned is known; a variable set anywhere else is left as it was written. A word grows by
- * {@link MAX_EXPANDED_WORD_CHARS} characters at most: past that, the rest of its variables stay as written, so
- * `A=$A$A` repeated thirty times cannot ask for gigabytes. Called by {@link findShellWrite} for every word and
- * every redirection target, and by {@link takeAssignments} for every value.
+ * line itself assigned is known; a variable set anywhere else is left as it was written, except where the
+ * word spells its own default (`${FILE:-TODOS.md}` is `TODOS.md` when `FILE` is not known). A word grows by
+ * {@link MAX_EXPANDED_WORD_CHARS} characters at most, and the words of a whole command line by the `budget`: past
+ * either, the rest of the variables stay as written, so `A=$A$A` repeated thirty times, or a long value copied into
+ * a hundred thousand words, cannot ask for gigabytes. Called by {@link findShellWrite} for every word and every
+ * redirection target, and by {@link takeAssignments} for every value.
  *
  * @param word - A word of a command, quotes already removed.
  * @param knownVariables - The assignments seen so far, by name (lower case for PowerShell, whose variables ignore case).
  * @param dialect - The shell the word is written for.
- * @returns The word with each known variable replaced by its value, up to the limit.
+ * @param budget - What the whole command line may still add; this call takes what it adds from it.
+ * @returns The word with each known variable replaced by its value, up to the limits.
  * @example
  * expandVariables('$FILE', new Map([['FILE', 'TODOS.md']]), 'posix') // => "TODOS.md"
  * expandVariables('${DIR}/todo.md', new Map([['DIR', 'docs']]), 'posix') // => "docs/todo.md"
+ * expandVariables('${OUT:-TODOS.md}', new Map(), 'posix') // => "TODOS.md"
  * expandVariables('$OTHER', new Map(), 'posix') // => "$OTHER"
  */
 export function expandVariables(
   word: string,
   knownVariables: ReadonlyMap<string, string>,
   dialect: ShellDialect,
+  budget?: ExpansionBudget,
 ): string {
+  // A word with no `$` holds no variable
+  if (!word.includes('$')) return word
+
   let addedChars = 0
 
-  return word.replace(VARIABLE_REFERENCE, (reference: string, bracedName?: string, bareName?: string) => {
-    const name = bracedName ?? bareName ?? ''
-    // A PowerShell variable is the same one in any letter case
-    const key = dialect === 'powershell' ? name.toLowerCase() : name
-    const value = knownVariables.get(key)
-    if (value === undefined) return reference
+  return word.replace(
+    VARIABLE_REFERENCE,
+    (reference: string, bracedName?: string, defaultValue?: string, bareName?: string) => {
+      const name = bracedName ?? bareName ?? ''
+      // A PowerShell variable is the same one in any letter case
+      const key = dialect === 'powershell' ? name.toLowerCase() : name
+      const value = knownVariables.get(key) ?? defaultValue
+      if (value === undefined) return reference
 
-    // Once the word has grown as far as it may, a variable stays as it was written
-    addedChars += value.length
-    return addedChars > MAX_EXPANDED_WORD_CHARS ? reference : value
-  })
+      // Once the word, or the command line, has grown as far as it may, a variable stays as it was written
+      addedChars += value.length
+      if (addedChars > MAX_EXPANDED_WORD_CHARS) return reference
+      if (budget !== undefined) {
+        if (value.length > budget.remainingChars) return reference
+        budget.remainingChars -= value.length
+      }
+      return value
+    },
+  )
 }

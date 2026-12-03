@@ -20,7 +20,10 @@ export function splitEnvStrings(words: readonly string[]): string[] {
     const word = words[index] ?? ''
     const next = words[index + 1]
     if ((word === '-S' || word === '--split-string') && next !== undefined) {
-      result.push(...next.split(/\s+/).filter(part => part !== ''))
+      // One part at a time: spreading a long list into `push` can exceed the engine's argument limit
+      for (const part of next.split(/\s+/)) {
+        if (part !== '') result.push(part)
+      }
       index += 1
     } else {
       result.push(word)

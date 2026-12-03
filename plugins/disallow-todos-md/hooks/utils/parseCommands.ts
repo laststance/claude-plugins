@@ -1,5 +1,6 @@
 import { LITERAL_DOLLAR, MAX_SUBSTITUTION_DEPTH } from '../constants'
 import type { ShellDialect } from '../constants'
+import { restoreDollars } from './restoreDollars'
 import { substitutionTextsOf } from './substitutionTextsOf'
 
 /** One redirection of a simple command: `> file`, `2>> file`, `<< EOF`, `<<< text`. */
@@ -16,7 +17,17 @@ export type Redirect = {
 export type SimpleCommand = {
   words: string[]
   redirects: Redirect[]
+  /**
+   * How many subshells (`( … )`) and substitutions (`$( )`, backticks) around the command it runs in: what it
+   * assigns is gone when the subshell ends. `0` for a command of the line itself.
+   */
+  scopeDepth: number
+  /** Which subshell or substitution it runs in, among all of them in the text: two siblings at one depth have two ids. `0` for the line itself. */
+  scopeId: number
 }
+
+/** The scope a list of commands runs in: how deep it is, and which one it is. */
+type Scope = { depth: number; id: number }
 
 /** A heredoc whose body starts on the line after the one that opened it. */
 type PendingHeredoc = {
@@ -35,7 +46,7 @@ const WORD_END_CHARACTERS: Record<ShellDialect, string> = {
 
 /** A redirection operator at the start of a token, with the file descriptor written in front of it. Sticky: it matches at `lastIndex` only. */
 const REDIRECT_OPERATOR: Record<ShellDialect, RegExp> = {
-  posix: /(\d*)(&>>|&>|>>|>\||>&|>|<<<|<<-|<<|<&|<>|<)/y,
+  posix: /(\d*)(&>>|&>|>>!|>>|>\||>&!|>&|>!|>|<<<|<<-|<<|<&|<>|<)/y,
   powershell: /(\d+|\*)?(>>|>&|>|<)/y,
 }
 
@@ -59,7 +70,7 @@ const SUBSTITUTION_PLACEHOLDER = '$(…)'
  * body is data for `cat` but code for `python3 -`. Called by {@link findShellWrite}.
  *
  * The reader follows quotes, escapes, comments, separators (`;`, `&&`, `|`, newlines), subshells, arithmetic
- * commands (`(( … ))`, which it skips whole), `$( )` and backtick lists (their commands are returned too, even
+ * commands (`(( … ))`, which it skips whole), conditional expressions (`[[ a > b ]]`, whose `>` compares), `$( )` and backtick lists (their commands are returned too, even
  * inside double quotes and inside the body of a heredoc whose delimiter is not quoted), heredocs (also inside
  * `$( )`) and here-strings. It never throws and reads each character once: a quote or heredoc that is not
  * closed runs to the end of the text. A `$` that is text (in single quotes, or after a backslash) comes back as
@@ -68,14 +79,21 @@ const SUBSTITUTION_PLACEHOLDER = '$(…)'
  * @param source - The command line, as the tool call spelled it.
  * @param dialect - The shell it is written for: `posix` (Bash, zsh, sh) or `powershell`.
  * @param nesting - How deep this text sits inside the substitutions of a heredoc body; the caller leaves it out.
- * @returns The simple commands in the order they end, those inside a `$( )` before the command that holds them.
+ * @param scopeCounter - The next scope id to hand out, shared by the texts of one command line; the caller leaves it out.
+ * @returns The simple commands in the order they end, those inside a `$( )` before the command that holds them, each
+ *   with the scope it runs in.
  * @example
  * parseCommands('cat >> "TODOS.md" <<EOF\nx\nEOF', 'posix')
- * // => [{ words: ['cat'], redirects: [{ operator: '>>', target: 'TODOS.md', body: undefined }, { operator: '<<', target: 'EOF', body: 'x' }] }]
+ * // => [{ words: ['cat'], redirects: [{ operator: '>>', target: 'TODOS.md', body: undefined }, { operator: '<<', target: 'EOF', body: 'x' }], scopeDepth: 0, scopeId: 0 }]
  * parseCommands("git commit -m 'a > TODOS.md'", 'posix')
- * // => [{ words: ['git', 'commit', '-m', 'a > TODOS.md'], redirects: [] }]
+ * // => [{ words: ['git', 'commit', '-m', 'a > TODOS.md'], redirects: [], scopeDepth: 0, scopeId: 0 }]
  */
-export function parseCommands(source: string, dialect: ShellDialect, nesting = 0): SimpleCommand[] {
+export function parseCommands(
+  source: string,
+  dialect: ShellDialect,
+  nesting = 0,
+  scopeCounter: { next: number } = { next: 1 },
+): SimpleCommand[] {
   const isPosix = dialect === 'posix'
   // Where the last line break is, so that a here-string opener on the last line is not searched for more lines
   const lastLineBreakIndex = source.lastIndexOf('\n')
@@ -85,6 +103,8 @@ export function parseCommands(source: string, dialect: ShellDialect, nesting = 0
   const commandSeparator = COMMAND_SEPARATOR[dialect]
   const commands: SimpleCommand[] = []
   let position = 0
+  // The scope of the list being read: a substitution inside it runs one level deeper
+  let activeScope: Scope = { depth: 0, id: 0 }
 
   /** Matches a sticky pattern at the current position. */
   function matchAt(pattern: RegExp): RegExpExecArray | null {
@@ -137,7 +157,8 @@ export function parseCommands(source: string, dialect: ShellDialect, nesting = 0
         position = Math.min(lineEnd + 1, source.length)
 
         const delimiterCandidate = (isStrippingTabs ? line.replace(/^\t+/, '') : line).replace(/\r$/, '')
-        if (delimiterCandidate === redirect.target) break
+        // The delimiter was read with its literal dollars marked; the closing line spells them as text
+        if (delimiterCandidate === restoreDollars(redirect.target)) break
         bodyLines.push(line)
       }
 
@@ -146,7 +167,16 @@ export function parseCommands(source: string, dialect: ShellDialect, nesting = 0
       // The shell runs what `$( )` and backticks hold in a body that its delimiter leaves open to expansion
       if (isExpanding && nesting < MAX_SUBSTITUTION_DEPTH) {
         for (const substitution of substitutionTextsOf(redirect.body)) {
-          commands.push(...parseCommands(substitution, dialect, nesting + 1))
+          const substitutionScopeId = scopeCounter.next
+          scopeCounter.next += 1
+          // One command at a time: spreading a long list into one call can exceed the engine's argument limit
+          for (const command of parseCommands(substitution, dialect, nesting + 1, scopeCounter)) {
+            commands.push({
+              ...command,
+              scopeDepth: command.scopeDepth + activeScope.depth + 1,
+              scopeId: command.scopeId === 0 ? substitutionScopeId : command.scopeId,
+            })
+          }
         }
       }
     }
@@ -155,7 +185,11 @@ export function parseCommands(source: string, dialect: ShellDialect, nesting = 0
   /** Reads a `$( )` or backtick list into `commands` and returns what the word around it keeps in its place. */
   function readSubstitution(closer: ')' | '`', depth: number): string {
     // Text nested deeper than the limit stays part of the command around it, which is read all the same
-    if (depth < MAX_SUBSTITUTION_DEPTH) readList(closer, depth + 1)
+    if (depth < MAX_SUBSTITUTION_DEPTH) {
+      const scopeId = scopeCounter.next
+      scopeCounter.next += 1
+      readList(closer, depth + 1, { depth: activeScope.depth + 1, id: scopeId })
+    }
     return SUBSTITUTION_PLACEHOLDER
   }
 
@@ -342,16 +376,25 @@ export function parseCommands(source: string, dialect: ShellDialect, nesting = 0
     return word
   }
 
-  /** Reads commands up to `closer` (consumed), or up to the end of the text when it has none. */
-  function readList(closer: ')' | '`' | undefined, depth: number): void {
+  /** Reads commands up to `closer` (consumed), or up to the end of the text when it has none; `baseScope` is the scope the list starts in. */
+  function readList(closer: ')' | '`' | undefined, depth: number, baseScope: Scope = { depth: 0, id: 0 }): void {
     let words: string[] = []
     let redirects: Redirect[] = []
     const pendingHeredocs: PendingHeredoc[] = []
+    const outerScope = activeScope
+    // The `( … )` of this list that are open, by scope id: the commands inside them run in a subshell
+    const openSubshellIds: number[] = []
+    // Inside `[[ … ]]` a `<` or `>` compares two words
+    let isInConditional = false
+    activeScope = baseScope
 
     function endCommand(): void {
-      if (words.length > 0 || redirects.length > 0) commands.push({ words, redirects })
+      if (words.length > 0 || redirects.length > 0) {
+        commands.push({ words, redirects, scopeDepth: activeScope.depth, scopeId: activeScope.id })
+      }
       words = []
       redirects = []
+      isInConditional = false
     }
 
     while (position < source.length) {
@@ -392,6 +435,7 @@ export function parseCommands(source: string, dialect: ShellDialect, nesting = 0
       if (character === closer) {
         position += 1
         endCommand()
+        activeScope = outerScope
         return
       }
 
@@ -405,7 +449,7 @@ export function parseCommands(source: string, dialect: ShellDialect, nesting = 0
       if (!isPosix && character === '(' && words.length > 0) {
         position += 1
         const commandsBefore = commands.length
-        if (depth < MAX_SUBSTITUTION_DEPTH) readList(')', depth + 1)
+        if (depth < MAX_SUBSTITUTION_DEPTH) readList(')', depth + 1, activeScope)
         const lastCommand = commands.length > commandsBefore ? commands[commands.length - 1] : undefined
         // A property of the result (`(Get-Item x).FullName`) is no longer the last word of the group
         const isWholeArgument = position >= source.length || ' \t\r\n;|&)'.includes(source.charAt(position))
@@ -417,10 +461,27 @@ export function parseCommands(source: string, dialect: ShellDialect, nesting = 0
       if (character === '(' || character === ')') {
         position += 1
         endCommand()
+        // What `(` opens runs in a subshell, up to its `)`; one that closes nothing (a case pattern) is no scope at all
+        if (isPosix && character === '(') {
+          openSubshellIds.push(scopeCounter.next)
+          scopeCounter.next += 1
+        }
+        if (isPosix && character === ')') openSubshellIds.pop()
+        const innermostSubshellId = openSubshellIds[openSubshellIds.length - 1]
+        activeScope =
+          innermostSubshellId === undefined
+            ? baseScope
+            : { depth: baseScope.depth + openSubshellIds.length, id: innermostSubshellId }
         continue
       }
 
       const redirectMatch = matchAt(redirectOperator)
+      if (redirectMatch !== null && isInConditional) {
+        // `[[ a > b ]]` compares two words: the operator is one of its words
+        words.push(redirectMatch[0])
+        position += redirectMatch[0].length
+        continue
+      }
       if (redirectMatch !== null) {
         const fileDescriptor = redirectMatch[1] ?? ''
         const operator = redirectMatch[2] ?? ''
@@ -455,12 +516,17 @@ export function parseCommands(source: string, dialect: ShellDialect, nesting = 0
       }
 
       const wordStart = position
-      words.push(readWord(depth, closer))
+      const word = readWord(depth, closer)
+      words.push(word)
+      // `[[` opens a conditional expression and `]]` closes it
+      if (isPosix && words.length === 1 && word === '[[') isInConditional = true
+      if (word === ']]') isInConditional = false
       // A character no branch handles must not stall the reader
       if (position === wordStart) position += 1
     }
 
     endCommand()
+    activeScope = outerScope
   }
 
   readList(undefined, 0)

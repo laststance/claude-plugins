@@ -18,6 +18,6 @@ export function buildRefusal(pluginName: string, path: string): string {
     'never in a TODOS.md or TODO.md file. File each item as an issue instead (on GitHub: ' +
     '`gh issue create --title "..." --body "..."`) and link the pull request to it. ' +
     "If the repository already has a TODOS.md, move its open items to issues and delete the file (`git rm`); " +
-    'reading, searching, deleting and renaming it away are still allowed.'
+    'reading, searching, deleting and renaming it away (`mv TODOS.md old.md`, with an extension: a plain word may be a directory) are still allowed.'
   )
 }
