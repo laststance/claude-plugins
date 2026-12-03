@@ -1,12 +1,12 @@
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
-import { GATEWAY_URL_ENV, PROJECT_FILE, readOptions, readProjectFile, resolveGateway } from "./config.mjs";
-import { consentDir, readConsent, turnOff, turnOn } from "./consent.mjs";
+import { GATEWAY_URL_ENV, PROJECT_FILE, keyFingerprint, readOptions, readProjectFile, resolveGateway } from "./config.mjs";
+import { consentDir, readConsentRecord, turnOff, turnOn } from "./consent.mjs";
 import { INPUT_BUDGET_CHARS, MAX_FILE_BYTES, findSubject, findUserOf, hasTestCase, isPlainText, isShellSafePath, isTestPath, matchesGlob } from "./detect.mjs";
 import { gitBudget, gitIgnored, gitIgnoredAsync, gitTracks } from "./git.mjs";
 import { isForgery } from "./guard.mjs";
 import { QUESTIONS, QUESTION_CHARS, QUESTION_SET_HASH, buildInput, judge, validScores } from "./judge.mjs";
-import { OFF_COMMAND, ON_COMMAND, STATUS_COMMAND, message } from "./messages.mjs";
+import { OFF_COMMAND, ON_COMMAND, STATUS_COMMAND, describeKey, message } from "./messages.mjs";
 import { holdsCredential } from "./secrets.mjs";
 import {
   appendEvent,
@@ -189,7 +189,9 @@ function insideNestedRepository(root, path) {
  *
  * Exists because sending code needs the user's own word. Claude Code raises this event for a
  * command the person typed and not for one Claude invokes, so neither the agent nor anything
- * that came with the project can give it. Runs on UserPromptExpansion; called by `cli.mjs`.
+ * that came with the project can give it. The word is given for the key in use at that moment: its
+ * fingerprint and where it comes from are recorded with it, and the answer names both. Runs on
+ * UserPromptExpansion; called by `cli.mjs`.
  *
  * @param event - The UserPromptExpansion event.
  * @param env - The hook's environment.
@@ -203,23 +205,57 @@ export function onUserPromptExpansion(event, env) {
   const isStatus = event.command_name === STATUS_COMMAND;
   // Another plugin's or another source's command of the same name is not this one
   if (!isTyped || (!isOn && !isStatus && event.command_name !== OFF_COMMAND)) return null;
+  const options = readOptions(env);
   // The status is answered here, where Claude Code names the project and nothing has to be put into a shell command line
-  if (isStatus) return { continue: false, stopReason: status(env, event.cwd ?? process.cwd()) };
+  if (isStatus) return { continue: false, stopReason: status(env, event.cwd ?? process.cwd(), options) };
   const { root, dir } = contextOf(event, env);
-  if (isOn) turnOn(dir, root);
+  // The key in use now, as a fingerprint: the user's word is for this key and no other
+  const key = { fingerprint: keyFingerprint(options.key), source: options.keySource };
+  if (isOn) turnOn(dir, root, key);
   else turnOff(dir, root);
   const project = readProjectFile(root);
-  return { continue: false, stopReason: message(isOn ? "PUT-ON" : "PUT-OFF", { root, refusedBy: project.state === "off" ? PROJECT_FILE : "" }) };
+  return { continue: false, stopReason: message(isOn ? "PUT-ON" : "PUT-OFF", { root, refusedBy: project.state === "off" ? PROJECT_FILE : "", key }) };
+}
+
+/**
+ * Decides whether a tool call would turn the plugin on or off in the user's place.
+ *
+ * Exists apart from the recording in {@link onPreToolUse} because the two fail differently: a
+ * call that this cannot judge must be refused, while a write that could not be recorded is let
+ * through. Called by {@link onPreToolUse}.
+ *
+ * @param event - The PreToolUse event.
+ * @param env - The hook's environment.
+ * @returns `deny` (the call types the command or reaches the records), and, for a file tool that
+ *   names a file, the `context` and the `target` that the recording needs.
+ * @throws When the call cannot be judged (no data directory, a path that cannot be read).
+ */
+function guardVerdict(event, env) {
+  const command = event.tool_input?.command;
+  // Only the user turns the plugin on: not a shell command that types it, or that writes the record.
+  // Judged before the data directory is looked for, so a plugin that cannot find its records still keeps the guard
+  if (typeof command === "string") return { deny: isForgery(command) };
+  const context = contextOf(event, env);
+  const target = targetOf(event, context.root);
+  if (target === null) return { deny: false };
+  // The same for file tools, whatever letter case or link leads to the records
+  // Both spellings of a letter with a mark (one code point, or a letter and a combining mark) name the same file
+  const records = realPath(consentDir(context.dir)).normalize("NFC").toLowerCase();
+  const written = target.absolute.normalize("NFC").toLowerCase();
+  return { deny: written === records || written.startsWith(records + sep), context, target };
 }
 
 /**
  * Records the state of a file just before the agent writes it, and keeps the user's word the user's.
  *
  * Runs on PreToolUse for the write tools and Bash, as named in `hooks.json`; called by `cli.mjs`.
+ * The guard fails closed: a call it cannot judge is refused (the error it throws is marked
+ * `refuse`, and `cli.mjs` answers with exit code 2). A failure while recording only reports.
  *
  * @param event - The PreToolUse event.
  * @param env - The hook's environment.
  * @returns Hook output that denies the call, or null to let it through.
+ * @throws With `refuse` set when the guard could not judge the call; otherwise when the record cannot be written.
  */
 export function onPreToolUse(event, env) {
   const deny = {
@@ -229,18 +265,18 @@ export function onPreToolUse(event, env) {
       permissionDecisionReason: message("PUT-GUARD"),
     },
   };
-  const command = event.tool_input?.command;
-  // Only the user turns the plugin on: not a shell command that types it, or that writes the record.
-  // Judged before the data directory is looked for, so a plugin that cannot find its records still keeps the guard
-  if (typeof command === "string") return isForgery(command) ? deny : null;
-  const { root, dir, logFile, prompt } = contextOf(event, env);
-  const target = targetOf(event, root);
-  if (target === null) return null;
-  // The same for file tools, whatever letter case or link leads to the records
-  // Both spellings of a letter with a mark (one code point, or a letter and a combining mark) name the same file
-  const records = realPath(consentDir(dir)).normalize("NFC").toLowerCase();
-  const written = target.absolute.normalize("NFC").toLowerCase();
-  if (written === records || written.startsWith(records + sep)) return deny;
+  let verdict;
+  try {
+    verdict = guardVerdict(event, env);
+  } catch (error) {
+    // A call the guard could not judge is not let through
+    throw Object.assign(error instanceof Error ? error : new Error("unexpected failure"), { refuse: true, stage: "while checking the call" });
+  }
+  if (verdict.deny) return deny;
+  // A shell command, or a tool that names no file: nothing to record
+  if (verdict.target === undefined) return null;
+  const { context, target } = verdict;
+  const { root, logFile, prompt } = context;
   // Files outside the project are none of this plugin's business
   if (target.path === null) return null;
   // Without a session id and a prompt id the write could not be told from another session's: not recorded
@@ -409,7 +445,9 @@ async function checkTurn(event, env, canRequest, { root, dir, sessionId, logFile
   const gateway = resolveGateway(env, options.key);
   const { events, complete } = readEvents(logFile);
   const view = replay(events);
-  const consent = readConsent(dir, root);
+  const { state: consent, key: wordGivenFor } = readConsentRecord(dir, root);
+  // The key in use now, to be compared with the one the user turned the project on with
+  const keyNow = { fingerprint: keyFingerprint(options.key), source: options.keySource };
   const project = readProjectFile(root);
   const say = (text) => ({ systemMessage: text });
   const safeSession = safeSessionName(sessionId);
@@ -420,6 +458,8 @@ async function checkTurn(event, env, canRequest, { root, dir, sessionId, logFile
         consent,
         project: project.state,
         keyPresent: options.key !== "",
+        keySource: keyNow.source,
+        keyFingerprint: keyNow.fingerprint,
         model: options.model,
         cutoff: options.cutoff,
         mode: options.mode,
@@ -498,6 +538,7 @@ async function checkTurn(event, env, canRequest, { root, dir, sessionId, logFile
     const detail = {
       moved: `this project was turned on when another directory stood at ${root}; type /${ON_COMMAND} again if you mean this one`,
       unusable: `the record that this project was turned on cannot be used (it is not a file that only you can write); type /${ON_COMMAND} again`,
+      old: `this project was turned on by an earlier version of the plugin, which did not record which key you meant; type /${ON_COMMAND} again`,
     }[consent];
     return finish(`turned on for something else (${consent})`, once(consent) ? say(message("PUT-CONFIG", { detail })) : null);
   }
@@ -514,6 +555,11 @@ async function checkTurn(event, env, canRequest, { root, dir, sessionId, logFile
     const first = waiting > 0 && claimOnce(dir, `${projectHash(root)}-${safeSession}-no-key`);
     return finish("no gateway key", first ? say(message("PUT-NO-KEY", { count: waiting })) : null);
   }
+  // The user's word was given for another key (or for none): a key that a project's settings swap in is never used silently
+  if (wordGivenFor.fingerprint !== keyNow.fingerprint) {
+    const first = waiting > 0 && once(`key-${wordGivenFor.fingerprint ?? "none"}-${keyNow.fingerprint ?? "none"}`);
+    return finish("key differs from the one you turned the project on with", first ? say(message("PUT-KEY-CHANGED", { was: wordGivenFor, now: keyNow })) : null);
+  }
   if (!canRequest) return finish("Node.js too old", once("node") ? say(message("PUT-NODE", { version: process.versions.node })) : null);
   // At most one send-back per user turn
   if (view.sentBackPrompts.has(prompt)) return finish(null, null);
@@ -529,7 +575,9 @@ async function checkTurn(event, env, canRequest, { root, dir, sessionId, logFile
   };
   // The user may turn the project off or protect a file while requests are in flight
   const stillAllowed = (path) => {
-    if (readConsent(dir, root) !== "on") return false;
+    // The user may turn the project off, or turn it on again for another key, while requests are in flight
+    const record = readConsentRecord(dir, root);
+    if (record.state !== "on" || record.key.fingerprint !== keyNow.fingerprint) return false;
     const current = readProjectFile(root);
     return (current.state === "ok" || current.state === "none") && !current.keep.some((glob) => matchesGlob(glob, path));
   };
@@ -765,26 +813,50 @@ async function checkTurn(event, env, canRequest, { root, dir, sessionId, logFile
 }
 
 /**
+ * Says whether a key is set, and where it comes from, for the status command.
+ *
+ * @param key - `fingerprint` (null when no key is set) and `source`.
+ * @returns `not set`, or `set, from the plugin option "gateway_api_key" (fingerprint ba7816bf8f01)`.
+ */
+function keyState(key) {
+  return key.fingerprint === null ? "not set" : `set, from ${describeKey(key)}`;
+}
+
+/**
  * Describes what the hooks last saw, for `/purge-useless-tests:status`.
  *
  * Exists so a user can find out why nothing happened without triggering a check: it reads
- * the project file and the last snapshot, and makes no request. Called by `cli.mjs`.
+ * the project file and the last snapshot, and makes no request. Called by `cli.mjs`, and by
+ * {@link onUserPromptExpansion} for the typed command.
  *
  * @param env - Environment of the status command (`CLAUDE_PLUGIN_DATA` and `CLAUDE_PROJECT_DIR` may be given by `--data` and `--project`).
  * @param cwd - Directory the command runs in, used when the project directory is not in the environment.
+ * @param live - The options as the hook sees them now (`readOptions`), when the command was typed and a hook
+ *   answers it; null when the script is run by hand, which cannot read the plugin's options.
  * @returns Text for the terminal.
  * @throws When no data directory is given (`code` `NO_DATA_DIRECTORY`).
  */
-export function status(env, cwd) {
+export function status(env, cwd, live = null) {
   const root = realPath(env.CLAUDE_PROJECT_DIR || cwd);
   // The Bash tool does not export the project directory, and its working directory moves with `cd`
   const projectOrigin = env.CLAUDE_PROJECT_DIR ? "" : " (the current directory of this shell; --project <directory> names the project)";
-  const consentLine = {
-    on: "yes",
-    none: `no (type /${ON_COMMAND} to turn it on)`,
-    moved: `no (it was turned on when another directory stood here; type /${ON_COMMAND} again if you mean this one)`,
-    unusable: `no (the record cannot be used; type /${ON_COMMAND} again)`,
-  }[readConsent(dataDir(env), root)];
+  const { state, key: recorded } = readConsentRecord(dataDir(env), root);
+  const consentLine =
+    state === "on"
+      ? `yes, ${recorded.fingerprint === null ? "with no key set" : `with the key from ${describeKey(recorded)}`}`
+      : {
+          none: `no (type /${ON_COMMAND} to turn it on)`,
+          moved: `no (it was turned on when another directory stood here; type /${ON_COMMAND} again if you mean this one)`,
+          unusable: `no (the record cannot be used; type /${ON_COMMAND} again)`,
+          old: `no (an earlier version turned it on and did not record the key; type /${ON_COMMAND} again)`,
+        }[state];
+  /** Compares a key in use with the one the user's word was given for; null when the project is not turned on. */
+  const keyCheck = (inUse) =>
+    state !== "on"
+      ? ""
+      : inUse.fingerprint === recorded.fingerprint
+        ? "key check: the key in use is the one you turned the project on with"
+        : `key check: the key in use is not the one you turned the project on with, so nothing is sent until you type /${ON_COMMAND} again`;
   const project = readProjectFile(root);
   const projectLine = {
     none: "none",
@@ -798,19 +870,30 @@ export function status(env, cwd) {
     `turned on by you: ${consentLine}`,
     `project file: ${projectLine}`,
   ];
+  const liveKey = live === null ? null : { fingerprint: keyFingerprint(live.key), source: live.keySource };
+  // The typed command is answered by a hook, which sees the key as the next turn end will
+  if (liveKey !== null) lines.push(`gateway key now: ${keyState(liveKey)}`, keyCheck(liveKey));
   const snapshot = readLatestStatus(dataDir(env), root);
   if (snapshot === null) {
     lines.push(
       "hooks: no turn has ended in this project since the plugin was installed, so the key, model and mode the hooks see are not known yet. They are recorded at the end of the next turn.",
     );
-    return lines.join("\n");
+    return lines.filter(Boolean).join("\n");
   }
   const minutes = Math.round(snapshot.ageMs / 60000);
   // The snapshot is a file in the data directory: whatever it holds is shown as plain text, with no control character
   const plain = (value) => String(value ?? "").replace(/[\u0000-\u001f\u007f-\u009f]/g, "?").slice(0, 300);
+  // A snapshot of an earlier version holds no fingerprint; one that holds anything but twelve hexadecimal characters is not shown as one
+  const snapshotKey = /^[0-9a-f]{12}$/.test(snapshot.keyFingerprint ?? "")
+    ? { fingerprint: snapshot.keyFingerprint, source: snapshot.keySource === "option" ? "option" : "environment" }
+    : snapshot.keyPresent === false
+      ? { fingerprint: null, source: "none" }
+      : null;
   lines.push(
     `hooks last ran: ${minutes} min ago (session ${plain(snapshot.sessionId)})`,
-    `gateway key: ${snapshot.keyPresent ? "set" : "not set"}`,
+    `gateway key: ${snapshotKey === null ? (snapshot.keyPresent ? "set" : "not set") : keyState(snapshotKey)}`,
+    // The key check of the last turn end is shown only when the command could not look at the key now
+    liveKey === null && snapshotKey !== null ? keyCheck(snapshotKey) : "",
     `model: ${plain(snapshot.model)}`,
     `cutoff: ${plain(snapshot.cutoff)}`,
     `mode: ${plain(snapshot.mode)}${snapshot.unknownMode ? ` ("${plain(snapshot.unknownMode)}" is not a mode)` : ""}`,
@@ -818,5 +901,5 @@ export function status(env, cwd) {
     `last outcome: ${plain(snapshot.outcome ?? "nothing to do yet")}`,
     "This command sent nothing and changed nothing.",
   );
-  return lines.join("\n");
+  return lines.filter(Boolean).join("\n");
 }

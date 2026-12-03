@@ -10,13 +10,13 @@
   "repository": "https://github.com/laststance/claude-plugins",
   "license": "MIT",
   "keywords": ["testing", "hooks", "coverage", "decision-model", "ai-gateway"],
-  "engines": { "claude-code": ">=2.1.271" },
+  "engines": { "claude-code": ">=2.1.295" },
   "network": { "hosts": ["ai-gateway.vercel.sh"] },
   "userConfig": {
     "gateway_api_key": {
       "type": "string",
       "title": "Vercel AI Gateway key",
-      "description": "Key used to ask the decision model. Empty = the AI_GATEWAY_API_KEY environment variable. Nothing is sent from a project until you type /purge-useless-tests:on in it.",
+      "description": "Key used to ask the decision model. Empty = the AI_GATEWAY_API_KEY environment variable. Nothing is sent from a project until you type /purge-useless-tests:on in it, and the word is given for the key in use then: a different key is not used until you type it again.",
       "sensitive": true,
       "default": ""
     },

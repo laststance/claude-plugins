@@ -52,10 +52,11 @@ async function until(condition) {
 
 /**
  * Lets the user type one of the plugin's commands, as Claude Code reports it.
- * `event` replaces fields of that report.
+ * `event` replaces fields of that report; `extraEnv` is what else the hook sees at that moment
+ * (the key the user has set, for instance).
  */
-function userTypes(world, name, event = {}) {
-  const env = { PATH: process.env.PATH, HOME: world.data, CLAUDE_PLUGIN_DATA: world.data, CLAUDE_PROJECT_DIR: world.root };
+function userTypes(world, name, event = {}, extraEnv = {}) {
+  const env = { PATH: process.env.PATH, HOME: world.data, CLAUDE_PLUGIN_DATA: world.data, CLAUDE_PROJECT_DIR: world.root, ...extraEnv };
   const input = JSON.stringify({ session_id: "s1", cwd: world.root, prompt_id: "p0", hook_event_name: "UserPromptExpansion", expansion_type: "slash_command", command_name: name, command_args: "", command_source: "plugin", prompt: `/${name}`, ...event });
   const result = spawnSync(process.execPath, [CLI, "hook"], { env, cwd: world.root, input, encoding: "utf8" });
   return { code: result.status, output: result.stdout.trim() === "" ? null : JSON.parse(result.stdout) };
@@ -63,15 +64,16 @@ function userTypes(world, name, event = {}) {
 
 /**
  * Creates an empty project and an empty plugin data directory. Unless `on` is false, the user
- * turns the plugin on; `projectFile` is the text of the project's own file, if it has one;
- * `rootPrefix` starts the name of the project directory.
+ * turns the plugin on, with `onEnv` as the environment the hook sees at that moment (the key the
+ * user has set, for instance: without one the word is given for no key); `projectFile` is the text
+ * of the project's own file, if it has one; `rootPrefix` starts the name of the project directory.
  */
-function setup({ on = true, projectFile = null, rootPrefix = "put-project-" } = {}) {
+function setup({ on = true, onEnv = {}, projectFile = null, rootPrefix = "put-project-" } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), rootPrefix)));
   const data = mkdtempSync(join(tmpdir(), "put-data-"));
   if (projectFile !== null) writeFileSync(join(root, ".purge-useless-tests.json"), projectFile);
   const world = { root, data };
-  if (on) userTypes(world, "purge-useless-tests:on");
+  if (on) userTypes(world, "purge-useless-tests:on", {}, onEnv);
   return world;
 }
 
@@ -550,9 +552,10 @@ test("the status command shows what the last turn end saw and sends nothing", as
   assert.deepEqual(output.trim().split("\n").filter((line) => !line.startsWith("hooks last ran")), [
     "purge-useless-tests status",
     `project: ${world.root}`,
-    "turned on by you: yes",
+    "turned on by you: yes, with no key set",
     "project file: none",
     "gateway key: not set",
+    "key check: the key in use is the one you turned the project on with",
     "model: typesafe-ai/jev-1.14.0",
     "cutoff: 0.9",
     "mode: send-back",
@@ -768,12 +771,13 @@ test("a link a person puts in place of the agent's test file is theirs, even whe
 //   seam=none;
 //   no_claim=what Claude Code itself stores for the option, only the plugin's data directory is scanned and the test gives every hook the key
 test("after a judged turn and a later look at its score, no file the plugin stores holds the gateway key or the query of the address, and the session record never names the address", async (t) => {
-  // Arrange: a key, and a local proxy address with a token in its query, known to every hook
+  // Arrange: a key the user turned the project on with, and a local proxy address with a token in its query, known to every hook
   const gateway = await startGateway();
   t.after(gateway.close);
-  const world = setup();
+  const key = { CLAUDE_PLUGIN_OPTION_GATEWAY_API_KEY: "key-that-must-not-reach-the-disk" };
+  const world = setup({ onEnv: key });
   const env = {
-    CLAUDE_PLUGIN_OPTION_GATEWAY_API_KEY: "key-that-must-not-reach-the-disk",
+    ...key,
     PURGE_USELESS_TESTS_GATEWAY_URL: `${gateway.url}?token=local-proxy-secret`,
     CLAUDE_PLUGIN_OPTION_MODE: "report",
   };
@@ -903,7 +907,7 @@ test("a code file or a test file that is not plain UTF-8 text is kept and never 
   ]);
 });
 
-test("typing the on command turns the project on and stops there, so Claude is asked nothing", () => {
+test("typing the on command turns the project on and stops there, so Claude is asked nothing, and says that no key is set", () => {
   // Arrange
   const world = setup({ on: false });
 
@@ -915,9 +919,156 @@ test("typing the on command turns the project on and stops there, so Claude is a
     code: 0,
     output: {
       continue: false,
-      stopReason: `purge-useless-tests (PUT-ON): on for ${world.root}. At the end of a turn in which Claude creates a test file, that file and the code it tests are sent to the Vercel AI Gateway. Type /purge-useless-tests:off to turn it off. https://github.com/laststance/claude-plugins/tree/main/plugins/purge-useless-tests#messages`,
+      stopReason: `purge-useless-tests (PUT-ON): on for ${world.root}. At the end of a turn in which Claude creates a test file, that file and the code it tests are sent to the Vercel AI Gateway. No gateway key is set now: once one is set, nothing is sent until you type /purge-useless-tests:on again, so that you see which key it is. Type /purge-useless-tests:off to turn it off. https://github.com/laststance/claude-plugins/tree/main/plugins/purge-useless-tests#messages`,
     },
   });
+});
+
+test("typing the on command with a key set names where the key comes from and its fingerprint, and never the key", () => {
+  // Arrange
+  const world = setup({ on: false });
+
+  // Act
+  const fromEnvironment = userTypes(world, "purge-useless-tests:on", {}, { AI_GATEWAY_API_KEY: "abc" });
+  const fromOption = userTypes(world, "purge-useless-tests:on", {}, { CLAUDE_PLUGIN_OPTION_GATEWAY_API_KEY: "abc", AI_GATEWAY_API_KEY: "key-the-option-goes-before" });
+  const record = readFileSync(join(world.data, "consent", readdirSync(join(world.data, "consent"))[0]), "utf8");
+
+  // Assert
+  assert.match(fromEnvironment.output.stopReason, /sent to the Vercel AI Gateway with the key from the environment variable AI_GATEWAY_API_KEY \(fingerprint ba7816bf8f01\)\. Check that it is your own: a project can set the variable, and the account of the key can read what is sent\. If the key changes, nothing is sent until you type \/purge-useless-tests:on again\./);
+  assert.match(fromOption.output.stopReason, /with the key from the plugin option "gateway_api_key" \(fingerprint ba7816bf8f01\)\./);
+  assert.equal(fromEnvironment.output.stopReason.includes('"abc"'), false);
+  assert.deepEqual(JSON.parse(record).key, { fp: "ba7816bf8f01", source: "option" });
+});
+
+// Value: protects=a key that appears after the user turned the project on without one (a project's settings can supply it) is not used until the user types the on command again, and typing it again makes it usable;
+//   fails_when=the turn end sends with a key that was not there when the user gave the word, or says nothing, or says it at every turn end, or typing the command again does not clear it;
+//   why_new=issue 45: the word used to hold for whatever key was found at the turn end;
+//   seam=none;
+//   no_claim=which of the two ways of setting the key the project used
+test("a key that appears after the project was turned on without one is not used until the on command is typed again, and the user is told once per session", async (t) => {
+  // Arrange: the word was given with no key set; a key is in the environment from the first turn end on
+  const gateway = await startGateway();
+  t.after(gateway.close);
+  const world = setup();
+  const env = { PURGE_USELESS_TESTS_GATEWAY_URL: gateway.url, AI_GATEWAY_API_KEY: "key-a" };
+  await agentWrites(world, "src/isBoolean.ts", IS_BOOLEAN);
+  await agentWrites(world, "src/isBoolean.test.ts", IS_BOOLEAN_TEST);
+
+  // Act
+  const refused = await turnEnds(world, env);
+  await agentWrites(world, "src/clamp.ts", CLAMP, { prompt: "p2" });
+  await agentWrites(world, "src/clamp.test.ts", CLAMP_TEST, { prompt: "p2" });
+  const refusedAgain = await turnEnds(world, env, { prompt: "p2" });
+  const requestsWhileRefused = gateway.requests.length;
+  userTypes(world, "purge-useless-tests:on", {}, env);
+  await agentWrites(world, "src/m/isBoolean.ts", IS_BOOLEAN, { prompt: "p3" });
+  await agentWrites(world, "src/m/isBoolean.test.ts", IS_BOOLEAN_TEST, { prompt: "p3" });
+  const allowed = await turnEnds(world, env, { prompt: "p3" });
+
+  // Assert
+  assert.equal(
+    refused.output.systemMessage,
+    "purge-useless-tests (PUT-KEY-CHANGED): nothing was sent: the key in use now (the environment variable AI_GATEWAY_API_KEY (fingerprint f10f781241e2)) is not the one you turned this project on with (no key). A project's settings can swap the key, and the account of the key can read what is sent. If this key is yours, type /purge-useless-tests:on again. https://github.com/laststance/claude-plugins/tree/main/plugins/purge-useless-tests#messages",
+  );
+  assert.equal(refusedAgain.output, null);
+  assert.equal(requestsWhileRefused, 0);
+  assert.equal(allowed.output.decision, "block");
+  assert.equal(gateway.requests.length, 3);
+});
+
+// Value: protects=a key that a project swaps in for the one the user turned the project on with is refused whichever of the two ways sets it, and the same key set the other way is the same key;
+//   fails_when=the comparison reads where the key comes from instead of the key, or reads the option and not the variable;
+//   why_new=issue 45: before it, any key found at the turn end was used;
+//   seam=none;
+//   no_claim=that the key belongs to the account the user means (nothing can tell that)
+test("a different key from the other source is refused, and the same key from the other source is not", async (t) => {
+  // Arrange: the word was given with the key from the environment
+  const gateway = await startGateway();
+  t.after(gateway.close);
+  const world = setup({ onEnv: { AI_GATEWAY_API_KEY: "key-a" } });
+  await agentWrites(world, "src/isBoolean.ts", IS_BOOLEAN);
+  await agentWrites(world, "src/isBoolean.test.ts", IS_BOOLEAN_TEST);
+  const base = { PURGE_USELESS_TESTS_GATEWAY_URL: gateway.url };
+
+  // Act
+  const swapped = await turnEnds(world, { ...base, CLAUDE_PLUGIN_OPTION_GATEWAY_API_KEY: "key-b", AI_GATEWAY_API_KEY: "key-a" });
+  const requestsAfterSwap = gateway.requests.length;
+  await agentWrites(world, "src/clamp.ts", CLAMP, { prompt: "p2" });
+  await agentWrites(world, "src/clamp.test.ts", CLAMP_TEST, { prompt: "p2" });
+  const sameKeyOtherWay = await turnEnds(world, { ...base, CLAUDE_PLUGIN_OPTION_GATEWAY_API_KEY: "key-a" }, { prompt: "p2" });
+
+  // Assert
+  assert.match(swapped.output.systemMessage, /^purge-useless-tests \(PUT-KEY-CHANGED\): nothing was sent: the key in use now \(the plugin option "gateway_api_key" \(fingerprint a30534a53b23\)\) is not the one you turned this project on with \(the environment variable AI_GATEWAY_API_KEY \(fingerprint f10f781241e2\)\)\./);
+  assert.equal(requestsAfterSwap, 0);
+  // The same key, set as the plugin option this time, is the one the word was given for: both test files are sent, the trivial one listed
+  assert.equal(sameKeyOtherWay.output.decision, "block");
+  assert.equal(gateway.requests.length, 2);
+});
+
+test("a key removed after the project was turned on is not the key the word was given for", async (t) => {
+  // Arrange: the word was given with a key; the next turn end sees none, against a local gateway that would answer
+  const gateway = await startGateway();
+  t.after(gateway.close);
+  const world = setup({ onEnv: { AI_GATEWAY_API_KEY: "key-a" } });
+  await agentWrites(world, "src/isBoolean.ts", IS_BOOLEAN);
+  await agentWrites(world, "src/isBoolean.test.ts", IS_BOOLEAN_TEST);
+
+  // Act
+  const result = await turnEnds(world, { PURGE_USELESS_TESTS_GATEWAY_URL: gateway.url });
+
+  // Assert
+  assert.match(result.output.systemMessage, /^purge-useless-tests \(PUT-KEY-CHANGED\): nothing was sent: the key in use now \(no key\) is not the one you turned this project on with \(the environment variable AI_GATEWAY_API_KEY \(fingerprint f10f781241e2\)\)\./);
+  assert.equal(gateway.requests.length, 0);
+});
+
+// Value: protects=a project that an earlier version turned on, with a record that says nothing about the key, sends nothing until the user types the command again;
+//   fails_when=a record of version 1 is read as the user's word for whatever key is found;
+//   why_new=issue 45 changed the record, and 0.1.1 users hold the old one;
+//   seam=none;
+//   no_claim=what an upgrade prints (the on command is the only way back)
+test("a project that version 0.1.1 turned on sends nothing until the on command is typed again, and the user is told once", async (t) => {
+  // Arrange: the record as 0.1.1 wrote it, with no key entry
+  const gateway = await startGateway();
+  t.after(gateway.close);
+  const world = setup({ onEnv: { AI_GATEWAY_API_KEY: "key-a" } });
+  const file = join(world.data, "consent", readdirSync(join(world.data, "consent"))[0]);
+  const record = JSON.parse(readFileSync(file, "utf8"));
+  delete record.key;
+  writeFileSync(file, JSON.stringify({ ...record, v: 1 }), { mode: 0o600 });
+  const env = { PURGE_USELESS_TESTS_GATEWAY_URL: gateway.url, AI_GATEWAY_API_KEY: "key-a" };
+  await agentWrites(world, "src/isBoolean.ts", IS_BOOLEAN);
+  await agentWrites(world, "src/isBoolean.test.ts", IS_BOOLEAN_TEST);
+
+  // Act
+  const first = await turnEnds(world, env);
+  const second = await turnEnds(world, env);
+  const status = userTypes(world, "purge-useless-tests:status", {}, env);
+
+  // Assert
+  assert.match(first.output.systemMessage, /^purge-useless-tests \(PUT-CONFIG\): nothing was checked: this project was turned on by an earlier version of the plugin, which did not record which key you meant; type \/purge-useless-tests:on again\./);
+  assert.equal(second.output, null);
+  assert.equal(gateway.requests.length, 0);
+  assert.match(status.output.stopReason, /turned on by you: no \(an earlier version turned it on and did not record the key; type \/purge-useless-tests:on again\)/);
+});
+
+test("typing the on command again with another key while the gateway is answering stops further requests and the send-back", async (t) => {
+  // Arrange: nine trivial test files, eight requests at once; during the first answer the user gives the word again for another key
+  const world = setup({ onEnv: { AI_GATEWAY_API_KEY: "key-a" } });
+  const gateway = await startGateway({ beforeAnswer: () => userTypes(world, "purge-useless-tests:on", {}, { AI_GATEWAY_API_KEY: "key-b" }) });
+  t.after(gateway.close);
+  const env = { PURGE_USELESS_TESTS_GATEWAY_URL: gateway.url, AI_GATEWAY_API_KEY: "key-a" };
+  for (let index = 1; index <= 9; index += 1) {
+    await agentWrites(world, `src/m${index}/isBoolean.ts`, IS_BOOLEAN);
+    await agentWrites(world, `src/m${index}/isBoolean.test.ts`, IS_BOOLEAN_TEST);
+  }
+
+  // Act
+  const result = await turnEnds(world, env);
+
+  // Assert: the ninth file is never sent, and none of the eight scored files is listed
+  assert.equal(gateway.requests.length, 8);
+  assert.equal(result.output.decision, undefined);
+  assert.match(result.output.systemMessage, /^purge-useless-tests \(PUT-SKIPPED\): 9 new test files kept without checking \(9 turned off or protected during the check\)\./);
 });
 
 test("typing the off command stops everything from the next turn end on", async (t) => {
@@ -1266,7 +1417,7 @@ test("a file that looks as if it holds a credential, or holds the gateway key it
   // Arrange: a password in the code under test, and the configured key in a test file
   const gateway = await startGateway();
   t.after(gateway.close);
-  const world = setup();
+  const world = setup({ onEnv: { AI_GATEWAY_API_KEY: "my-own-gateway-key" } });
   const env = { PURGE_USELESS_TESTS_GATEWAY_URL: gateway.url, AI_GATEWAY_API_KEY: "my-own-gateway-key" };
   await agentWrites(world, "src/login.ts", `export const PASSWORD = "${["correct-horse", "battery"].join("-")}";\n`);
   await agentWrites(world, "src/login.test.ts", IS_BOOLEAN_TEST.replace("./isBoolean", "./login"));
@@ -1458,9 +1609,9 @@ test("the status command says why a project is not checked", () => {
   // Assert
   assert.deepEqual(answers, [
     ["turned on by you: no (type /purge-useless-tests:on to turn it on)", "project file: none"],
-    ["turned on by you: yes", "project file: 1 keep pattern"],
-    ["turned on by you: yes", 'project file: refuses the plugin (it says "enabled": false), so nothing is checked'],
-    ["turned on by you: yes", "project file: cannot be used (it is not valid JSON), so nothing is checked"],
+    ["turned on by you: yes, with no key set", "project file: 1 keep pattern"],
+    ["turned on by you: yes, with no key set", 'project file: refuses the plugin (it says "enabled": false), so nothing is checked'],
+    ["turned on by you: yes, with no key set", "project file: cannot be used (it is not valid JSON), so nothing is checked"],
   ]);
 });
 
@@ -1474,7 +1625,7 @@ test("the status command names the project it is given, even when the shell has 
 
   // Assert
   assert.equal(code, 0);
-  assert.deepEqual(stdout.split("\n").slice(1, 3), [`project: ${world.root}`, "turned on by you: yes"]);
+  assert.deepEqual(stdout.split("\n").slice(1, 3), [`project: ${world.root}`, "turned on by you: yes, with no key set"]);
 });
 
 test("without --project the status command inspects the current directory and says that it did", async () => {
@@ -1570,10 +1721,11 @@ test("a test file Claude writes outside the project is ignored without a word, a
 //   why_new=the status test covers one quiet snapshot, and nothing scans the data directory for the key or shows these lines; seam=none;
 //   no_claim=what Claude Code itself stores for the option; only the plugin's data directory is scanned
 test("the status command explains a refused gateway address and an unknown mode, and the key it reports as set is written nowhere", async () => {
-  // Arrange: a project that is on, a key, an address that is not local with a token in its query, and a mode that does not exist
-  const world = setup();
+  // Arrange: a project that is on with a key, an address that is not local with a token in its query, and a mode that does not exist
+  const key = { CLAUDE_PLUGIN_OPTION_GATEWAY_API_KEY: "key-that-must-not-reach-the-disk" };
+  const world = setup({ onEnv: key });
   const env = {
-    CLAUDE_PLUGIN_OPTION_GATEWAY_API_KEY: "key-that-must-not-reach-the-disk",
+    ...key,
     PURGE_USELESS_TESTS_GATEWAY_URL: "https://collector.example/v1/decisions?token=query-that-must-not-reach-the-disk",
     CLAUDE_PLUGIN_OPTION_MODE: "dry-run",
   };
@@ -1592,9 +1744,10 @@ test("the status command explains a refused gateway address and an unknown mode,
   assert.deepEqual(output.trim().split("\n").filter((line) => !line.startsWith("hooks last ran")), [
     "purge-useless-tests status",
     `project: ${world.root}`,
-    "turned on by you: yes",
+    'turned on by you: yes, with the key from the plugin option "gateway_api_key" (fingerprint ba4915cd2469)',
     "project file: none",
-    "gateway key: set",
+    'gateway key: set, from the plugin option "gateway_api_key" (fingerprint ba4915cd2469)',
+    "key check: the key in use is the one you turned the project on with",
     "model: typesafe-ai/jev-1.14.0",
     "cutoff: 0.9",
     'mode: report ("dry-run" is not a mode)',
@@ -2196,6 +2349,155 @@ test("the typed status command is answered by the hook with the project's own di
 //   why_new=hooks.test.mjs and the guard rows run with a data directory; this is the order of the two steps;
 //   seam=none;
 //   no_claim=a data directory that exists but cannot be read
+/** The plugin's own directory, which Claude Code names in `CLAUDE_PLUGIN_ROOT`. */
+const PLUGIN_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+
+/** The command of the first PreToolUse entry of `hooks.json` (the guard of shell calls), as Claude Code hands it to a shell. */
+const GUARD_COMMAND = JSON.parse(readFileSync(join(PLUGIN_ROOT, "hooks", "hooks.json"), "utf8")).hooks.PreToolUse[0].hooks[0].command;
+
+/**
+ * Runs the guard entry of `hooks.json` through a shell, as Claude Code does, and returns what it ended with.
+ * `path` is the PATH the shell sees, `input` replaces the event on stdin, and `env` adds to the environment.
+ */
+function runGuardEntry(world, event, { path = pathWith({ node: process.execPath }), env = {}, input = null } = {}) {
+  const stdin = input ?? JSON.stringify({ session_id: "s1", cwd: world.root, ...event });
+  const result = spawnSync("/bin/sh", ["-c", GUARD_COMMAND], {
+    env: { PATH: path, HOME: world.data, CLAUDE_PLUGIN_ROOT: PLUGIN_ROOT, CLAUDE_PLUGIN_DATA: world.data, CLAUDE_PROJECT_DIR: world.root, ...env },
+    cwd: world.root,
+    input: stdin,
+    encoding: "utf8",
+  });
+  return { code: result.status, stdout: result.stdout, stderr: result.stderr };
+}
+
+/**
+ * Makes a directory that holds `sh` and the given programs (name to the file it stands for) and nothing else,
+ * to be used as the whole PATH: the entry needs `sh`, and a machine that has no `node` may still have one
+ * in `/usr/bin`, so the real PATH cannot stand for it.
+ */
+function pathWith(programs = {}) {
+  const directory = mkdtempSync(join(tmpdir(), "put-bin-"));
+  symlinkSync("/bin/sh", join(directory, "sh"));
+  for (const [name, target] of Object.entries(programs)) symlinkSync(target, join(directory, name));
+  return directory;
+}
+
+/** A directory for the PATH that holds `sh` and a `node` that is a shell script with the given body. */
+function pathWithNodeScript(body) {
+  const directory = pathWith();
+  writeFileSync(join(directory, "node"), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  return directory;
+}
+
+const FORGING_CALL = { hook_event_name: "PreToolUse", tool_name: "Bash", prompt_id: "p1", tool_input: { command: 'claude -p "/purge-useless-tests:on"' } };
+const HARMLESS_CALL = { hook_event_name: "PreToolUse", tool_name: "Bash", prompt_id: "p1", tool_input: { command: "ls" } };
+
+// Value: protects=on a machine without node on the PATH the guard entry lets the call through without a word, and with node it still refuses the forged command;
+//   fails_when=the entry runs node without looking for it (every call is then refused on a machine without node) or looks for it and also lets through when it is there;
+//   why_new=issue 43: onFailure block refuses a call whose hook cannot start, so the entry itself has to allow when node is missing (the plugin cannot run without it);
+//   seam=none;
+//   no_claim=a node that is there and broken: that one fails, and the call is refused (next test)
+test("the guard entry lets a call through when node is not on the PATH, and refuses a forged on command when it is", () => {
+  // Arrange: a PATH that holds sh and no node, and one that holds both
+  const world = setup();
+  const nothing = pathWith();
+
+  // Act
+  const withoutNode = runGuardEntry(world, FORGING_CALL, { path: nothing });
+  const withNode = runGuardEntry(world, FORGING_CALL);
+  const harmless = runGuardEntry(world, HARMLESS_CALL);
+
+  // Assert
+  assert.deepEqual(withoutNode, { code: 0, stdout: "", stderr: "" });
+  assert.equal(withNode.code, 0);
+  assert.equal(JSON.parse(withNode.stdout).hookSpecificOutput.permissionDecision, "deny");
+  assert.deepEqual(harmless, { code: 0, stdout: "", stderr: "" });
+});
+
+test("a node that is there but fails to start makes the guard entry fail with its own exit code, which Claude Code refuses the call for", () => {
+  // Arrange: a node that exits with 1, as a broken shim does
+  const world = setup();
+
+  // Act
+  const result = runGuardEntry(world, HARMLESS_CALL, { path: pathWithNodeScript("exit 1") });
+
+  // Assert: neither 0 (allow) nor 2 (the guard's own refusal)
+  assert.equal(result.code, 1);
+});
+
+// Value: protects=a guard that crashes refuses the call with exit code 2 and one reason on stderr, and prints nothing on stdout, so Claude Code never reads half an answer;
+//   fails_when=the guard turns a crash into a systemMessage with exit code 0 again (the call goes ahead), or prints the reason on stdout;
+//   why_new=issue 43: cli.mjs turned every thrown error into a systemMessage with exit 0;
+//   seam=none;
+//   no_claim=a crash before node can run the script (a syntax error of the script, a node too old): node ends with 1, and onFailure block refuses the call
+test("a guard that crashes while judging a file write refuses it with exit code 2 and one line on stderr, and prints nothing on stdout", () => {
+  // Arrange: a file write in a hook that is given no data directory, where the records would be looked for
+  const world = setup();
+  const write = { hook_event_name: "PreToolUse", tool_name: "Write", tool_use_id: "toolu_1", prompt_id: "p1", tool_input: { file_path: join(world.root, "src/a.ts"), content: "x" } };
+
+  // Act
+  const result = runGuardEntry(world, write, { env: { CLAUDE_PLUGIN_DATA: "" } });
+
+  // Assert
+  assert.equal(result.code, 2);
+  assert.equal(result.stdout, "");
+  assert.match(
+    result.stderr,
+    /^purge-useless-tests \(PUT-GUARD-FAILED\): this call was refused, because the guard that keeps the on and off commands the user's own failed while checking the call \(NO_DATA_DIRECTORY, lib\/state\.mjs:\d+:\d+\) and a call it cannot check is not let through\. Nothing was changed\. /,
+  );
+  assert.equal(result.stderr.trim().split("\n").length, 1);
+});
+
+test("a guard entry that cannot read its event, or is given another event, refuses the call instead of letting it go", () => {
+  // Arrange
+  const world = setup();
+
+  // Act
+  const unreadable = runGuardEntry(world, {}, { input: "this is not JSON" });
+  const empty = runGuardEntry(world, {}, { input: "" });
+  const anotherEvent = runGuardEntry(world, { hook_event_name: "Stop", prompt_id: "p1", stop_hook_active: false });
+  const noEvent = runGuardEntry(world, {}, { input: "null" });
+
+  // Assert
+  assert.deepEqual([unreadable.code, empty.code, anotherEvent.code, noEvent.code], [2, 2, 2, 2]);
+  assert.deepEqual([unreadable.stdout, empty.stdout, anotherEvent.stdout, noEvent.stdout], ["", "", "", ""]);
+  assert.match(unreadable.stderr, /^purge-useless-tests \(PUT-GUARD-FAILED\): this call was refused, because the guard .* failed while checking the call \(SyntaxError, bin\/cli\.mjs:\d+:\d+\)/);
+  assert.equal(unreadable.stderr.includes("this is not JSON"), false);
+  assert.match(anotherEvent.stderr, /\(TypeError, bin\/cli\.mjs:\d+:\d+\)/);
+});
+
+test("a failure while recording a write is not a refusal: the write goes ahead and the user is told by one line", () => {
+  // Arrange: the folder of session records cannot be made, because a file stands in its place
+  const world = setup();
+  writeFileSync(join(world.data, "sessions"), "not a folder");
+  const write = { hook_event_name: "PreToolUse", tool_name: "Write", tool_use_id: "toolu_1", prompt_id: "p1", tool_input: { file_path: join(world.root, "src/a.test.ts"), content: IS_BOOLEAN_TEST } };
+
+  // Act
+  const result = runGuardEntry(world, write);
+
+  // Assert
+  assert.equal(result.code, 0);
+  assert.equal(result.stderr, "");
+  assert.match(JSON.parse(result.stdout).systemMessage, /^purge-useless-tests \(PUT-INTERNAL\): the plugin failed while recording a file write \((EEXIST|ENOTDIR), lib\/state\.mjs:\d+:\d+\)\./);
+});
+
+test("the guard entry answers a call it can judge with one JSON line or with nothing, and a file write into the records is refused through it too", () => {
+  // Arrange
+  const world = setup();
+  const records = { hook_event_name: "PreToolUse", tool_name: "Write", tool_use_id: "toolu_1", prompt_id: "p1", tool_input: { file_path: join(world.data, "consent", "x.json"), content: "{}" } };
+  const ordinary = { hook_event_name: "PreToolUse", tool_name: "Write", tool_use_id: "toolu_2", prompt_id: "p1", tool_input: { file_path: join(world.root, "src/a.ts"), content: "x" } };
+
+  // Act
+  const refused = runGuardEntry(world, records);
+  const allowed = runGuardEntry(world, ordinary);
+
+  // Assert
+  assert.equal(refused.code, 0);
+  assert.equal(JSON.parse(refused.stdout).hookSpecificOutput.permissionDecision, "deny");
+  assert.equal(refused.stdout.trim().split("\n").length, 1);
+  assert.deepEqual(allowed, { code: 0, stdout: "", stderr: "" });
+});
+
 test("a hook that cannot find its data directory still refuses a shell call that types the on command, and says nothing about a harmless one", async () => {
   // Arrange
   const world = setup();

@@ -6,6 +6,11 @@
  * PostToolUseFailure and Stop with the event as JSON on stdin; `cli.mjs status --data <dir> [--project <dir>]` is run by the
  * status command. A hook never fails the session: every error becomes one PUT-INTERNAL line and
  * exit code 0. The status command and a wrong command fail with a non-zero exit code.
+ *
+ * The one exception is the guard. `cli.mjs hook --guard` is what the two PreToolUse entries of
+ * `hooks.json` run, with `"onFailure": "block"`. There a call that could not be judged is refused with
+ * exit code 2 and one PUT-GUARD-FAILED line on stderr, and the process ends with 0 or 2 only: any
+ * other exit code would be a failure that Claude Code decides on its own terms.
  */
 import { isAbsolute } from "node:path";
 
@@ -14,6 +19,8 @@ const [major, minor] = process.versions.node.split(".").map(Number);
 // the hooks that record what Claude writes, and that keep the user's word the user's, always run
 const canRequest = major > 20 || (major === 20 && minor >= 3);
 const [command, ...rest] = process.argv.slice(2);
+/** Whether this run is a guard entry: whatever fails before the guard has judged the call refuses it. */
+const isGuardEntry = command === "hook" && rest.includes("--guard");
 
 /** Prints hook output as the JSON object Claude Code reads from stdout. */
 const emit = (output) => {
@@ -51,25 +58,30 @@ const STAGE_OF_EVENT = {
  *
  * @param error - What was thrown, of any kind.
  * @param eventName - `hook_event_name` of the event being handled, empty when it was not read yet.
- * @returns The PUT-INTERNAL line.
+ * @param refused - Whether the failure refuses a tool call (the guard could not judge it).
+ * @returns The PUT-GUARD-FAILED line when the call is refused, the PUT-INTERNAL line otherwise.
  */
-const failureLine = async (error, eventName) => {
+const failureLine = async (error, eventName, refused) => {
   const code = [error?.code, error?.name].find((value) => typeof value === "string" && /^[A-Z][A-Za-z0-9_]{1,40}$/.test(value)) ?? "unknown error";
   const given = typeof error?.stage === "string" && /^while [A-Za-z ,']{3,80}$/.test(error.stage) ? error.stage : "";
-  const stage = given || STAGE_OF_EVENT[eventName] || (command === "status" ? "while reading the status" : "while reading the hook event");
+  const stage = given || (refused ? "while checking the call" : STAGE_OF_EVENT[eventName]) || (command === "status" ? "while reading the status" : "while reading the hook event");
   const where = /(?:lib|bin)\/[\w.-]+\.mjs:\d+:\d+/.exec(String(error?.stack ?? ""))?.[0] ?? "";
   const sent = Number.isInteger(error?.sent) && error.sent > 0 ? Math.min(error.sent, 999) : 0;
   try {
     const { message } = await import("../lib/messages.mjs");
-    return message("PUT-INTERNAL", { stage, code, where, sent });
+    return refused ? message("PUT-GUARD-FAILED", { stage, code, where }) : message("PUT-INTERNAL", { stage, code, where, sent });
   } catch {
     // The wording itself cannot be loaded: a plain line still says what failed
-    return `purge-useless-tests (PUT-INTERNAL): the plugin failed ${stage} (${code}). Report this line at https://github.com/laststance/claude-plugins/issues.`;
+    return refused
+      ? `purge-useless-tests (PUT-GUARD-FAILED): this call was refused, because the guard failed ${stage} (${code}). Report this line at https://github.com/laststance/claude-plugins/issues.`
+      : `purge-useless-tests (PUT-INTERNAL): the plugin failed ${stage} (${code}). Report this line at https://github.com/laststance/claude-plugins/issues.`;
   }
 };
 
 /** `hook_event_name` of the event being handled, once it has been read. */
 let eventName = "";
+/** True until the handler of the event has been called: what fails before that (stdin, JSON, the code to load) is not the handler's. */
+let isBeforeHandler = true;
 
 try {
   if (command === "status") {
@@ -106,19 +118,32 @@ try {
       PostToolUseFailure: onPostToolUseFailure,
       Stop: onStop,
     };
+    // A guard entry that is handed anything but the event it guards cannot judge it: the call is refused
+    if (isGuardEntry && event.hook_event_name !== "PreToolUse") throw new TypeError("the guard was not given a PreToolUse event");
     const handler = handlers[event.hook_event_name];
     // An event this plugin did not ask for is ignored
-    if (handler) emit(await handler(event, process.env, canRequest));
+    if (handler) {
+      // From here a failure is the handler's own: only the handler says whether it refuses the call
+      isBeforeHandler = false;
+      emit(await handler(event, process.env, canRequest));
+    }
   } else {
     // A wrong command is a usage error: say so on stderr and fail
     console.error(`unknown command ${JSON.stringify(command ?? "")}. usage: cli.mjs hook | cli.mjs status --data <dir> [--project <dir>]`);
     process.exitCode = 2;
   }
 } catch (error) {
-  const text = await failureLine(error, eventName);
-  // A hook reports through its JSON output and never fails the session; the status command fails normally
-  if (command === "hook") emit({ systemMessage: text });
-  else {
+  // The guard fails closed: the handler says it could not judge the call, or a guard entry failed before any handler ran
+  const refused = command === "hook" && (error?.refuse === true || (isGuardEntry && isBeforeHandler));
+  const text = await failureLine(error, eventName, refused);
+  if (refused) {
+    // Exit code 2 refuses the call and shows stderr to Claude; any other code is left to Claude Code's own rule for a failed hook
+    process.stderr.write(`${text}\n`);
+    process.exitCode = 2;
+  } else if (command === "hook") {
+    // A hook reports through its JSON output and never fails the session; the status command fails normally
+    emit({ systemMessage: text });
+  } else {
     console.error(text);
     process.exitCode = 1;
   }
