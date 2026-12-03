@@ -1,4 +1,4 @@
-import type { EngineInterface, Register } from 'claude-code'
+import type { EngineInterface, Register, SessionMessage } from 'claude-code'
 
 import { hasColour, planOutput, type OutputPlan } from '../outputs.mjs'
 
@@ -15,6 +15,10 @@ type Payload = { command: string } | { code: string; language: string } | Output
  * left for Claude Code to draw).
  */
 type Colours = Result | 'pending' | 'failed' | 'plain'
+/** Why one run of the colouring worker came to nothing: what went wrong, and whether the program could not even start. */
+type WorkerFailure = { message: string; didNotStart: boolean }
+/** What one run of the colouring worker came to: its colours, or why it failed. */
+type WorkerRun = { result: Result } | { failure: WorkerFailure }
 type Options = { editor: string; theme: string; strength: number; codeStrength: number; outputStrength: number; collapsedLines: number }
 /** The fields of a Bash result this mod reads; the rest it leaves to Claude Code. */
 type BashOutput = {
@@ -43,6 +47,16 @@ const MAX_CALLS = 20_000
 // At most this many colouring workers run at once: a resumed session draws many rows together, and each worker is a
 // node process that loads the grammars
 const MAX_WORKERS = 4
+// How long a colouring worker may run before the engine kills it (and `$.process.run` rejects)
+const WORKER_TIMEOUT_MS = 8000
+// A worker that failed for a reason that may pass (a timeout on a busy machine, a kill, a crash) waits this long, then
+// its payload is tried once more. A program that cannot start is not: it cannot start again
+const WORKER_RETRY_DELAY_MS = 1000
+// This many payloads in a row whose worker failed even after its retry, with no worker succeeding between them, are a
+// lasting failure and the user is told once. One killed worker is not; while the failures last, no payload is retried
+const LASTING_FAILURES = 3
+// How long the notice that the worker cannot run stays on screen
+const WORKER_NOTICE_MS = 12_000
 // The nodes an Output block's rows may take in one drawn tree. The engine refuses a tree past 20,000 (index.d.ts,
 // ClientElements), and the rest of this one (the ⎿, the fold, the sibling rows) takes a few more. An expanded block
 // past it (some 5,000 short lines, or fewer with many colours each) is drawn by Claude Code
@@ -61,6 +75,11 @@ const MAX_OUTPUT_LINES = 2000
 const MAX_OUTPUT_CHARS = 200_000
 // How long a finished Bash call waits for its Output block to be coloured, so the block is ready when first drawn
 const OUTPUT_WAIT_MS = 1500
+// How many of a resumed conversation's newest rows are read at session start to find the Bash calls to colour: a call
+// takes two rows (its tool_use and its tool_result), and the blocks drawn last are the ones a person looks at
+const WARM_ROWS = 200
+// How many of those calls (the newest) have their command and Output block coloured at session start
+const WARM_CALLS = 12
 // Claude Code's own fold of a collapsed result: rows shown, and the columns its indent takes from the width
 const FOLD_ROWS = 3
 const FOLD_INDENT = 10
@@ -129,6 +148,10 @@ let isRegroupRedrawAsked = false
 // grouped rows first drawn before their colours were back and too tall for the main screen to redraw, by call and
 // fold state: such a row keeps its plain styling in that state (its text is still read from each drawing's record)
 const keptPlain = new Map<string, true>()
+// payloads in a row whose worker failed even after its retry, since a worker last succeeded (see LASTING_FAILURES)
+let workerFailuresInARow = 0
+// whether the user was told that the worker cannot run: once a session is enough
+let isWorkerNoticeShown = false
 let options: Options = { editor: 'auto', theme: '', strength: 0.55, codeStrength: 1, outputStrength: 0.75, collapsedLines: 3 }
 
 /**
@@ -259,11 +282,102 @@ const endWork = () => {
 }
 
 /**
+ * Runs the colouring worker (tokenize.mjs) once for a payload and says what came of it.
+ *
+ * Holds one of the {@link MAX_WORKERS} slots only while the process runs, so the wait before a retry takes none. Called
+ * by {@link highlight}, once for each attempt.
+ *
+ * @param $ - The engine interface, for `$.process.run`.
+ * @param payload - What to colour.
+ * @returns the worker's colours, or the failure: the engine could not start the program (`node` missing from the PATH),
+ *   the worker overran {@link WORKER_TIMEOUT_MS} (the engine kills it and rejects), exited non-zero, or printed text that
+ *   is not JSON. A child ended by a signal reads as exit code 1, so a kill is a non-zero exit
+ * @example
+ * await runWorker($, { command: 'ls -la' }) // => { result: { lines: [[{ t: 'ls', ... }]], editor: 'vscode', theme: '...' } }
+ * // with no node on the PATH
+ * await runWorker($, { command: 'ls -la' }) // => { failure: { message: '... failed to start: ENOENT: ...', didNotStart: true } }
+ */
+const runWorker = async ($: EngineInterface, payload: Payload): Promise<WorkerRun> => {
+  await startWork()
+
+  try {
+    // the worker plans an Output block itself; the call id and the hook's plan are only for the cache
+    const { id: _id, plan: _plan, ...asked } = payload as Payload & { id?: string; plan?: OutputPlan }
+    let done
+    try {
+      done = await $.process.run(['node', `${$.plugin.root}/tokenize.mjs`], {
+        stdin: JSON.stringify({ ...asked, editor: options.editor, theme: options.theme }),
+        timeoutMs: WORKER_TIMEOUT_MS,
+      })
+    } catch (error) {
+      // the engine rejects when the program cannot start ("failed to start: ENOENT ...") and when it overruns the limit
+      // ("aborted: still running after 8000ms"): only the first is the same on every run
+      return { failure: { message: String(error), didNotStart: /failed to start/.test(String(error)) } }
+    }
+    if (done.exitCode !== 0) return { failure: { message: `Error: ${done.stderr.slice(0, 300) || `the worker exited with ${done.exitCode}`}`, didNotStart: false } }
+    try {
+      return { result: JSON.parse(done.stdout) as Result }
+    } catch (error) {
+      return { failure: { message: String(error), didNotStart: false } }
+    }
+  } finally {
+    endWork()
+  }
+}
+
+/**
+ * The text of the notice that tells the user the worker cannot run.
+ *
+ * The toast already carries the plugin's name, and on a terminal that prints into its scrollback it is one line on the
+ * notification bar, cut at the screen's width: what happened and what to do come first. Called by
+ * {@link noteWorkerFailure} when the failure is lasting.
+ *
+ * @param failure - The failure that settled it: a program that cannot start, or the last of several in a row.
+ * @returns one short line to show in a toast
+ * @example
+ * workerNotice({ message: 'HooksError: ... failed to start: ENOENT: Executable not found in $PATH: "node"', didNotStart: true })
+ * // => 'cannot start node (ENOENT), so commands and their output stay uncoloured. Put node on your PATH, then restart Claude Code.'
+ */
+const workerNotice = (failure: WorkerFailure) => {
+  if (failure.didNotStart) {
+    // the engine's reason is long ("ENOENT: Executable not found in $PATH: ..."): its error code says it
+    const code = /failed to start: ([A-Z]+)/.exec(failure.message)?.[1] ?? 'failed to start'
+    return `cannot start node (${code}), so commands and their output stay uncoloured. Put node on your PATH, then restart Claude Code.`
+  }
+  // what went wrong, without the engine's "HooksError: syntax-highlight: $.process.run(node)" lead-in, on one line
+  const reason = failure.message.replace(/^.*?\$\.process\.run\(node\) /, '').replace(/\s+/g, ' ').slice(0, 80)
+  return `the colouring worker failed ${workerFailuresInARow} times in a row (${reason}), so commands and their output may stay uncoloured.`
+}
+
+/**
+ * Counts a payload whose worker failed even after its retry, and tells the user once when the failure is lasting.
+ *
+ * `highlight` writes a failure to the debug log only, so with no `node` on the PATH every row stayed uncoloured and
+ * nothing on screen said why. A program that cannot start is a lasting failure at once. Any other failure is one only
+ * when {@link LASTING_FAILURES} payloads in a row failed, so a single killed worker raises no notice. Called by
+ * {@link highlight}.
+ *
+ * @param $ - The engine interface, for `$.ui.toast`.
+ * @param failure - The failure of the payload's last attempt.
+ */
+const noteWorkerFailure = ($: EngineInterface, failure: WorkerFailure) => {
+  workerFailuresInARow++
+  // one notice a session; a failure that may be a one-off stays quiet until it repeats
+  if (isWorkerNoticeShown || (!failure.didNotStart && workerFailuresInARow < LASTING_FAILURES)) return
+  isWorkerNoticeShown = true
+  $.ui.toast(workerNotice(failure), { timeoutMs: WORKER_NOTICE_MS })
+}
+
+/**
  * Colours a payload in the node worker (tokenize.mjs) and caches the lines, then redraws.
  *
  * Called when a Bash call starts (its command), when it ends (its Output block), when `show_code` runs, and by a
- * render hook that finds nothing cached yet. A failure is cached too, so the row stays as Claude Code draws it, and so
- * is an Output block the worker leaves uncoloured (a Language with no grammar, `cat notes.zzunknown`).
+ * render hook that finds nothing cached yet. A worker that failed for a reason that may pass (a timeout, a kill, a
+ * crash) is run once more after {@link WORKER_RETRY_DELAY_MS}; a program that cannot start is not, and while
+ * {@link LASTING_FAILURES} payloads in a row have failed no payload is retried. A failure that stays is cached, so the
+ * row stays as Claude Code draws it (and is not retried on every redraw), and so is an Output block the worker leaves
+ * uncoloured (a Language with no grammar, `cat notes.zzunknown`). The payload stays `pending` across the retry, so a
+ * redraw in between starts no second worker.
  *
  * @param $ - The engine interface, for `$.process.run`.
  * @param payload - What to colour.
@@ -274,24 +388,27 @@ const endWork = () => {
  */
 const highlight = async ($: EngineInterface, payload: Payload) => {
   keepColours(payload, 'pending')
-  await startWork()
-
-  try {
-    // the worker plans an Output block itself; the call id and the hook's plan are only for the cache
-    const { id: _id, plan: _plan, ...asked } = payload as Payload & { id?: string; plan?: OutputPlan }
-    const done = await $.process.run(['node', `${$.plugin.root}/tokenize.mjs`], {
-      stdin: JSON.stringify({ ...asked, editor: options.editor, theme: options.theme }),
-      timeoutMs: 8000,
-    })
-    if (done.exitCode !== 0) throw new Error(done.stderr.slice(0, 300))
-    const result = JSON.parse(done.stdout) as Result
-    // an Output block with nothing coloured is Claude Code's to draw, as a block with nothing to colour is
-    keepColours(payload, 'output' in payload && !isColoured(result) ? 'plain' : result)
-  } catch (error) {
+  let run = await runWorker($, payload)
+  if ('failure' in run) {
+    $.ui.log(`syntax-highlight: ${run.failure.message}`, { to: 'debug' })
+    // a failure that may pass is tried once more, after a pause for a busy machine; not one that repeats by nature
+    if (!run.failure.didNotStart && workerFailuresInARow < LASTING_FAILURES) {
+      try {
+        await $.clock.sleep(WORKER_RETRY_DELAY_MS)
+      } catch {
+        // a pause that fails still ends in the retry
+      }
+      run = await runWorker($, payload)
+      if ('failure' in run) $.ui.log(`syntax-highlight: ${run.failure.message} (second attempt)`, { to: 'debug' })
+    }
+  }
+  if ('failure' in run) {
     keepColours(payload, 'failed')
-    $.ui.log(`syntax-highlight: ${String(error)}`, { to: 'debug' })
-  } finally {
-    endWork()
+    noteWorkerFailure($, run.failure)
+  } else {
+    workerFailuresInARow = 0
+    // an Output block with nothing coloured is Claude Code's to draw, as a block with nothing to colour is
+    keepColours(payload, 'output' in payload && !isColoured(run.result) ? 'plain' : run.result)
   }
   $.ui.invalidate('ui.render')
 }
@@ -404,6 +521,65 @@ const outputPayload = (id: string, head: string): OutputPayload | null => {
   const payload = head === '' || !hasColour(head.split('\n'), plan) ? null : { output: head, command, id, plan }
   remember(payloads, memoKey, { head, payload })
   return payload
+}
+
+/**
+ * Starts the colours of the newest Bash calls of a conversation, from what the transcript stored for them.
+ *
+ * A resumed session draws its old rows at once, and a row whose colours are not ready is drawn as Claude Code draws it
+ * and again when they are. This takes each Bash call's command and result from the conversation instead of waiting for
+ * its rows to be drawn: every command is remembered (so a result drawn before its command row is planned at once), and
+ * the command and the Output block of the newest {@link WARM_CALLS} calls are coloured from the text a drawing will
+ * carry. It does not hold anything back: on Claude Code 2.1.335 the first drawing of a resumed transcript is made before
+ * the plugins are loaded and a render hook cannot hold it, so an expanded block taller than the main screen that is
+ * drawn then is still kept as Claude Code drew it (see {@link isTooTallToRedraw}). Called by {@link warmFromConversation}.
+ *
+ * @param $ - The engine interface, for the workers.
+ * @param rows - The conversation's rows, oldest first, as `$.session.messages` returns them.
+ * @example
+ * warmColours($, await $.session.messages({ last: 200 }))
+ * // the commands and results of the newest twelve Bash calls start being coloured
+ */
+const warmColours = ($: EngineInterface, rows: readonly SessionMessage[]) => {
+  const newest: Array<{ id: string; command: string; stdout: string }> = []
+  // newest first, to pick the calls the screen can still redraw and a person looks at
+  for (const row of [...rows].reverse()) {
+    for (const use of [...row.toolUses].reverse()) {
+      if (use.tool !== 'Bash' || typeof use.input.command !== 'string') continue
+      const command = use.input.command.trimEnd()
+      remember(commands, use.tool_use_id, command, MAX_CALLS)
+      // a call that errored or has no stored result is drawn by Claude Code, or is still running
+      const result = use.isError === true ? null : colourableResult(use.result)
+      if (result !== null && newest.length < WARM_CALLS) newest.push({ id: use.tool_use_id, command, stdout: result.stdout })
+    }
+  }
+  // started in the order they are drawn, as the worker queue serves the newest waiting colouring first
+  for (const { id, command, stdout } of newest.reverse()) {
+    if (command !== '' && coloursOf({ command }) === undefined) void highlight($, { command })
+    const payload = outputPayload(id, capOutput(stdout).head)
+    if (payload !== null && coloursOf(payload) === undefined) void highlight($, payload)
+  }
+}
+
+/**
+ * Reads the conversation the session holds and starts the colours of its newest Bash calls.
+ *
+ * Called by the `session.start` hook, not awaited: a resumed session (`claude --resume`, `--continue`) is readable there,
+ * a new one holds no rows. It never fails: a read that is refused or a conversation that cannot be coloured leaves its
+ * rows to be coloured as they are drawn, as before.
+ *
+ * @param $ - The engine interface, for `$.session.messages`.
+ * @example
+ * void warmFromConversation($)
+ */
+const warmFromConversation = async ($: EngineInterface) => {
+  try {
+    const rows = await $.session.messages({ last: WARM_ROWS })
+    // a refusal comes back as `{ deny }`, not as rows
+    if (Array.isArray(rows)) warmColours($, rows)
+  } catch (error) {
+    $.ui.log(`syntax-highlight: could not read the conversation to colour it: ${String(error)}`, { to: 'debug' })
+  }
 }
 
 // how many terminal cells a character takes: two for wide (CJK, full-width, emoji), else one
@@ -791,6 +967,10 @@ const groupedRow = ($: EngineInterface, e: GroupedRowEvent, elements: { Box: any
 
 export const register: Register = (on, userOptions) => {
   options = { ...options, ...(userOptions as Partial<Options>) }
+  // each load counts worker failures afresh and may tell the user once: a count or a notice left by an earlier load of the
+  // module (a test in the same file) is not this load's
+  workerFailuresInARow = 0
+  isWorkerNoticeShown = false
 
   // the tool Claude calls to show you code in a language of its choice
   on('session.start', async ($, e, next) => {
@@ -809,6 +989,10 @@ export const register: Register = (on, userOptions) => {
       },
       isDeferred: false,
     })
+    // a resumed conversation (`claude --resume`, `--continue`) is readable now: its newest Bash calls start being coloured,
+    // without holding the start up (Claude Code draws the transcript at this very moment). A session with a person at the
+    // prompt only: a `-p` run or the SDK draws nothing
+    if (e.isInteractive) void warmFromConversation($)
 
     return next(e)
   })

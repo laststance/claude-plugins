@@ -1,0 +1,275 @@
+import { expect, test } from 'claude-code/testing'
+import type { Engine } from 'claude-code/testing'
+import type { On, SessionMessage } from 'claude-code'
+
+// the test kit runs on a runtime with timers; Claude Code's types leave them out, as a mod has none of its own
+declare function setTimeout(callback: () => void, ms: number): unknown
+
+const PLUGIN = 'syntax-highlight'
+const CLAUDE_CODE_DRAWS = 'claude code draws this row'
+const MAIN_SCREEN = { columns: 80, rows: 24, isFullscreen: false }
+
+/** One Bash call of a stored conversation, as `$.session.messages` reports it. */
+type StoredCall = { id: string; command: string; stdout: string; isError?: true }
+
+/** What a read of the conversation is answered with: its rows, a refusal as a value, or the hook's own refusal. */
+type ReadAnswer = { value: SessionMessage[] | { deny: string } } | { deny: string }
+
+/**
+ * What the engine stand-in saw: each result Claude Code was asked to draw, each text the worker was asked to colour, each
+ * read of the conversation, and how many colourings have finished (each ends by asking for a redraw).
+ */
+type Seen = { drawnByClaudeCode: Record<string, unknown>[]; workerTexts: string[]; reads: unknown[]; colouringsFinished: number }
+
+/**
+ * A conversation's rows for a list of Bash calls: each call is the assistant's tool use, carrying the result the
+ * transcript stored for it, then the user's tool result.
+ *
+ * @param calls - The calls, oldest first.
+ * @returns the rows, oldest first, as `$.session.messages` returns them
+ */
+const conversationOf = (calls: StoredCall[]): SessionMessage[] =>
+  calls.flatMap(call => [
+    {
+      role: 'assistant' as const,
+      text: '',
+      toolUses: [
+        {
+          tool_use_id: call.id,
+          tool: 'Bash',
+          input: { command: call.command },
+          result: { stdout: call.stdout, stderr: '', interrupted: false, isImage: false, noOutputExpected: false },
+          text: call.stdout,
+          ...(call.isError === true ? { isError: true as const } : {}),
+        },
+      ],
+    },
+    { role: 'user' as const, text: '', toolUses: [], toolResults: [{ tool_use_id: call.id, text: call.stdout, isError: call.isError === true }] },
+  ])
+
+/**
+ * Stands in for Claude Code beneath the mod: draws any row it is asked for as one Text, answers the colouring worker
+ * (tokenize.mjs) with every line red, answers each read of the conversation as the test says, and answers the events the
+ * plugin passes on at session start.
+ *
+ * @param on - The test's `on`, whose hooks sit beneath every plugin.
+ * @param answerRead - What a read of the conversation (`$.session.messages(args)`) is answered with.
+ * @param isWorkerStuck - Whether the worker never answers.
+ * @returns what the stand-in saw, filled in as the test runs
+ */
+const standInForClaudeCode = (on: On, answerRead: (args: { id?: string; last?: number }) => ReadAnswer, isWorkerStuck = false): Seen => {
+  const seen: Seen = { drawnByClaudeCode: [], workerTexts: [], reads: [], colouringsFinished: 0 }
+  on('ui.render', ($, e) => {
+    if (e.component === 'ToolResult') seen.drawnByClaudeCode.push(e.props.output as Record<string, unknown>)
+    const { Text } = $.ui.resolve(e)
+
+    return <Text>{CLAUDE_CODE_DRAWS}</Text>
+  })
+  on('process.run', (_, e) => {
+    const asked = JSON.parse(String(e.init?.stdin ?? '{}')) as Record<string, unknown>
+    const text = String(asked.output ?? asked.code ?? asked.command ?? '')
+    seen.workerTexts.push(text)
+    if (isWorkerStuck) return new Promise<never>(() => {})
+    const lines = text.split('\n').map(t => (t === '' ? [] : [{ t, fg: '#ff0000', b: false, i: false, u: false }]))
+
+    return { value: { exitCode: 0, stdout: JSON.stringify({ editor: 'test', theme: 'test', lines }), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  on('session.messages', (_, e) => {
+    seen.reads.push(e)
+
+    return answerRead(e)
+  })
+  on('ui.invalidate', (_, e, next) => {
+    seen.colouringsFinished++
+
+    return next(e)
+  })
+  on('tool.register', (_, e) => ({ value: { tool: e.name } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+
+  return seen
+}
+
+/**
+ * Waits until the colourings the session start began have finished: the session start does not hold itself up for them.
+ *
+ * @param seen - What the stand-in saw.
+ * @param count - How many colourings (a command or an Output block each) the test expects.
+ * @throws when they have not finished after a second
+ */
+const untilColoured = async (seen: Seen, count: number) => {
+  for (let tries = 0; seen.colouringsFinished < count; tries++) {
+    if (tries > 200) throw new Error(`only ${seen.colouringsFinished} of ${count} colourings finished`)
+    await new Promise(resolve => setTimeout(() => resolve(undefined), 5))
+  }
+}
+
+/** The Bash call's own row. */
+const commandRow = (id: string, command: string) =>
+  ({
+    plugin: PLUGIN,
+    surface: 'terminal',
+    component: 'ToolUse',
+    requestId: id,
+    viewport: MAIN_SCREEN,
+    props: { tool_use_id: id, tool: 'Bash', input: { command }, isRunning: false, isErrored: false, isInterrupted: false, isExpanded: true },
+  }) as const
+
+/** The Bash call's Output block. */
+const outputBlock = (id: string, stdout: string, isExpanded = true) =>
+  ({
+    plugin: PLUGIN,
+    surface: 'terminal',
+    component: 'ToolResult',
+    requestId: id,
+    viewport: MAIN_SCREEN,
+    props: { tool_use_id: id, tool: 'Bash', output: { stdout, stderr: '', interrupted: false, isImage: false, noOutputExpected: false }, isErrored: false, isExpanded },
+  }) as const
+
+/** A Markdown list of `count` items, one a line. */
+const listOf = (count: number) => `${Array.from({ length: count }, (_, n) => `- item ${n}`).join('\n')}\n`
+
+/** The start of a session, as the engine raises it once a conversation is loaded. */
+const startSession = ($: Engine, isInteractive = true) => $.session.start({ cwd: '/Users/me/project', surface: 'terminal', isInteractive })
+
+test('a block taller than the main screen is coloured on its first draw when the session start had its colours ready', async ($, on) => {
+  // Arrange: the resumed conversation holds a 40-line `cat`; the session starts and its colours are made before anything is drawn
+  const stdout = listOf(40)
+  const rows = conversationOf([{ id: 'resumed-1', command: 'cat resumed-list.md', stdout }])
+  const seen = standInForClaudeCode(on, () => ({ value: rows }))
+  await startSession($)
+  await untilColoured(seen, 2)
+
+  // Act: the result is drawn before its command row, as a resumed session draws it, expanded and taller than 24 rows
+  const block = await $.ui.mount(outputBlock('resumed-1', stdout))
+
+  // Assert: the first drawing is the mod's coloured block; Claude Code never drew a plain one above it
+  const texts = (await block.findAll({ type: 'Text' })).map(t => t.text)
+  expect(texts).toContain('- item 0')
+  expect(texts).toContain('- item 39')
+  expect(texts).not.toContain(CLAUDE_CODE_DRAWS)
+  expect(seen.drawnByClaudeCode).toEqual([])
+  await block.unmount()
+})
+
+test('the command row of a resumed call is coloured on its first draw, with no worker started when it is drawn', async ($, on) => {
+  // Arrange
+  const rows = conversationOf([{ id: 'resumed-2', command: 'echo resumed command', stdout: 'resumed command\n' }])
+  const seen = standInForClaudeCode(on, () => ({ value: rows }))
+  await startSession($)
+  // only the command has anything to colour: what an `echo` prints is plain text
+  await untilColoured(seen, 1)
+  const workersAtStart = seen.workerTexts.length
+
+  // Act
+  const row = await $.ui.mount(commandRow('resumed-2', 'echo resumed command'))
+
+  // Assert
+  const texts = (await row.findAll({ type: 'Text' })).map(t => t.text)
+  expect(texts).toContain('echo resumed command')
+  expect(texts).not.toContain(CLAUDE_CODE_DRAWS)
+  expect(seen.workerTexts.length).toBe(workersAtStart)
+  await row.unmount()
+})
+
+test('a session start is not held up by workers that never answer', async ($, on) => {
+  // Arrange: the resumed conversation holds a call, and every colouring worker hangs
+  const rows = conversationOf([{ id: 'resumed-stuck', command: 'cat stuck.md', stdout: '# Stuck\n' }])
+  const seen = standInForClaudeCode(on, () => ({ value: rows }), true)
+
+  // Act
+  const started = await startSession($)
+
+  // Assert: the start went on with its colours still being made
+  expect(started).toEqual({ cwd: '/Users/me/project' })
+  expect(seen.workerTexts).toEqual(expect.arrayContaining(['# Stuck', 'cat stuck.md']))
+})
+
+test('a session with nobody at the prompt (a -p run) reads no conversation and starts no worker', async ($, on) => {
+  // Arrange
+  const rows = conversationOf([{ id: 'resumed-3', command: 'cat headless.md', stdout: '# Headless\n' }])
+  const seen = standInForClaudeCode(on, () => ({ value: rows }))
+
+  // Act
+  await startSession($, false)
+
+  // Assert
+  expect(seen.reads).toEqual([])
+  expect(seen.workerTexts).toEqual([])
+})
+
+test('only the newest twelve Bash calls of a long conversation are coloured at the session start', async ($, on) => {
+  // Arrange: fifteen calls, each printing a Markdown heading of its own
+  const calls = Array.from({ length: 15 }, (_, n) => ({ id: `resumed-long-${n + 1}`, command: `cat long-${n + 1}.md`, stdout: `# Long ${n + 1}\n` }))
+  const rows = conversationOf(calls)
+  const seen = standInForClaudeCode(on, () => ({ value: rows }))
+
+  // Act
+  await startSession($)
+  await untilColoured(seen, 24)
+
+  // Assert: the blocks of calls 4 to 15 and their commands, and nothing of the three oldest
+  expect(seen.workerTexts.filter(text => text.startsWith('# Long')).sort()).toEqual([
+    '# Long 10',
+    '# Long 11',
+    '# Long 12',
+    '# Long 13',
+    '# Long 14',
+    '# Long 15',
+    '# Long 4',
+    '# Long 5',
+    '# Long 6',
+    '# Long 7',
+    '# Long 8',
+    '# Long 9',
+  ])
+  expect(seen.workerTexts.filter(text => text.startsWith('cat long-'))).toHaveLength(12)
+  expect(seen.workerTexts).not.toContain('# Long 1')
+  expect(seen.workerTexts).not.toContain('cat long-3.md')
+})
+
+test('an errored Bash call, a call of another tool and a call with no stored result are not coloured at the session start', async ($, on) => {
+  // Arrange: an errored call, a Read call, a Bash call still running (no result yet) and one that finished
+  const finished = conversationOf([{ id: 'resumed-ok', command: 'cat finished.md', stdout: '# Finished\n' }])
+  const errored = conversationOf([{ id: 'resumed-error', command: 'cat missing.md', stdout: '# Never drawn as a block\n', isError: true }])
+  const read: SessionMessage = {
+    role: 'assistant',
+    text: '',
+    toolUses: [{ tool_use_id: 'resumed-read', tool: 'Read', input: { file_path: '/tmp/read.md' }, result: { stdout: '# Read\n' }, text: '# Read\n' }],
+  }
+  const running: SessionMessage = { role: 'assistant', text: '', toolUses: [{ tool_use_id: 'resumed-running', tool: 'Bash', input: { command: 'sleep 99' } }] }
+  const rows = [...errored, read, running, ...finished]
+  const seen = standInForClaudeCode(on, () => ({ value: rows }))
+
+  // Act
+  await startSession($)
+  await untilColoured(seen, 2)
+
+  // Assert: only the finished call's command and block were sent to a worker
+  expect(seen.workerTexts.sort()).toEqual(['# Finished', 'cat finished.md'])
+})
+
+test('a conversation that cannot be read leaves the session start as it was', async ($, on) => {
+  // Arrange: the read is refused as a value for one start, and rejected by a hook for the other
+  const refusedAsValue = standInForClaudeCode(on, () => ({ value: { deny: 'not a session of this project' } }))
+
+  // Act
+  const started = await startSession($)
+
+  // Assert: the start went on, and no worker was asked
+  expect(started).toEqual({ cwd: '/Users/me/project' })
+  expect(refusedAsValue.reads).toEqual([{ last: 200 }])
+  expect(refusedAsValue.workerTexts).toEqual([])
+})
+
+test('a read of the conversation that is rejected leaves the session start as it was', async ($, on) => {
+  // Arrange: a hook refuses the read outright, so `$.session.messages` rejects
+  const seen = standInForClaudeCode(on, () => ({ deny: 'rows are not for this plugin' }))
+
+  // Act
+  const started = await startSession($)
+
+  // Assert
+  expect(started).toEqual({ cwd: '/Users/me/project' })
+  expect(seen.workerTexts).toEqual([])
+})

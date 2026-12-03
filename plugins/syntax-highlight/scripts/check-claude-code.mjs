@@ -1,0 +1,350 @@
+// Run after a Claude Code upgrade (README, "After a Claude Code upgrade"; docs/adr/0002 and 0003): checks that the rows
+// this mod leaves to Claude Code are still the ones Claude Code draws. Read only: it reads the installed Claude Code,
+// recent session transcripts and the mod's own files, writes nothing, and prints the names of fields and their counts,
+// never the contents of a record.
+//
+//   node plugins/syntax-highlight/scripts/check-claude-code.mjs [--days 3] [--bundle <claude binary or cli.js>]
+//                                                               [--projects <dir>] [--types <claude-code/index.d.ts>]
+//
+// Exit code 0: nothing new. 1: something needs a look (a field this mod does not know, or a documented contract that
+// changed). 2: a source could not be read, so the check says nothing (the renderer was not found in the bundle, or there
+// were no records): read the renderer by hand, as docs/adr/0002 says.
+
+import { execFileSync } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { createInterface } from 'node:readline'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+import { roleOf } from '../bash-result-fields.mjs'
+
+const PLUGIN_ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
+// The strings only the Bash result renderer draws, one after the other: its "(No output)" row follows "Running in the
+// background", and the fields it reads are destructured from the result a few thousand characters before them
+const RENDERER_ANCHOR = '(No output)'
+const RENDERER_COMPANION = 'Running in the background'
+const BYTES_BEFORE_ANCHOR = 8000
+const READ_CHUNK_BYTES = 64 * 1024 * 1024
+
+/**
+ * The fields a Bash result renderer reads from the result, out of the text before its "(No output)" row.
+ *
+ * The renderer destructures them in one statement, `{stdout:a,stderr:b,...}=result`: the property names survive
+ * minifying, where the variable names do not. The last such statement in the text is the renderer's.
+ *
+ * @param {string} text - The bundle's text before the anchor.
+ * @returns {string[] | null} the field names in the order read, or null when no such statement is there
+ * @example
+ * rendererFieldsIn('let {stdout:c,stderr:P,isImage:M}=s,p=c') // => ['stdout', 'stderr', 'isImage']
+ */
+export const rendererFieldsIn = text => {
+  let fields = null
+  for (const match of text.matchAll(/\{(stdout:[\w$]+(?:,[\w$]+:[\w$]+)*)\}=[\w$]+/g)) {
+    fields = (match[1] ?? '').split(',').map(pair => pair.slice(0, pair.indexOf(':')))
+  }
+  return fields
+}
+
+/**
+ * Finds, in a file of any size, the text just before each place a string stands.
+ *
+ * Reads the file in chunks, so a native binary of hundreds of megabytes is searched in a fraction of a second and a few
+ * dozen megabytes of memory. Bytes are read as latin1: the strings looked for are ASCII.
+ *
+ * @param {string} file - The path to read.
+ * @param {string} anchor - The text to look for.
+ * @param {number} bytesBefore - How much of what stands before each place to hand back.
+ * @param {number} [chunkBytes] - How much each read takes; a test makes it small to put places across chunk edges.
+ * @returns {string[]} one text per place the anchor stands, each ending with the anchor
+ * @example
+ * windowsBefore('/usr/local/bin/claude', '(No output)', 8000).length // => 3
+ */
+export const windowsBefore = (file, anchor, bytesBefore, chunkBytes = READ_CHUNK_BYTES) => {
+  const needle = Buffer.from(anchor, 'latin1')
+  const windows = []
+  const fd = fs.openSync(file, 'r')
+  try {
+    const size = fs.fstatSync(fd).size
+    const buffer = Buffer.alloc(bytesBefore + chunkBytes + needle.length)
+    // each pass reads one chunk, the `bytesBefore` ahead of it (the text before a place near the chunk's start) and one
+    // needle past it (a place at the chunk's end)
+    for (let start = 0; start < size; start += chunkBytes) {
+      const from = Math.max(0, start - bytesBefore)
+      const wanted = Math.min(buffer.length, size - from)
+      let length = 0
+      // a read of a regular file fills the buffer, but is allowed to return less
+      while (length < wanted) {
+        const got = fs.readSync(fd, buffer, length, wanted - length, from + length)
+        if (got === 0) break
+        length += got
+      }
+      const chunk = buffer.subarray(0, length)
+      for (let at = chunk.indexOf(needle); at !== -1; at = chunk.indexOf(needle, at + 1)) {
+        // a place belongs to the pass whose chunk it starts in
+        if (from + at < start || from + at >= start + chunkBytes) continue
+        windows.push(chunk.subarray(Math.max(0, at - bytesBefore), at + needle.length).toString('latin1'))
+      }
+    }
+  } finally {
+    fs.closeSync(fd)
+  }
+  return windows
+}
+
+/**
+ * The fields the installed Claude Code's Bash result renderer reads.
+ *
+ * @param {string} bundle - The Claude Code binary, or its `cli.js`.
+ * @returns {string[] | null} the field names, or null when the renderer's statement was not found: its code changed
+ *   shape, and the renderer is to be read by hand
+ * @example
+ * rendererFieldsOf('/Users/me/.local/share/claude/versions/2.1.335')
+ * // => ['stdout', 'stderr', 'isImage', 'returnCodeInterpretation', 'noOutputExpected', 'backgroundTaskId', ...]
+ */
+export const rendererFieldsOf = bundle => {
+  for (const text of windowsBefore(bundle, RENDERER_ANCHOR, BYTES_BEFORE_ANCHOR)) {
+    if (!text.includes(RENDERER_COMPANION)) continue
+    const fields = rendererFieldsIn(text)
+    if (fields !== null) return fields
+  }
+  return null
+}
+
+/**
+ * Counts the keys of the Bash results (the `toolUseResult` records that have a `stdout`) in recent session transcripts.
+ *
+ * Only key names and counts are kept: nothing a record holds is stored or printed.
+ *
+ * @param {string} projectsDir - Where the transcripts are, `~/.claude/projects`; searched whole, subagents' too.
+ * @param {number} days - How far back, by the file's modification time.
+ * @returns {Promise<{ files: number; records: number; keys: Map<string, number> }>} the transcripts read, the Bash results
+ *   in them, and how many results hold each key
+ * @example
+ * (await keysOfRecentResults('/Users/me/.claude/projects', 3)).keys.get('bashEditDiff') // => 2993
+ */
+export const keysOfRecentResults = async (projectsDir, days) => {
+  const since = Date.now() - days * 86_400_000
+  const files = []
+  /** @param {string} dir */
+  const walk = async dir => {
+    for (const entry of await fs.promises.readdir(dir, { withFileTypes: true })) {
+      const entryPath = path.join(dir, entry.name)
+      if (entry.isDirectory()) await walk(entryPath)
+      else if (entry.name.endsWith('.jsonl') && (await fs.promises.stat(entryPath)).mtimeMs >= since) files.push(entryPath)
+    }
+  }
+  await walk(projectsDir)
+  const keys = new Map()
+  let records = 0
+  for (const file of files) {
+    const lines = createInterface({ input: fs.createReadStream(file), crlfDelay: Infinity })
+    for await (const line of lines) {
+      // most rows are no Bash result: skip them before parsing
+      if (!line.includes('"toolUseResult"') || !line.includes('"stdout"')) continue
+      let row
+      try {
+        row = JSON.parse(line)
+      } catch {
+        continue
+      }
+      const result = row?.toolUseResult
+      if (result === null || typeof result !== 'object' || Array.isArray(result) || typeof result.stdout !== 'string') continue
+      records++
+      for (const key of Object.keys(result)) keys.set(key, (keys.get(key) ?? 0) + 1)
+    }
+  }
+  return { files: files.length, records, keys }
+}
+
+/**
+ * Checks the documented contract a grouped row depends on (docs/adr/0003) in the types Claude Code wrote for the mod.
+ *
+ * These are statements in the API's own documentation, not Claude Code's behaviour: they say whether the contract is
+ * still written down, and a change in them is a reason to run a session with a group of reads and look (README).
+ *
+ * @param {string} types - The text of `claude-code/index.d.ts`.
+ * @returns {Array<{ what: string; isKept: boolean }>} each statement and whether the types still make it
+ * @example
+ * groupContractIn(typesText)[0] // => { what: 'a ToolGroup event lists its calls', isKept: true }
+ */
+export const groupContractIn = types => {
+  // the types are comments and code over many lines: read them as one line of words
+  const flat = types.replace(/\s*\n\s*(?:\*\s*)?/g, ' ')
+  return [
+    { what: 'a ToolGroup event lists its calls (`calls`)', isKept: /ToolGroup: \{.{0,2500}?calls: ReadonlyArray<ToolGroupCall>/.test(flat) },
+    { what: 'each of those calls names its row (`tool_use_id`)', isKept: /export type ToolGroupCall = \{.{0,900}?tool_use_id\?: string/.test(flat) },
+    { what: "a group's rows draw their result inline, a standalone row's is its own ToolResult", isKept: /group's rows draw it inline; a standalone row's is its own `ToolResult`/.test(flat) },
+  ]
+}
+
+/**
+ * Compares what the renderer reads and what records hold with the mod's table.
+ *
+ * @param {string[] | null} renderer - The fields the renderer reads, or null when it was not found.
+ * @param {Map<string, number>} keys - The keys of recent results and how many hold each.
+ * @returns {{ unknownRendererFields: string[]; unknownKeys: string[]; nowReadFields: string[] }} the renderer's fields the table
+ *   does not know (one may be drawn as a row: it is the case this check is for), the keys of records it does not know, and
+ *   the fields the table lists as not read that the renderer now reads
+ * @example
+ * compareWithTable(['stdout', 'hiddenRunFailure'], new Map([['stdout', 3]]))
+ * // => { unknownRendererFields: [], unknownKeys: [], nowReadFields: ['hiddenRunFailure'] }
+ */
+export const compareWithTable = (renderer, keys) => ({
+  unknownRendererFields: (renderer ?? []).filter(field => roleOf(field) === undefined),
+  unknownKeys: [...keys.keys()].filter(key => roleOf(key) === undefined).sort(),
+  // a field the table says nothing is drawn from, now read by the renderer: it may draw a row from it
+  nowReadFields: (renderer ?? []).filter(field => roleOf(field) === 'notRead'),
+})
+
+/**
+ * The installed `claude`: the first executable of that name on the PATH, followed through its links.
+ *
+ * @returns {string | null} the path of the binary (or `cli.js`), or null when none is on the PATH
+ */
+const installedClaude = () => {
+  for (const dir of (process.env.PATH ?? '').split(path.delimiter)) {
+    const candidate = path.join(dir, 'claude')
+    try {
+      fs.accessSync(candidate, fs.constants.X_OK)
+      if (fs.statSync(candidate).isFile()) return fs.realpathSync(candidate)
+    } catch {
+      // not here
+    }
+  }
+  return null
+}
+
+/**
+ * Reads the command line: `--days`, `--bundle`, `--projects`, `--types`.
+ *
+ * @param {string[]} argv - The arguments after the script's name.
+ * @returns {{ days: number; bundle: string | null; projects: string; types: string }} the settings, defaulted
+ */
+const readArguments = argv => {
+  const settings = {
+    days: 3,
+    bundle: /** @type {string | null} */ (null),
+    projects: path.join(os.homedir(), '.claude', 'projects'),
+    types: path.join(PLUGIN_ROOT, '.claude-plugin', 'types', 'claude-code', 'index.d.ts'),
+  }
+  for (let n = 0; n < argv.length; n += 2) {
+    const value = argv[n + 1]
+    if (value === undefined) throw new Error(`${argv[n]} needs a value`)
+    if (argv[n] === '--days') settings.days = Number(value)
+    else if (argv[n] === '--bundle') settings.bundle = value
+    else if (argv[n] === '--projects') settings.projects = value
+    else if (argv[n] === '--types') settings.types = value
+    else throw new Error(`unknown argument ${argv[n]}`)
+  }
+  if (!(settings.days > 0)) throw new Error('--days is a number of days above 0')
+  return settings
+}
+
+/** What each role of the table is called in the report. */
+const ROLE_TEXT = {
+  colours: 'the text this mod colours',
+  siblingRow: 'a row Claude Code draws under it',
+  drawnWhole: 'Claude Code draws the whole result',
+  noRow: 'read, but adds no row under a stdout',
+  notRead: 'not read by the renderer',
+}
+
+/**
+ * Runs the check and prints its report.
+ *
+ * @param {string[]} argv - The arguments after the script's name.
+ * @returns {Promise<number>} the exit code: 0 nothing new, 1 something to look at, 2 a source could not be read
+ */
+const main = async argv => {
+  const settings = readArguments(argv)
+  let needsLook = false
+  let isInconclusive = false
+  const say = (/** @type {string} */ text = '') => console.log(text)
+
+  // --- the renderer in the installed Claude Code
+  const bundle = settings.bundle ?? installedClaude()
+  let version = 'unknown version'
+  if (settings.bundle === null && bundle !== null) {
+    try {
+      version = execFileSync(bundle, ['--version'], { encoding: 'utf8', timeout: 30_000 }).trim()
+    } catch {
+      // the version is only a label
+    }
+  }
+  say(`Claude Code ${version}: ${bundle ?? 'not found on the PATH (pass --bundle)'}`)
+  const renderer = bundle === null ? null : rendererFieldsOf(bundle)
+  if (renderer === null) {
+    isInconclusive = true
+    say('Bash result renderer: NOT FOUND in the bundle. Its code changed shape: read it by hand (docs/adr/0002) and compare with bash-result-fields.mjs.')
+  } else {
+    say(`Bash result renderer reads ${renderer.length} fields:`)
+    for (const field of renderer) {
+      const role = roleOf(field)
+      say(`  ${role === undefined ? 'NEW ' : role === 'notRead' ? 'READ' : 'ok  '} ${field.padEnd(32)} ${role === undefined ? 'not in bash-result-fields.mjs' : ROLE_TEXT[role]}`)
+    }
+  }
+
+  // --- the records of recent sessions
+  say()
+  let keys = new Map()
+  try {
+    const found = await keysOfRecentResults(settings.projects, settings.days)
+    keys = found.keys
+    say(`Records: ${found.records} Bash results with a stdout, in ${found.files} transcripts of the last ${settings.days} days (${settings.projects})`)
+    if (found.records === 0) {
+      isInconclusive = true
+      say('  none found: widen --days, or pass --projects')
+    }
+    for (const [key, count] of [...keys].sort((a, b) => b[1] - a[1])) {
+      const role = roleOf(key)
+      say(`  ${role === undefined ? 'NEW ' : 'ok  '} ${key.padEnd(32)} ${String(count).padStart(7)}  ${role === undefined ? 'not in bash-result-fields.mjs' : ROLE_TEXT[role]}`)
+    }
+  } catch (error) {
+    isInconclusive = true
+    say(`Records: could not read ${settings.projects}: ${String(error)}`)
+  }
+
+  // --- the group contract, as the API's types write it
+  say()
+  if (!fs.existsSync(settings.types)) {
+    say(`Group contract: skipped, no types at ${settings.types} (load the mod once with claude --plugin-dir, or pass --types)`)
+  } else {
+    say('Group contract (docs/adr/0003), as the API types write it:')
+    for (const { what, isKept } of groupContractIn(fs.readFileSync(settings.types, 'utf8'))) {
+      say(`  ${isKept ? 'ok  ' : 'GONE'} ${what}`)
+      if (!isKept) needsLook = true
+    }
+  }
+
+  // --- the verdict
+  const { unknownRendererFields, unknownKeys, nowReadFields } = compareWithTable(renderer, keys)
+  say()
+  if (unknownRendererFields.length > 0 || nowReadFields.length > 0) {
+    needsLook = true
+    say(`LOOK: the renderer reads ${[...unknownRendererFields, ...nowReadFields].join(', ')}, which this mod does not treat as drawn.`)
+    say('  If Claude Code draws a row from it under the stdout: add it to `siblingRow` in bash-result-fields.mjs and to colourableResult in hooks/register.tsx, so the block keeps that row.')
+    say('  If it draws nothing under a non-empty stdout: put it in `noRow`. (Embedding Claude Code\'s drawing for a field that draws nothing makes it draw "(No output)".)')
+  }
+  if (unknownKeys.length > 0) {
+    needsLook = true
+    say(`LOOK: records hold ${unknownKeys.join(', ')}, which bash-result-fields.mjs does not list. If the renderer does not read them above, add them to \`notRead\`.`)
+  }
+  if (!needsLook && !isInconclusive) say('Nothing new: every field the renderer reads and every key the records hold is in bash-result-fields.mjs.')
+  if (isInconclusive) say('Inconclusive: a source above could not be read.')
+
+  return needsLook ? 1 : isInconclusive ? 2 : 0
+}
+
+// run as a script, not when a test imports its functions
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main(process.argv.slice(2)).then(
+    code => {
+      process.exitCode = code
+    },
+    error => {
+      console.error(String(error))
+      process.exitCode = 2
+    },
+  )
+}
