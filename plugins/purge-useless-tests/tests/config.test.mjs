@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -12,15 +12,44 @@ function projectWith(text) {
   return root;
 }
 
-test("a project file holds the plugin back unless it says enabled true or nothing about it", () => {
-  // Arrange
-  const texts = [null, "{}", '{"enabled": true}', '{"enabled": false}', '{"enabled": "false"}', '{"enabled": 0}'];
+test("a project file holds the plugin back only when it says enabled false, and is reported when enabled or keep is of the wrong kind", () => {
+  // Arrange: no file, no settings, true, false, then values that are no boolean and a keep that is null or no list
+  const texts = [null, "{}", '{"enabled": true}', '{"enabled": false}', '{"enabled": "false"}', '{"enabled": 0}', '{"enabled": null}', '{"enabled": "true"}', '{"keep": null}', '{"keep": {}}'];
 
   // Act
-  const states = texts.map((text) => readProjectFile(projectWith(text)).state);
+  const results = texts.map((text) => readProjectFile(projectWith(text))).map(({ state, error }) => [state, error]);
 
   // Assert
-  assert.deepEqual(states, ["none", "ok", "ok", "off", "off", "off"]);
+  assert.deepEqual(results, [
+    ["none", undefined],
+    ["ok", undefined],
+    ["ok", undefined],
+    ["off", undefined],
+    ["malformed", '"enabled" must be true or false'],
+    ["malformed", '"enabled" must be true or false'],
+    ["malformed", '"enabled" must be true or false'],
+    ["malformed", '"enabled" must be true or false'],
+    ["malformed", '"keep" must be a list of strings'],
+    ["malformed", '"keep" must be a list of strings'],
+  ]);
+});
+
+test("a project file that is JSON but no object, or that cannot be read, is reported with its own reason", { skip: process.getuid?.() === 0 ? "root can read any file" : false }, () => {
+  // Arrange: null, a list, a number, and a file whose permissions refuse the reader
+  const unreadable = projectWith("{}");
+  chmodSync(join(unreadable, ".purge-useless-tests.json"), 0o000);
+  const roots = [projectWith("null"), projectWith("[]"), projectWith("5"), unreadable];
+
+  // Act
+  const results = roots.map(readProjectFile);
+
+  // Assert
+  assert.deepEqual(results, [
+    { state: "malformed", keep: [], error: "the file must hold a JSON object" },
+    { state: "malformed", keep: [], error: "the file must hold a JSON object" },
+    { state: "malformed", keep: [], error: "the file must hold a JSON object" },
+    { state: "malformed", keep: [], error: "it cannot be read" },
+  ]);
 });
 
 test("a project file that cannot be used is reported, not ignored", () => {
@@ -44,6 +73,41 @@ test("a project file that cannot be used is reported, not ignored", () => {
     { state: "malformed", keep: [], error: "it must be a regular file, not a link" },
     { state: "malformed", keep: [], error: "it must be a regular file, not a link" },
   ]);
+});
+
+test("a keep pattern with a sign this matcher does not read is reported, whichever of the signs it uses", () => {
+  // Arrange: a brace group, a closing brace, a character class, a closing bracket and a negation
+  const patterns = ["src/{a,b}/**", "src/a}/**", "src/[ab]/**", "src/a]/**", "!src/a/**"];
+
+  // Act
+  const results = patterns.map((pattern) => readProjectFile(projectWith(JSON.stringify({ keep: [pattern] }))));
+
+  // Assert
+  assert.deepEqual(results, Array.from({ length: 5 }, () => ({ state: "malformed", keep: [], error: '"keep" globs may use only **, * and ?' })));
+});
+
+test("a keep pattern that cannot start at the project root is reported instead of matching nothing", () => {
+  // Arrange: an anchored path, a parent directory at the start and in the middle, a Windows separator, and the root itself
+  const patterns = ["/test/contract/**", "../test/contract/**", "test/../contract/**", "test\\contract\\**", "test/..", "./", ".", ""];
+
+  // Act
+  const results = patterns.map((pattern) => readProjectFile(projectWith(JSON.stringify({ keep: [pattern] }))));
+
+  // Assert
+  const root = { state: "malformed", keep: [], error: '"keep" patterns start at the project root: no leading /, no .. part and no backslash' };
+  const empty = { state: "malformed", keep: [], error: '"keep" patterns must not be empty' };
+  assert.deepEqual(results, [root, root, root, root, root, empty, empty, empty]);
+});
+
+test("keep patterns that start at the project root are accepted, a name with two dots in it included", () => {
+  // Arrange
+  const patterns = ["test/contract", "test/contract/", "./test/contract/**", "**/*.golden.test.ts", "src/a..b/**", "src/.hidden/**"];
+
+  // Act
+  const results = patterns.map((pattern) => readProjectFile(projectWith(JSON.stringify({ keep: [pattern] }))).state);
+
+  // Assert
+  assert.deepEqual(results, ["ok", "ok", "ok", "ok", "ok", "ok"]);
 });
 
 test("a project file with more or longer keep patterns than a project needs is reported, not worked through at every turn end", () => {

@@ -3,7 +3,7 @@ description: Show what purge-useless-tests last saw in this project (opt-in, key
 allowed-tools: Bash(node "${CLAUDE_PLUGIN_ROOT}/bin/cli.mjs" status *)
 ---
 
-Run this command with the Bash tool, from the project root, exactly as written:
+When you type this command yourself, a hook answers it and this file is not read. If it is read, the hook did not run: run this command with the Bash tool, exactly as written:
 
 ```sh
 node "${CLAUDE_PLUGIN_ROOT}/bin/cli.mjs" status --data "${CLAUDE_PLUGIN_DATA}"

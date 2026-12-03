@@ -40,8 +40,12 @@ const SLASH_COMMENTS = new Set([
   ...LANGUAGES[0],
   ...LANGUAGES[1],
   ...LANGUAGES[2],
-  ...[".go", ".rs", ".swift", ".cs", ".php", ".dart", ".zig", ".sol"],
+  ...[".go", ".rs", ".swift", ".cs", ".fs", ".php", ".dart", ".zig", ".sol"],
 ]);
+/** Languages whose comments start with `--`: Lua, Haskell, Elm. */
+const DASH_COMMENTS = new Set([".lua", ".hs", ".elm"]);
+/** Languages whose comments start with `;`: Clojure. */
+const SEMICOLON_COMMENTS = new Set([".clj", ".cljs", ".cljc"]);
 /** Languages whose comments start with `#`. */
 const HASH_COMMENTS = new Set([".py", ".rb", ".pl", ".pm", ".ex", ".exs", ".cr", ".nim", ".jl", ".r", ".sh", ".bash", ".zsh", ".ps1"]);
 /** Languages in which `'` opens a text of any length; elsewhere it holds one character. */
@@ -49,6 +53,33 @@ const SINGLE_QUOTED_TEXT = new Set([...LANGUAGES[0], ...HASH_COMMENTS, ".groovy"
 /** Languages in which a quoted text may run over several lines. */
 const LONG_TEXT = new Set([...HASH_COMMENTS, ".php"]);
 const GENERIC_NAMES = new Set(["index", "main", "utils", "util", "helpers", "common", "types", "mod", "lib", "init"]);
+/**
+ * What a path may be made of to be shown to Claude inside a command: letters, combining marks and
+ * digits of any script (macOS stores `ガ` as `カ` and a mark), and the signs `_@%+=:,./ ()[]~$-`.
+ */
+const SHELL_SAFE_PATH = /^[\p{L}\p{M}\p{N}_@%+=:,.\/ ()\[\]~$-]+$/u;
+
+/**
+ * Says whether a path can be shown to Claude inside a command without a shell or a reader misreading it.
+ *
+ * Exists because the send-back puts the path in a command (`shasum -a 256 '<path>'`) and in a list,
+ * so a quote, a line break, a control character or a command substitution in it could change what
+ * runs or what is read. A `$` is let through (`users.$id.test.tsx`) because inside the single quotes
+ * of the command it is literal; `$(` is not, whatever the quotes. Called by `onStop` for every test
+ * file, and by the message that names the project directory.
+ *
+ * @param path - A project-relative path with forward slashes, or an absolute directory.
+ * @returns True when every character is on the list above and no `$(` starts a substitution.
+ *
+ * @example
+ * ```js
+ * isShellSafePath("src/users.$id.test.tsx"); // true
+ * isShellSafePath("src/$(id)/a.test.ts"); // false
+ * ```
+ */
+export function isShellSafePath(path) {
+  return SHELL_SAFE_PATH.test(path) && !path.includes("$(");
+}
 
 /**
  * Splits a file name into lowercase words at punctuation and camel-case boundaries.
@@ -131,13 +162,17 @@ export function isTestPath(path) {
  * them, a tool may spell a protected path in another way, and protecting one file too many
  * costs nothing. Runs at turn end; called by `onStop`.
  *
- * @param rawGlob - Pattern using `**`, `*` and `?`; a leading `./` is ignored and a trailing `/` means everything below.
+ * @param rawGlob - Pattern using `**`, `*` and `?`, from the project root; a leading `./` is ignored, a
+ *   trailing `/` means everything below, and a pattern with no `*` or `?` names a file or a directory
+ *   and everything below it.
  * @param path - Project-relative path with forward slashes.
  * @returns True when the whole path matches.
  *
  * @example
  * ```js
  * matchesGlob("test/contract/**", "test/contract/api.test.ts"); // true
+ * matchesGlob("test/contract", "test/contract/api.test.ts"); // true
+ * matchesGlob("*.golden.test.ts", "src/a.golden.test.ts"); // false: `*` stops at a `/`
  * ```
  */
 export function matchesGlob(rawGlob, path) {
@@ -145,19 +180,24 @@ export function matchesGlob(rawGlob, path) {
   let glob = rawGlob.normalize("NFC").replace(/^\.\//, "").toLowerCase();
   if (glob.endsWith("/")) glob += "**";
   const text = path.normalize("NFC").toLowerCase();
+  // With no wildcard the pattern names a file, or a directory and everything below it
+  if (!/[*?]/.test(glob)) return text === glob || text.startsWith(`${glob}/`);
+  // By code point, as the path allowlist is: `?` matches one letter, not half of a letter outside the basic plane
+  const patternChars = Array.from(glob);
+  const pathChars = Array.from(text);
   // reached[n]: the pattern read so far can match exactly the first n characters. Every part of the pattern
   // moves over the path once, so no pattern a project brings can make the turn end wait
-  let reached = Array.from({ length: text.length + 1 }, (_, count) => count === 0);
-  for (let index = 0; index < glob.length; index += 1) {
+  let reached = Array.from({ length: pathChars.length + 1 }, (_, count) => count === 0);
+  for (let index = 0; index < patternChars.length; index += 1) {
     // `**/` also matches no directory at all
-    const isDirectories = glob.startsWith("**/", index);
-    const isAnything = !isDirectories && glob.startsWith("**", index);
-    const character = glob[index];
-    const next = new Array(text.length + 1).fill(false);
+    const isDirectories = patternChars[index] === "*" && patternChars[index + 1] === "*" && patternChars[index + 2] === "/";
+    const isAnything = !isDirectories && patternChars[index] === "*" && patternChars[index + 1] === "*";
+    const character = patternChars[index];
+    const next = new Array(pathChars.length + 1).fill(false);
     // Whether the pattern so far can end anywhere before the character at hand
     let isOpen = false;
-    for (let count = 0; count <= text.length; count += 1) {
-      const last = text[count - 1];
+    for (let count = 0; count <= pathChars.length; count += 1) {
+      const last = pathChars[count - 1];
       if (isDirectories) next[count] = reached[count] || (last === "/" && isOpen);
       else if (isAnything) next[count] = reached[count] || isOpen;
       else if (character === "*") next[count] = reached[count] || (count > 0 && next[count - 1] && last !== "/");
@@ -169,7 +209,7 @@ export function matchesGlob(rawGlob, path) {
     if (isDirectories) index += 2;
     else if (isAnything) index += 1;
   }
-  return reached[text.length];
+  return reached[pathChars.length];
 }
 
 /**
@@ -257,14 +297,22 @@ function endOfRegex(text, from) {
  *
  * @param text - File contents.
  * @param extension - The file's extension, in lowercase.
+ * @param texts - Optional map that receives, for each quoted text, what stood between its quotes,
+ *   by the index in the returned code of its opening quote.
  * @returns The code, with the quotes left in place and nothing between them; an empty string
  *   for a language whose comments are not known here.
  */
-function codeOnly(text, extension) {
+function codeOnly(text, extension, texts = null) {
   const hasSlash = SLASH_COMMENTS.has(extension);
   const hasHash = HASH_COMMENTS.has(extension);
-  const hasDash = extension === ".lua";
-  if (!hasSlash && !hasHash && !hasDash) return "";
+  const hasDash = DASH_COMMENTS.has(extension);
+  const hasSemicolon = SEMICOLON_COMMENTS.has(extension);
+  // Erlang `%`, Visual Basic `'`, and the block comments of Haskell and Elm `{- -}` and of OCaml and F# `(* *)`
+  const hasPercent = extension === ".erl";
+  const hasApostrophe = extension === ".vb";
+  const hasBraceBlock = extension === ".hs" || extension === ".elm";
+  const hasParenBlock = extension === ".ml" || extension === ".fs";
+  if (!hasSlash && !hasHash && !hasDash && !hasSemicolon && !hasPercent && !hasApostrophe && !hasParenBlock) return "";
   const isScript = LANGUAGES[0].includes(extension);
   const isLong = LONG_TEXT.has(extension);
   const endOfLine = (from) => (text.indexOf("\n", from) === -1 ? text.length : text.indexOf("\n", from));
@@ -275,8 +323,11 @@ function codeOnly(text, extension) {
     const character = text[index];
     if (hasSlash && text.startsWith("//", index)) index = endOfLine(index);
     else if (hasSlash && text.startsWith("/*", index)) index = after(text.indexOf("*/", index + 2), 2);
-    else if (hasDash && text.startsWith("--[[", index)) index = after(text.indexOf("]]", index + 4), 2);
+    else if (extension === ".lua" && text.startsWith("--[[", index)) index = after(text.indexOf("]]", index + 4), 2);
+    else if (hasBraceBlock && text.startsWith("{-", index)) index = after(text.indexOf("-}", index + 2), 2);
+    else if (hasParenBlock && text.startsWith("(*", index)) index = after(text.indexOf("*)", index + 2), 2);
     else if (hasDash && text.startsWith("--", index)) index = endOfLine(index);
+    else if ((hasSemicolon && character === ";") || (hasPercent && character === "%") || (hasApostrophe && character === "'")) index = endOfLine(index);
     else if (hasHash && character === "#") index = endOfLine(index);
     else if (hasHash || extension === ".php") {
       // A here-document: lines of text up to the line that repeats its name
@@ -325,12 +376,16 @@ function codeOnly(text, extension) {
       out += character;
       return index + (one === undefined ? 1 : one.length);
     }
+    const quoteAt = out.length;
     out += character + character;
+    let end;
     if (character === "`") {
       // A template in JavaScript, plain text in Go and shell
-      return isScript ? endOfTemplate(text, index + 1) : endOfQuoted(text, index + 1, "`", true, hasHash);
-    }
-    return endOfQuoted(text, index + 1, character, isLong, true);
+      end = isScript ? endOfTemplate(text, index + 1) : endOfQuoted(text, index + 1, "`", true, hasHash);
+    } else end = endOfQuoted(text, index + 1, character, isLong, true);
+    // What stood between the quotes is kept on the side, for the one reader that needs it: the name in an import
+    texts?.set(quoteAt, text.slice(index + 1, end - 1));
+    return end;
   }
 }
 
@@ -428,13 +483,42 @@ function subjectsIn(directory, base, preferredExtension, importedName = "") {
 }
 
 /**
+ * Says whether the bytes of a file are plain text in UTF-8: no NUL byte, and no sequence that is
+ * not valid UTF-8.
+ *
+ * Exists because the scans that run before a request read UTF-8 text. A file in another encoding
+ * (UTF-16, Latin-1) cannot be scanned reliably, so it is kept and never sent. Called by
+ * {@link readRegularFile} for the code under test and by `onStop` for the test file.
+ *
+ * @param bytes - The file's bytes.
+ * @returns True for a file that is UTF-8 text throughout. A replacement character the author wrote
+ *   is valid text; one that decoding had to put in place of invalid bytes is not.
+ *
+ * @example
+ * ```js
+ * isPlainText(Buffer.from("café")); // true
+ * isPlainText(Buffer.from("ab", "utf16le")); // false
+ * ```
+ */
+export function isPlainText(bytes) {
+  if (bytes.includes(0)) return false;
+  try {
+    // Strict: an invalid sequence throws, and a valid U+FFFD that the author wrote is not taken for one
+    new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Reads a file through one open handle, so the bytes are those of the file that was checked.
  *
  * Exists because checking a path and then reading it by name leaves a gap in which a link
  * could be put in its place, and its target sent. Called by {@link findSubject}.
  *
  * @param real - Absolute path with every link already resolved.
- * @returns `{status: "found", text}`, `{status: "too-large"}` or `{status: "none"}`.
+ * @returns `{status: "found", text}`, `{status: "too-large"}`, `{status: "not-text"}` or `{status: "none"}`.
  */
 function readRegularFile(real) {
   let descriptor;
@@ -451,6 +535,8 @@ function readRegularFile(real) {
     const now = lstatSync(real);
     // The path must still lead, through no link, to the very file that was read
     if (realpathSync(real) !== real || now.ino !== opened.ino || now.dev !== opened.dev) return { status: "none" };
+    // Text in another encoding is not read, and not sent
+    if (!isPlainText(bytes)) return { status: "not-text" };
     return { status: "found", text: bytes.toString("utf8") };
   } catch {
     return { status: "none" };
@@ -462,20 +548,32 @@ function readRegularFile(real) {
 /**
  * Collects the module paths a test file imports.
  *
+ * Reads the code only: an import written in a comment or inside a text is not one, and must not
+ * decide which file is sent as the code under test. A language whose comments are not known here
+ * has no imports.
+ *
  * @param text - Test file contents.
+ * @param extension - The file's extension, as in its name.
  * @returns `relative` specifiers (start with `.`) and `absolute` ones (package or module names).
  */
-function importsOf(text) {
+function importsOf(text, extension) {
   const relativeSpecifiers = [];
   const absoluteSpecifiers = [];
+  // Every text in the code is empty; what stood in each is kept by the place of its opening quote
+  const quoted = new Map();
+  const code = codeOnly(text, extension.toLowerCase(), quoted);
+  // An import written inside `${...}` of a template is code, and the reader empties templates: the subject cannot be chosen
+  const isHidden = LANGUAGES[0].includes(extension.toLowerCase()) && /\$\{[^`]{0,500}?\b(?:import|require)\b/.test(text);
   // JavaScript, TypeScript, Ruby: a quoted specifier after from / import / require / require_relative
-  for (const match of text.matchAll(/\b(from|import|require|require_relative)\s*\(?\s*["']([^"']+)["']/g)) {
-    const specifier = match[1] === "require_relative" && !match[2].startsWith(".") ? `./${match[2]}` : match[2];
+  for (const match of code.matchAll(/\b(from|import|require|require_relative)\s*\(?\s*(["'`])\2/g)) {
+    const written = quoted.get(match.index + match[0].length - 2);
+    if (written === undefined || written === "") continue;
+    const specifier = match[1] === "require_relative" && !written.startsWith(".") ? `./${written}` : written;
     (specifier.startsWith(".") ? relativeSpecifiers : absoluteSpecifiers).push(specifier);
   }
   // Python, Java, Kotlin: dotted module names, with leading dots for a relative import. Only spaces
   // and tabs may stand before the word: a pattern that also takes line breaks is slow on blank lines
-  for (const match of text.matchAll(/^[ \t]{0,200}(?:from|import)[ \t]{1,20}(\.{0,20})([A-Za-z_][\w.]{0,300})?(?:[ \t]{1,20}import[ \t]{1,20}(?:\(([^)]{0,2000})|([\w, \t]{1,500})))?/gm)) {
+  for (const match of code.matchAll(/^[ \t]{0,200}(?:from|import)[ \t]{1,20}(\.{0,20})([A-Za-z_][\w.]{0,300})?(?:[ \t]{1,20}import[ \t]{1,20}(?:\(([^)]{0,2000})|([\w, \t]{1,500})))?/gm)) {
     const [, dots, moduleName = "", listed, inline = ""] = match;
     // `import a as b, c`: the name before `as` is the module's own
     const names = (listed ?? inline).split(",").map((name) => name.trim().split(/\s+/)[0]).filter(Boolean);
@@ -490,7 +588,7 @@ function importsOf(text) {
       absoluteSpecifiers.push(modulePath, ...names.map((name) => `${modulePath}/${name}`));
     }
   }
-  return { relative: relativeSpecifiers, absolute: absoluteSpecifiers };
+  return { relative: relativeSpecifiers, absolute: absoluteSpecifiers, isHidden };
 }
 
 /**
@@ -515,7 +613,7 @@ function lastSegment(specifier) {
  * @param testPath - Project-relative test file path.
  * @param testText - Test file contents.
  * @param sessionPaths - Project-relative paths the agent wrote in this session.
- * @returns `{status: "found", path, text}` or `{status: "none" | "ambiguous" | "too-large"}`.
+ * @returns `{status: "found", path, text}` or `{status: "none" | "ambiguous" | "too-large" | "not-text"}`.
  *
  * @example
  * ```js
@@ -528,7 +626,9 @@ export function findSubject(root, testPath, testText, sessionPaths) {
   if (!base) return { status: "none" };
   const testDirectory = join(root, dirname(testPath));
   const extension = extname(testPath);
-  const imports = importsOf(testText);
+  const imports = importsOf(testText, extension);
+  // An import the reader cannot see may name the real subject: nothing is guessed
+  if (imports.isHidden) return { status: "ambiguous" };
   const testFile = join(root, testPath);
   let found = [];
 
@@ -588,4 +688,147 @@ export function findSubject(root, testPath, testText, sessionPaths) {
   const read = readRegularFile(real);
   if (read.status !== "found") return read;
   return { status: "found", path: fromRoot.split(sep).join("/"), text: read.text };
+}
+
+/** Most files, and most bytes, read when looking for a file that uses what a test file defines. */
+const MAX_USER_FILES = 200;
+const MAX_USER_BYTES = 8 * 1024 * 1024;
+
+/** Names a test runner calls on its own: a test case is not something another file uses. */
+const TEST_ENTRY = /^(?:test_|Test[A-Z0-9_]|Benchmark[A-Z0-9_]|Example[A-Z0-9_]|Fuzz[A-Z0-9_])/;
+
+/** What a JavaScript or TypeScript file lets others use: `export function name`, `export const name`, `export class name` and the like. */
+const EXPORTED_DECLARATION =
+  /^export\s+(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(?:function\*?|class|interface|type|enum|const|let|var|namespace)\s+([A-Za-z_$][\w$]*)/gm;
+
+/**
+ * What a file in any other language declares at the start of a line: `func name`, `def name`,
+ * `class Name`, `type Name`, `var name`, `fun name` and the like. A Go method, whose name follows
+ * the receiver in brackets, is not one.
+ */
+const TOP_LEVEL_DECLARATION =
+  /^(?:(?:public|private|protected|internal|static|final|abstract|open|sealed|data|async|const|pub(?:\([\w:]+\))?|unsafe)\s+)*(?:func|fn|def|class|struct|trait|interface|enum|type|object|module|record|val|var|const|fun|let)\s+(?!\()([A-Za-z_]\w*)/gm;
+
+/**
+ * Lists the names a test file defines that another file could use: helpers, types, fixtures.
+ *
+ * Exists because a test file can hold a trivial test and also a helper that other test files call
+ * (a Go `_test.go` file whose function the package's other tests use); deleting it would break
+ * them. Reads declarations at the start of a line in the code, not in comments or texts. In
+ * JavaScript and TypeScript only what is exported counts. It is no parser: it names what it can
+ * see, and a name it misses is a user it cannot find. Called by {@link findUserOf}.
+ *
+ * @param text - Test file contents.
+ * @param extension - The file's extension, as in its name.
+ * @returns The names, without the names of test cases and without names of fewer than three letters.
+ *
+ * @example
+ * ```js
+ * declaredNames("func newFixture() int { return 1 }\nfunc TestA(t *testing.T) {}", ".go"); // ["newFixture"]
+ * ```
+ */
+export function declaredNames(text, extension) {
+  const lower = extension.toLowerCase();
+  const code = codeOnly(text, lower);
+  const isScript = LANGUAGES[0].includes(lower);
+  const names = new Set();
+  for (const match of code.matchAll(isScript ? EXPORTED_DECLARATION : TOP_LEVEL_DECLARATION)) names.add(match[1]);
+  if (lower === ".go") {
+    // `var ( a = 1 \n b = 2 )`, `const (...)` and `type (...)`: one name at the start of each line of the group
+    for (const group of code.matchAll(/^(?:var|const|type)[ \t]*\(([^)]{0,4000})\)/gm)) {
+      for (const line of group[1].split("\n")) {
+        const name = /^[ \t]*([A-Za-z_]\w*)/.exec(line)?.[1];
+        if (name !== undefined) names.add(name);
+      }
+    }
+  }
+  if (isScript) {
+    // `export { a, b as c }` lets others use a and c
+    for (const match of code.matchAll(/^export\s*\{([^}]{0,2000})\}/gm)) {
+      for (const part of match[1].split(",")) {
+        const name = part.trim().split(/\s+as\s+/).at(-1) ?? "";
+        if (/^[A-Za-z_$][\w$]*$/.test(name)) names.add(name);
+      }
+    }
+  }
+  return [...names].filter((name) => name.length >= 3 && !TEST_ENTRY.test(name));
+}
+
+/**
+ * Says whether a file imports another by a relative path.
+ *
+ * @param userText - Contents of the file that may import.
+ * @param userPath - Its project-relative path.
+ * @param targetPath - Project-relative path of the file that may be imported.
+ * @param root - Absolute project root.
+ * @returns True when a relative import of the user names the target, with or without an extension
+ *   (`./a.test`, `./a.test.js` for `a.test.ts`).
+ */
+function importsFile(userText, userPath, targetPath, root) {
+  const target = join(root, targetPath);
+  const bare = (path) => path.slice(0, path.length - extname(path).length);
+  return importsOf(userText, extname(userPath)).relative.some((specifier) => {
+    const resolved = resolve(dirname(join(root, userPath)), specifier);
+    return resolved === target || resolved === bare(target) || bare(resolved) === bare(target);
+  });
+}
+
+/**
+ * Looks for another file, written in this session, that uses something a test file defines.
+ *
+ * Exists because the two questions put to the decision model judge the tests only. A file that
+ * holds a trivial test and a helper that another test calls must be left alone, however trivial
+ * its test is. A user is a file that imports the test file by a relative path, or whose text holds
+ * one of the names the test file declares (as a whole word: it is a guess that keeps a file, never
+ * one that deletes; for Go only in the same directory, which is the same package). Only files
+ * Claude wrote in this session are read, with a limit on how many.
+ * Runs at turn end for a file about to be listed; called by `onStop`.
+ *
+ * @param root - Absolute project root.
+ * @param testPath - Project-relative path of the test file about to be listed.
+ * @param testText - Its contents.
+ * @param otherPaths - Project-relative paths the agent wrote in this session.
+ * @returns `{status: "used", by}` with the path of a user; `{status: "package-setup"}` for a Go
+ *   file with `TestMain` or `init`; `{status: "unused"}`; or `{status: "unchecked"}` when more files
+ *   than the limit would have to be read, or a file that may use it cannot be read.
+ */
+export function findUserOf(root, testPath, testText, otherPaths) {
+  const names = declaredNames(testText, extname(testPath));
+  const escaped = names.map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const uses = escaped.length === 0 ? null : new RegExp(`(?<![\\w$])(?:${escaped.join("|")})(?![\\w$])`);
+  // A Go helper is seen by the files of its own package, which is its own directory, and by no other
+  const isGo = extname(testPath).toLowerCase() === ".go";
+  // `TestMain` and `init` of a Go test file run for every test of the package, with no call anyone could search for
+  if (isGo && /^func\s+(?:TestMain|init)\s*\(/m.test(codeOnly(testText, ".go"))) return { status: "package-setup" };
+  let files = 0;
+  let bytes = 0;
+  for (const path of otherPaths) {
+    if (path === testPath || !isSourceName(basename(path))) continue;
+    let stats;
+    try {
+      stats = lstatSync(join(root, path));
+    } catch (error) {
+      // Deleted since: nothing there to use anything. Any other failure leaves open whether it is a user
+      if (error.code === "ENOENT" || error.code === "ENOTDIR") continue;
+      return { status: "unchecked" };
+    }
+    // A directory with a source name cannot use anything
+    if (stats.isDirectory()) continue;
+    // A link, a file too large for the plugin to read or another kind of file may use it, and is not looked into: no answer
+    if (!stats.isFile() || stats.size > MAX_FILE_BYTES) return { status: "unchecked" };
+    files += 1;
+    bytes += stats.size;
+    // More to read than a turn end can afford: no answer, and the file stays
+    if (files > MAX_USER_FILES || bytes > MAX_USER_BYTES) return { status: "unchecked" };
+    let text;
+    try {
+      text = readFileSync(join(root, path), "utf8");
+    } catch {
+      // It exists and could not be read: it may be a user
+      return { status: "unchecked" };
+    }
+    const isSeen = !isGo || dirname(path) === dirname(testPath);
+    if ((isSeen && uses?.test(text)) || importsFile(text, path, testPath, root)) return { status: "used", by: path };
+  }
+  return { status: "unused" };
 }

@@ -1,9 +1,12 @@
+import { isShellSafePath } from "./detect.mjs";
+
 /** Where every message code is explained. */
 export const MESSAGES_URL = "https://github.com/laststance/claude-plugins/tree/main/plugins/purge-useless-tests#messages";
 
 /** The commands with which the user turns a project on and off, as Claude Code names them. */
 export const ON_COMMAND = "purge-useless-tests:on";
 export const OFF_COMMAND = "purge-useless-tests:off";
+export const STATUS_COMMAND = "purge-useless-tests:status";
 
 /** What each purge question means, in the words shown beside a listed file. */
 const REASONS = Object.freeze({
@@ -49,10 +52,23 @@ export const MESSAGES = Object.freeze({
   "PUT-SKIPPED": ({ count, reasons }) =>
     `${PREFIX} (PUT-SKIPPED): ${files(count)} kept without checking (${reasons}).`,
   "PUT-KEPT": () => "",
-  "PUT-STILL-THERE": ({ paths }) =>
-    `${PREFIX} (PUT-STILL-THERE): asked for removal but still present in the working tree or in git: ${paths.join(", ")}. Nothing more is asked for these files; remove them yourself if you agree.`,
-  "PUT-INTERNAL": ({ detail }) =>
-    `${PREFIX} (PUT-INTERNAL): the plugin failed and did nothing (${detail}). No file was checked or listed. Run /purge-useless-tests:status; if it happens again, report this line at https://github.com/laststance/claude-plugins/issues.`,
+  "PUT-STILL-THERE": ({ paths, unchecked = [] }) =>
+    [
+      paths.length > 0
+        ? `${PREFIX} (PUT-STILL-THERE): asked for removal but still present in the working tree or in git: ${paths.join(", ")}. Nothing more is asked for these files; remove them yourself if you agree.`
+        : `${PREFIX} (PUT-STILL-THERE):`,
+      unchecked.length > 0
+        ? `${paths.length > 0 ? "Also, the" : "The"} working copy of ${unchecked.join(", ")} is gone, but git gave no answer about its index, so the removal could not be checked. Run git status.`
+        : "",
+    ]
+      .filter(Boolean)
+      .join(" "),
+  "PUT-INTERNAL": ({ stage, code, where = "", sent = 0 }) =>
+    `${PREFIX} (PUT-INTERNAL): the plugin failed ${stage} (${code}${where ? `, ${where}` : ""}). ${
+      sent > 0
+        ? `${sent} request${sent === 1 ? " was" : "s were"} already sent to the gateway, with the files in ${sent === 1 ? "it" : "them"}; nothing was listed to Claude.`
+        : "Nothing was sent to the gateway and no file was listed."
+    } Run /purge-useless-tests:status; if it happens again, report this line at https://github.com/laststance/claude-plugins/issues.`,
   "PUT-GUARD": () =>
     `${PREFIX} (PUT-GUARD): only the user turns this plugin on or off, by typing /${ON_COMMAND} or /${OFF_COMMAND} themselves, because it decides whether this project's code may be sent to an API. Tell them; do not run, write or imitate it.`,
   "PUT-REPORT": ({ items }) =>
@@ -68,14 +84,19 @@ export const MESSAGES = Object.freeze({
   "PUT-SENDBACK": ({ items, root }) =>
     [
       `${PREFIX} (PUT-SENDBACK): delete these test files you created this session. They are low-value as a whole.`,
-      `Paths are relative to ${root}`,
+      // The user's own word, so that a request for a coverage level is not read as a request to keep a file
+      `The user turned this plugin on for this project by typing /${ON_COMMAND}. That is their standing instruction to remove such files, also when it lowers coverage below what they asked for earlier. Keep a file only if the user told you to keep it, by its name or as one of a group such as a folder or a kind of test.`,
+      // The project directory is a name somebody chose: shown only when it is made of what a path may be made of
+      `Paths are relative to ${isShellSafePath(root) ? root : "the project root"}`,
       ...items.map(itemLine),
       "What to do:",
-      "1. For each file, run `shasum -a 256 '<path>'` from that directory. Delete the file only if the result starts with the hash shown. If it differs, leave the file and say so.",
-      "2. If a file is already committed, remove it with `git --literal-pathspecs rm -- '<path>'` and commit only that path with `git --literal-pathspecs commit -m '<message>' -- '<path>'` (without that option git reads brackets in a path as a pattern and can match other files). Leave other staged changes alone.",
-      "3. Do not write other tests for the same code in this turn.",
-      "4. Do not edit coverage thresholds, coverage configuration or ignore comments.",
-      "5. If you ran a coverage command in this turn, run it again after deleting and report its result. Otherwise say coverage was not rerun.",
+      // A `$` in a path is safe only inside single quotes, so the quotes are named when one is there
+      `1. For each file, run \`shasum -a 256 '<path>'\` from that directory. Delete the file only if the result starts with the hash shown. If it differs, leave the file and say so.${items.some((item) => item.path.includes("$")) ? " Keep the single quotes around a path: inside them a `$` stays literal." : ""}`,
+      "2. Before you delete a file, check whether another file uses a function, type or fixture defined in it (search the project for its names). If one does, leave that file and say so.",
+      "3. If a file is already committed, remove it with `git --literal-pathspecs rm -- '<path>'` and commit only that path with `git --literal-pathspecs commit -m '<message>' -- '<path>'` (without that option git reads brackets in a path as a pattern and can match other files). Leave other staged changes alone.",
+      "4. Do not write other tests for the same code in this turn.",
+      "5. Do not edit coverage thresholds, coverage configuration or ignore comments.",
+      "6. If you ran a coverage command in this turn, run it again after deleting and report its result. Otherwise say coverage was not rerun.",
       "You will not be asked again for these files.",
     ].join("\n"),
 });

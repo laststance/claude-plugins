@@ -1,6 +1,7 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   appendFileSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   readdirSync,
@@ -9,7 +10,6 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
 
 /** Version stamped on every event line; a log holding another version is not replayed. */
@@ -17,6 +17,9 @@ export const LOG_VERSION = 1;
 
 /** Session logs older than this are deleted at turn end. */
 const MAX_LOG_AGE_MS = 14 * 24 * 60 * 60 * 1000;
+
+/** A turn-end lock older than this was left by a hook that died; the hook's own time limit is 60 seconds. */
+const STALE_LOCK_MS = 90 * 1000;
 
 /**
  * Hashes text or bytes with SHA-256.
@@ -34,11 +37,22 @@ export function sha256(data) {
 /**
  * Returns the directory the plugin may write to.
  *
- * @param env - The hook's environment; `CLAUDE_PLUGIN_DATA` is set by Claude Code.
- * @returns Absolute directory path.
+ * Exists because Claude Code names the directory per install (`purge-useless-tests-inline` for a
+ * plugin loaded with `--plugin-dir`, another one for a marketplace), so no default path can be
+ * right: a guessed one would be read by the status command and never written by the hooks. Called
+ * by every handler and by `status`.
+ *
+ * @param env - The hook's environment; `CLAUDE_PLUGIN_DATA` is set by Claude Code, or by the status command's `--data`.
+ * @returns The directory path.
+ * @throws When the variable is not set or empty; the error's `code` is `NO_DATA_DIRECTORY`.
  */
 export function dataDir(env) {
-  return env.CLAUDE_PLUGIN_DATA || join(homedir(), ".claude", "plugins", "data", "purge-useless-tests");
+  const dir = env.CLAUDE_PLUGIN_DATA;
+  // No data directory means nothing can be recorded or read: say so instead of guessing a path
+  if (typeof dir !== "string" || dir.trim() === "") {
+    throw Object.assign(new Error("CLAUDE_PLUGIN_DATA is not set"), { code: "NO_DATA_DIRECTORY" });
+  }
+  return dir;
 }
 
 /**
@@ -52,6 +66,16 @@ export function projectHash(root) {
 }
 
 /**
+ * Turns a session id into text that is safe in a file name.
+ *
+ * @param sessionId - Claude Code session id.
+ * @returns The id with every character but letters, digits, `_` and `-` replaced by `_`.
+ */
+export function safeSessionName(sessionId) {
+  return String(sessionId).replace(/[^A-Za-z0-9_-]/g, "_");
+}
+
+/**
  * Path of one session's event log.
  *
  * @param dir - Data directory from {@link dataDir}.
@@ -60,8 +84,7 @@ export function projectHash(root) {
  * @returns Absolute path of the `.jsonl` file.
  */
 export function sessionLogPath(dir, root, sessionId) {
-  const safeSession = String(sessionId).replace(/[^A-Za-z0-9_-]/g, "_");
-  return join(dir, "sessions", `${projectHash(root)}-${safeSession}.jsonl`);
+  return join(dir, "sessions", `${projectHash(root)}-${safeSessionName(sessionId)}.jsonl`);
 }
 
 /**
@@ -99,9 +122,12 @@ function isUsable(event) {
     case "post":
       return text(event.path) && hash(event.sha) && typeof event.ok === "boolean" && text(event.prompt);
     case "tried":
+      // A skip names its reason and the content it was about; a plain look names neither
+      return text(event.path) && (event.reason === undefined || (text(event.reason) && hash(event.sha ?? null)));
     case "foreign":
     case "gone":
     case "removed":
+    case "failed":
       return text(event.path);
     case "verdict":
       return text(event.path) && text(event.test) && text(event.subject) && event.scores !== null && typeof event.scores === "object";
@@ -154,7 +180,7 @@ export function readEvents(file) {
  *
  * @param events - Events from {@link readEvents}.
  * @returns `files` (by project-relative path), `writePrompts` (prompt ids that wrote a
- *   file) and `sentBackPrompts` (prompt id to the items sent back in that turn).
+ *   file), `startPrompts` (prompt ids that began a write, finished or not) and `sentBackPrompts` (prompt id to the items sent back in that turn).
  *
  * @example
  * ```js
@@ -165,6 +191,7 @@ export function readEvents(file) {
 export function replay(events) {
   const files = new Map();
   const writePrompts = new Set();
+  const startPrompts = new Set();
   const sentBackPrompts = new Map();
   const fileFor = (path) => {
     let file = files.get(path);
@@ -181,6 +208,11 @@ export function replay(events) {
         tries: 0,
         gone: false,
         preSha: null,
+        preExisted: null,
+        unfinished: false,
+        unsure: false,
+        posted: false,
+        skips: new Set(),
         sentBack: false,
         verdicts: [],
         created: false,
@@ -191,21 +223,39 @@ export function replay(events) {
   };
   for (const event of events) {
     if (event.t === "pre") {
+      // A start whose result never came still means the turn began a write
+      startPrompts.add(event.prompt);
       const file = fileFor(event.path);
+      if (event.unsure === true) file.unsure = true;
       if (!file.seen) {
         // The first observed write decides ownership for the whole session
         file.seen = true;
         file.firstExisted = event.existed === true;
-      } else if (file.pending) {
-        // A second write started before the first one finished: order is ambiguous
+      } else if (file.pending && (event.sha !== file.preSha || event.existed !== file.preExisted)) {
+        // A second write started before the first one finished, and the file is not as it was
+        // before the first: the order is ambiguous. When the file is as it was, the first changed
+        // nothing (the user refused it at the permission prompt, or another hook did) and is closed
         file.ineligible = true;
+        file.unfinished = true;
       }
+      // No write of the agent's has been confirmed yet, and the path already holds a file (or git knows
+      // one there): it came after an earlier start that failed, and it is not the agent's
+      if (!file.posted && event.existed === true) file.firstExisted = true;
       // Content differs from what the agent last wrote: someone else changed the file
       if (file.lastSha !== null && event.sha !== file.lastSha) file.foreign = true;
       // Kept apart from the id, which a host may leave out: an unfinished write must still show
       file.pending = true;
       file.open = event.id;
       file.preSha = event.sha;
+      file.preExisted = event.existed;
+    } else if (event.t === "failed") {
+      const file = fileFor(event.path);
+      // The tool reported that it failed: the start that carried this id is closed. A later start
+      // still compares the bytes on disk with the last verified write
+      if (file.pending && file.open === event.id) {
+        file.pending = false;
+        file.open = null;
+      }
     } else if (event.t === "post") {
       const file = fileFor(event.path);
       // A result without its own start cannot confirm who created the file
@@ -216,12 +266,16 @@ export function replay(events) {
       if (typeof event.orig === "string" && event.orig !== file.preSha) file.foreign = true;
       file.pending = false;
       file.open = null;
+      file.posted = true;
       // The bytes on disk were not what the tool wrote
       if (event.ok !== true) file.foreign = true;
       file.lastSha = event.sha ?? null;
       writePrompts.add(event.prompt);
     } else if (event.t === "tried") {
-      fileFor(event.path).tries += 1;
+      const file = fileFor(event.path);
+      file.tries += 1;
+      // A skip is remembered with the content it was about, so that the same one is not told twice
+      if (typeof event.reason === "string") file.skips.add(`${event.reason}\u0000${event.sha ?? ""}`);
     } else if (event.t === "foreign") {
       // Seen changed by someone else at turn end: never the agent's file again
       fileFor(event.path).foreign = true;
@@ -244,8 +298,10 @@ export function replay(events) {
     // A write still without its result leaves the file's state unknown
     file.created =
       file.firstExisted === false && !file.foreign && !file.ineligible && !file.gone && !file.pending && file.lastSha !== null;
+    // Whether it is that, or an overlap, that keeps a file from being judged: the user is told once
+    file.unfinished ||= file.pending;
   }
-  return { files, writePrompts, sentBackPrompts };
+  return { files, writePrompts, startPrompts, sentBackPrompts };
 }
 
 /**
@@ -263,8 +319,7 @@ export function replay(events) {
 export function writeStatus(dir, root, sessionId, snapshot) {
   const folder = join(dir, "status");
   mkdirSync(folder, { recursive: true });
-  const safeSession = String(sessionId).replace(/[^A-Za-z0-9_-]/g, "_");
-  const target = join(folder, `${projectHash(root)}-${safeSession}.json`);
+  const target = join(folder, `${projectHash(root)}-${safeSessionName(sessionId)}.json`);
   const temporary = `${target}.${process.pid}.tmp`;
   let outcome = snapshot.outcome;
   if (outcome === null) {
@@ -299,12 +354,24 @@ export function readLatestStatus(dir, root) {
   for (const name of names) {
     // Other projects' snapshots and half-written temporaries are not this project's status
     if (!name.startsWith(prefix) || !name.endsWith(".json")) continue;
-    const modified = statSync(join(folder, name)).mtimeMs;
+    let modified;
+    try {
+      modified = statSync(join(folder, name)).mtimeMs;
+    } catch {
+      // Gone since the listing, or a link that leads nowhere: not a snapshot
+      continue;
+    }
     if (newest === null || modified > newest.modified) newest = { name, modified };
   }
   if (newest === null) return null;
-  const snapshot = JSON.parse(readFileSync(join(folder, newest.name), "utf8"));
-  return { ...snapshot, ageMs: Date.now() - newest.modified };
+  try {
+    const snapshot = JSON.parse(readFileSync(join(folder, newest.name), "utf8"));
+    // Anything but an object (a file someone else put there) is no snapshot
+    if (typeof snapshot !== "object" || snapshot === null || Array.isArray(snapshot)) return null;
+    return { ...snapshot, ageMs: Date.now() - newest.modified };
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -329,7 +396,74 @@ export function claimOnce(dir, name) {
 }
 
 /**
+ * Claims the right to check the turn end of one session.
+ *
+ * Exists because two turn-end hooks of one session (the same session resumed in two terminals)
+ * would each read the session record before the other wrote its verdict and its send-back, and
+ * both could send the same file to the gateway. The hook that holds the lock checks; the other
+ * leaves its files to a later look. The claim is a file created with the `wx` flag, so only one
+ * process can make it, as {@link claimOnce} does. Its name carries the number of the time slot
+ * (as long as the limit after which a lock counts as left behind by a hook that was killed), so
+ * a stale lock is never deleted or taken over: it belongs to an earlier slot and is not looked at
+ * again, and the lock of the slot before the current one still holds while it is young. The file
+ * holds a token of its own, and the lock is released only while the file still holds it. Called
+ * by `onStop`, which releases it at its end.
+ *
+ * @param dir - Data directory.
+ * @param root - Absolute project root.
+ * @param sessionId - Claude Code session id.
+ * @param now - Current time in milliseconds.
+ * @returns A function that releases the lock, or null when another check of this session holds it.
+ * @throws When the lock folder cannot be written.
+ */
+export function lockTurnEnd(dir, root, sessionId, now = Date.now()) {
+  const folder = join(dir, "locks");
+  mkdirSync(folder, { recursive: true });
+  const slot = Math.floor(now / STALE_LOCK_MS);
+  const fileOf = (number) => join(folder, `${projectHash(root)}-${safeSessionName(sessionId)}-${number}.lock`);
+  try {
+    // A check that began in the slot before and is still within its time limit is still running
+    if (now - lstatSync(fileOf(slot - 1)).mtimeMs <= STALE_LOCK_MS) return null;
+  } catch {
+    // No lock of the slot before
+  }
+  const file = fileOf(slot);
+  // Tells this holder's lock from the one of whoever holds the path later
+  const token = `${process.pid}-${randomBytes(8).toString("hex")}`;
+  try {
+    writeFileSync(file, token, { flag: "wx" });
+  } catch (error) {
+    if (error.code !== "EEXIST") throw error;
+    // A lock of this slot is younger than the limit by construction: held
+    return null;
+  }
+  return () => {
+    try {
+      if (readFileSync(file, "utf8") === token) rmSync(file, { force: true });
+    } catch {
+      // Already gone
+    }
+  };
+}
+
+/**
+ * The names the plugin gives its own files, by folder: a project hash, a session and an ending.
+ * The snapshot may also be a half-written `.json.<pid>.tmp`.
+ */
+const OWN_NAMES = {
+  sessions: /^[0-9a-f]{12}-[A-Za-z0-9_-]+\.jsonl$/,
+  status: /^[0-9a-f]{12}-[A-Za-z0-9_-]+\.json(?:\.\d+\.tmp)?$/,
+  markers: /^[0-9a-f]{12}-[A-Za-z0-9_-]+$/,
+  locks: /^[0-9a-f]{12}-[A-Za-z0-9_-]+\.lock$/,
+};
+
+/**
  * Deletes a few old session logs, status snapshots and once-only markers.
+ *
+ * Exists so the data directory does not grow for ever. It deletes only what the plugin itself
+ * wrote: a regular file whose name follows the plugin's pattern for its folder, in a folder that
+ * is a directory and not a link. Anything else in there is not the plugin's to delete, and a link
+ * would lead the deletion to a file elsewhere. Runs at turn end; called by `onStop`.
  *
  * @param dir - Data directory.
  * @param now - Current time in milliseconds.
@@ -337,19 +471,26 @@ export function claimOnce(dir, name) {
  */
 export function pruneOld(dir, now = Date.now()) {
   let deleted = 0;
-  for (const folder of ["sessions", "status", "markers"]) {
+  for (const [folder, ownName] of Object.entries(OWN_NAMES)) {
+    const path = join(dir, folder);
     let names = [];
     try {
-      names = readdirSync(join(dir, folder));
+      // A link in the folder's place leads to files that are not the plugin's
+      if (!lstatSync(path).isDirectory()) continue;
+      names = readdirSync(path);
     } catch {
       continue;
     }
     for (const name of names) {
       // Bounded work per turn end
       if (deleted >= 20) return deleted;
-      const file = join(dir, folder, name);
+      // A file that is not named like the plugin's own was put there by someone else
+      if (!ownName.test(name)) continue;
+      const file = join(path, name);
       try {
-        if (now - statSync(file).mtimeMs > MAX_LOG_AGE_MS) {
+        const stats = lstatSync(file);
+        // Only a regular file: a link, a directory or a pipe is not one the plugin wrote
+        if (stats.isFile() && now - stats.mtimeMs > MAX_LOG_AGE_MS) {
           rmSync(file, { force: true });
           deleted += 1;
         }

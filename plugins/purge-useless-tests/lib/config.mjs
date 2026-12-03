@@ -121,7 +121,8 @@ export function resolveGateway(env, key) {
  *
  * @param root - Absolute project root.
  * @returns `state`: `none` (no file), `ok`, `off` (it says `"enabled": false`) or `malformed`
- *   (with `error`; nothing may be checked then); and the `keep` globs.
+ *   (with `error`; nothing may be checked then, as for an `enabled` or a `keep` of the wrong kind,
+ *   `null` included); and the `keep` globs.
  */
 export function readProjectFile(root) {
   const file = join(root, PROJECT_FILE);
@@ -146,7 +147,8 @@ export function readProjectFile(root) {
   }
   // Only a JSON object can carry settings
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return malformed("the file must hold a JSON object");
-  const keep = parsed.keep ?? [];
+  // Absent means no patterns; an explicit `null` is a value of the wrong kind, not a default
+  const keep = Object.hasOwn(parsed, "keep") ? parsed.keep : [];
   // A keep list that is not a list of strings would silently protect nothing
   if (!Array.isArray(keep) || keep.some((glob) => typeof glob !== "string")) return malformed('"keep" must be a list of strings');
   // Every pattern is compared with every new test file at every turn end
@@ -155,6 +157,14 @@ export function readProjectFile(root) {
   }
   // Only `**`, `*` and `?` are understood; another pattern would silently protect nothing
   if (keep.some((glob) => /[{}[\]!]/.test(glob))) return malformed('"keep" globs may use only **, * and ?');
-  // Anything but `true` or nothing at all reads as a refusal
-  return { state: (parsed.enabled ?? true) === true ? "ok" : "off", keep };
+  // A pattern starts at the project root and names no place outside it, so these spellings would match
+  // no file: an anchored path, a parent directory, a Windows separator
+  if (keep.some((glob) => glob.startsWith("/") || glob.includes("\\") || /(?:^|\/)\.\.(?:\/|$)/.test(glob))) {
+    return malformed('"keep" patterns start at the project root: no leading /, no .. part and no backslash');
+  }
+  // `.` and `./` stand for the root itself, which no file path starts with
+  if (keep.some((glob) => /^(?:\.\/?)?$/.test(glob))) return malformed('"keep" patterns must not be empty');
+  // `"enabled": "false"` or `null` may mean a refusal or an oversight: a value that is no boolean is reported, not guessed
+  if (Object.hasOwn(parsed, "enabled") && typeof parsed.enabled !== "boolean") return malformed('"enabled" must be true or false');
+  return { state: parsed.enabled === false ? "off" : "ok", keep };
 }
