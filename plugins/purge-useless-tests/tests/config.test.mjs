@@ -46,6 +46,41 @@ test("a project file that cannot be used is reported, not ignored", () => {
   ]);
 });
 
+test("a keep pattern with a sign this matcher does not read is reported, whichever of the signs it uses", () => {
+  // Arrange: a brace group, a closing brace, a character class, a closing bracket and a negation
+  const patterns = ["src/{a,b}/**", "src/a}/**", "src/[ab]/**", "src/a]/**", "!src/a/**"];
+
+  // Act
+  const results = patterns.map((pattern) => readProjectFile(projectWith(JSON.stringify({ keep: [pattern] }))));
+
+  // Assert
+  assert.deepEqual(results, Array.from({ length: 5 }, () => ({ state: "malformed", keep: [], error: '"keep" globs may use only **, * and ?' })));
+});
+
+test("a keep pattern that cannot start at the project root is reported instead of matching nothing", () => {
+  // Arrange: an anchored path, a parent directory at the start and in the middle, a Windows separator, and the root itself
+  const patterns = ["/test/contract/**", "../test/contract/**", "test/../contract/**", "test\\contract\\**", "test/..", "./", ".", ""];
+
+  // Act
+  const results = patterns.map((pattern) => readProjectFile(projectWith(JSON.stringify({ keep: [pattern] }))));
+
+  // Assert
+  const root = { state: "malformed", keep: [], error: '"keep" patterns start at the project root: no leading /, no .. part and no backslash' };
+  const empty = { state: "malformed", keep: [], error: '"keep" patterns must not be empty' };
+  assert.deepEqual(results, [root, root, root, root, root, empty, empty, empty]);
+});
+
+test("keep patterns that start at the project root are accepted, a name with two dots in it included", () => {
+  // Arrange
+  const patterns = ["test/contract", "test/contract/", "./test/contract/**", "**/*.golden.test.ts", "src/a..b/**", "src/.hidden/**"];
+
+  // Act
+  const results = patterns.map((pattern) => readProjectFile(projectWith(JSON.stringify({ keep: [pattern] }))).state);
+
+  // Assert
+  assert.deepEqual(results, ["ok", "ok", "ok", "ok", "ok", "ok"]);
+});
+
 test("a project file with more or longer keep patterns than a project needs is reported, not worked through at every turn end", () => {
   // Arrange: one pattern too many, one character too many, and as much as is allowed
   const roots = [

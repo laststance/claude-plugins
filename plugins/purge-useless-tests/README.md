@@ -118,7 +118,9 @@ Per project, an optional `.purge-useless-tests.json` in the project root, which 
 { "keep": ["test/contract/**", "**/*.golden.test.ts"] }
 ```
 
-`keep` globs (`**`, `*`, `?` only) name test files that are never judged. `"enabled": false` refuses the plugin for everyone who works in the project. Nothing in this file turns the plugin on.
+`keep` patterns name test files that are never judged. A pattern starts at the project root and must match the whole path: `*` and `?` never cross a `/`, so `*.golden.test.ts` matches only files in the root itself, and `**/*.golden.test.ts` matches them in every directory (`**` crosses directories). A pattern with no `*` or `?` names a file, or a directory and everything below it: `test/contract` keeps `test/contract/api.test.ts` as `test/contract/**` does. Letter case and the way accents are composed make no difference. A pattern with a leading `/`, a `..` part or a backslash, or with `{`, `}`, `[`, `]` or `!`, matches nothing, so the file is reported as unusable (`PUT-CONFIG`) and nothing is checked.
+
+`"enabled": false` refuses the plugin for everyone who works in the project. Nothing in this file turns the plugin on.
 
 Commands: `/purge-useless-tests:on`, `/purge-useless-tests:off`, `/purge-useless-tests:status`.
 
@@ -138,7 +140,7 @@ Every line the plugin prints starts with `purge-useless-tests (CODE)`.
 | `PUT-NO-KEY` | you | No gateway key. Set `gateway_api_key` or `AI_GATEWAY_API_KEY` and start a new session. Files from the old session are not checked in the new one, so ask for a fresh test file. Said once per session. |
 | `PUT-GATEWAY` | you | The gateway answered with an error or an unusable answer (the HTTP status and a short error code are shown, never the gateway's own words), or the request could not be made: a key that holds a line break, or a gateway address with a user name or password, is refused before anything is sent. Files are kept and checked again at the end of a later turn that writes a file. `HTTP 401` means the key was rejected. |
 | `PUT-TIMEOUT` | you | No answer within 5 seconds per file or 30 seconds per turn. Files are kept and checked again later. |
-| `PUT-CONFIG` | you | Nothing was checked, for the reason shown: the project was turned on when another directory stood at its path, or the record of it cannot be used (type `/purge-useless-tests:on` again); `.purge-useless-tests.json` refuses the plugin or is not usable (bad JSON, a link, larger than 64 KB, an unsupported `keep` pattern, more than 200 patterns or one longer than 300 characters); or `PURGE_USELESS_TESTS_GATEWAY_URL` names an address that is not local. |
+| `PUT-CONFIG` | you | Nothing was checked, for the reason shown: the project was turned on when another directory stood at its path, or the record of it cannot be used (type `/purge-useless-tests:on` again); `.purge-useless-tests.json` refuses the plugin or is not usable (bad JSON, a link, larger than 64 KB, an unsupported or empty `keep` pattern, one that does not start at the project root, more than 200 patterns or one longer than 300 characters); or `PURGE_USELESS_TESTS_GATEWAY_URL` names an address that is not local. |
 | `PUT-MODE` | you | The option `mode` holds a word that is neither `send-back` nor `report`. It is treated as `report`. Said once per session. |
 | `PUT-GUARD` | Claude | Claude tried to turn the plugin on or off in your place: a shell command that starts `claude` or the plugin's script and names the command, or one that writes the record. Only you do that, by typing the command. A command that only mentions the name is not refused. |
 | `PUT-STATE` | you | This session's record has a line that cannot be read, so nothing more is checked in this session. Start a new session. |

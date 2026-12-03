@@ -412,6 +412,24 @@ test("keep globs written as ./dir/** or dir/ protect the directory", () => {
   assert.equal(matchesGlob("tests/", "tests/deep/helpers.ts"), true);
 });
 
+test("a keep pattern without a wildcard names a file, or a directory and everything below it, and no other path that merely starts alike", () => {
+  // Arrange / Act / Assert
+  assert.equal(matchesGlob("test/contract", "test/contract/api/users.test.ts"), true);
+  assert.equal(matchesGlob("./Test/Contract", "test/contract/api.test.ts"), true);
+  assert.equal(matchesGlob("test/contract/api.test.ts", "test/contract/api.test.ts"), true);
+  assert.equal(matchesGlob("test/contract", "test/contractor/api.test.ts"), false);
+  assert.equal(matchesGlob("test/contract", "src/test/contract/api.test.ts"), false);
+  assert.equal(matchesGlob("test/contract/api", "test/contract/api.test.ts"), false);
+});
+
+test("a keep pattern is anchored at the project root and a star never crosses a slash, so only ** reaches into directories", () => {
+  // Arrange / Act / Assert
+  assert.equal(matchesGlob("*.golden.test.ts", "a.golden.test.ts"), true);
+  assert.equal(matchesGlob("*.golden.test.ts", "src/a.golden.test.ts"), false);
+  assert.equal(matchesGlob("**/*.golden.test.ts", "src/deep/a.golden.test.ts"), true);
+  assert.equal(matchesGlob("**/*.golden.test.ts", "a.golden.test.ts"), true);
+});
+
 test("a data file Claude wrote this session is never the code under test, whatever its name", () => {
   // Arrange: the only file named like the test is a settings file the agent edited
   const root = project({ "config/database.yml": "production:\n  password: hunter2\n", "spec/database_spec.rb": "" });

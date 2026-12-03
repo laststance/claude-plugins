@@ -1143,6 +1143,28 @@ test("a keep glob protects a file that Claude spells in another letter case", as
   assert.equal(result.output, null);
 });
 
+test("a keep pattern that names a directory without a wildcard protects the files below it, and a pattern that cannot match is reported", async (t) => {
+  // Arrange: one project protects test/contract by its name, another writes the same pattern anchored with a slash
+  const gateway = await startGateway();
+  t.after(gateway.close);
+  const named = setup({ projectFile: '{"keep": ["test/contract"]}' });
+  const anchored = setup({ projectFile: '{"keep": ["/test/contract/**"]}' });
+  const env = { PURGE_USELESS_TESTS_GATEWAY_URL: gateway.url };
+  for (const world of [named, anchored]) {
+    await agentWrites(world, "test/contract/isBoolean.ts", IS_BOOLEAN);
+    await agentWrites(world, "test/contract/isBoolean.test.ts", IS_BOOLEAN_TEST);
+  }
+
+  // Act
+  const protectedByName = await turnEnds(named, env);
+  const refused = await turnEnds(anchored, env);
+
+  // Assert: the first sends nothing and says nothing; the second names the pattern problem and sends nothing either
+  assert.equal(protectedByName.output, null);
+  assert.match(refused.output.systemMessage, /^purge-useless-tests \(PUT-CONFIG\): nothing was checked: \.purge-useless-tests\.json could not be used \("keep" patterns start at the project root: no leading \/, no \.\. part and no backslash\)\./);
+  assert.equal(gateway.requests.length, 0);
+});
+
 test("a test file too large to send is set aside before any pattern runs over it", async (t) => {
   // Arrange: most of a megabyte of blank lines
   const gateway = await startGateway();

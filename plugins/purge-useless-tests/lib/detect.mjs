@@ -158,13 +158,17 @@ export function isTestPath(path) {
  * them, a tool may spell a protected path in another way, and protecting one file too many
  * costs nothing. Runs at turn end; called by `onStop`.
  *
- * @param rawGlob - Pattern using `**`, `*` and `?`; a leading `./` is ignored and a trailing `/` means everything below.
+ * @param rawGlob - Pattern using `**`, `*` and `?`, from the project root; a leading `./` is ignored, a
+ *   trailing `/` means everything below, and a pattern with no `*` or `?` names a file or a directory
+ *   and everything below it.
  * @param path - Project-relative path with forward slashes.
  * @returns True when the whole path matches.
  *
  * @example
  * ```js
  * matchesGlob("test/contract/**", "test/contract/api.test.ts"); // true
+ * matchesGlob("test/contract", "test/contract/api.test.ts"); // true
+ * matchesGlob("*.golden.test.ts", "src/a.golden.test.ts"); // false: `*` stops at a `/`
  * ```
  */
 export function matchesGlob(rawGlob, path) {
@@ -172,6 +176,8 @@ export function matchesGlob(rawGlob, path) {
   let glob = rawGlob.normalize("NFC").replace(/^\.\//, "").toLowerCase();
   if (glob.endsWith("/")) glob += "**";
   const text = path.normalize("NFC").toLowerCase();
+  // With no wildcard the pattern names a file, or a directory and everything below it
+  if (!/[*?]/.test(glob)) return text === glob || text.startsWith(`${glob}/`);
   // reached[n]: the pattern read so far can match exactly the first n characters. Every part of the pattern
   // moves over the path once, so no pattern a project brings can make the turn end wait
   let reached = Array.from({ length: text.length + 1 }, (_, count) => count === 0);

@@ -155,6 +155,13 @@ export function readProjectFile(root) {
   }
   // Only `**`, `*` and `?` are understood; another pattern would silently protect nothing
   if (keep.some((glob) => /[{}[\]!]/.test(glob))) return malformed('"keep" globs may use only **, * and ?');
+  // A pattern starts at the project root and names no place outside it, so these spellings would match
+  // no file: an anchored path, a parent directory, a Windows separator
+  if (keep.some((glob) => glob.startsWith("/") || glob.includes("\\") || /(?:^|\/)\.\.(?:\/|$)/.test(glob))) {
+    return malformed('"keep" patterns start at the project root: no leading /, no .. part and no backslash');
+  }
+  // `.` and `./` stand for the root itself, which no file path starts with
+  if (keep.some((glob) => /^(?:\.\/?)?$/.test(glob))) return malformed('"keep" patterns must not be empty');
   // Anything but `true` or nothing at all reads as a refusal
   return { state: (parsed.enabled ?? true) === true ? "ok" : "off", keep };
 }
