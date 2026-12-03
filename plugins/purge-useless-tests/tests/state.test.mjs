@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { appendFileSync, lutimesSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, lutimesSync, mkdirSync, mkdtempSync, readdirSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { appendEvent, claimOnce, dataDir, lockTurnEnd, pruneOld, readEvents, replay, sha256 } from "../lib/state.mjs";
+import { appendEvent, claimOnce, dataDir, lockTurnEnd, pruneOld, readEvents, replay } from "../lib/state.mjs";
 
 const A = "a".repeat(64);
 const B = "b".repeat(64);
@@ -228,17 +228,6 @@ test("a record written by another version marks the session unreadable", () => {
   // Assert
   assert.deepEqual(events, []);
   assert.equal(complete, false);
-});
-
-test("the event log never holds file contents", () => {
-  // Arrange
-  const file = join(mkdtempSync(join(tmpdir(), "put-state-")), "log.jsonl");
-
-  // Act
-  appendEvent(file, { t: "post", id: "t1", path: "src/a.test.ts", sha: sha256("secret body"), ok: true, kind: "create", prompt: "p1" });
-
-  // Assert
-  assert.equal(readFileSync(file, "utf8").includes("secret body"), false);
 });
 
 test("a once-only notice is granted to the first caller only", () => {

@@ -1,6 +1,78 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
+import { DEFAULTS } from "../lib/config.mjs";
+
+/** Reads a JSON file of the plugin. */
+const readJson = (path) => JSON.parse(readFileSync(new URL(`../${path}`, import.meta.url), "utf8"));
+
+test("hooks.json registers the five events, and the typed-command hook reaches the on and off commands only", () => {
+  // Arrange
+  const { hooks } = readJson("hooks/hooks.json");
+  const typed = new RegExp(hooks.UserPromptExpansion[0].matcher);
+  const names = ["purge-useless-tests:on", "purge-useless-tests:off", "purge-useless-tests:status", "purge-useless-tests:onward", "other-plugin:on", "xpurge-useless-tests:on"];
+
+  // Act
+  const matched = names.filter((name) => typed.test(name));
+
+  // Assert
+  assert.deepEqual(Object.keys(hooks).sort(), ["PostToolUse", "PostToolUseFailure", "PreToolUse", "Stop", "UserPromptExpansion"]);
+  assert.equal(hooks.UserPromptExpansion.length, 1);
+  assert.deepEqual(matched, ["purge-useless-tests:on", "purge-useless-tests:off"]);
+});
+
+test("each hook matches the tools it records or guards: Bash and PowerShell for the guard, the four file tools for what Claude writes", () => {
+  // Arrange
+  const { hooks } = readJson("hooks/hooks.json");
+  const matches = (matcher, tool) => new RegExp(`^(?:${matcher})$`).test(tool);
+  const tools = ["Bash", "PowerShell", "Write", "Edit", "MultiEdit", "NotebookEdit", "Read", "WriteFile", "BashOutput"];
+
+  // Act
+  const matchedBy = (event, index) => tools.filter((tool) => matches(hooks[event][index].matcher, tool));
+
+  // Assert
+  assert.deepEqual(matchedBy("PreToolUse", 0), ["Bash", "PowerShell"]);
+  assert.deepEqual(matchedBy("PreToolUse", 1), ["Write", "Edit", "MultiEdit", "NotebookEdit"]);
+  assert.deepEqual(matchedBy("PostToolUse", 0), ["Write", "Edit", "MultiEdit", "NotebookEdit"]);
+  assert.deepEqual(matchedBy("PostToolUseFailure", 0), ["Write", "Edit", "MultiEdit", "NotebookEdit"]);
+  assert.equal(hooks.Stop[0].matcher, undefined);
+});
+
+test("every hook runs the plugin's own cli.mjs through CLAUDE_PLUGIN_ROOT, which is there, with a limit of 10 seconds and 60 for the turn-end check", () => {
+  // Arrange
+  const { hooks } = readJson("hooks/hooks.json");
+  const entries = Object.values(hooks).flatMap((groups) => groups.flatMap((group) => group.hooks));
+
+  // Act
+  const commands = [...new Set(entries.map((entry) => entry.command))];
+
+  // Assert
+  assert.deepEqual(commands, ['node "${CLAUDE_PLUGIN_ROOT}/bin/cli.mjs" hook']);
+  assert.equal(existsSync(new URL("../bin/cli.mjs", import.meta.url)), true);
+  assert.deepEqual(entries.map((entry) => entry.type), Array.from({ length: entries.length }, () => "command"));
+  assert.deepEqual(Object.fromEntries(Object.entries(hooks).map(([event, groups]) => [event, groups[0].hooks[0].timeout])), {
+    UserPromptExpansion: 10,
+    PreToolUse: 10,
+    PostToolUse: 10,
+    PostToolUseFailure: 10,
+    Stop: 60,
+  });
+});
+
+test("the options in plugin.json carry the defaults the code applies when nothing is configured", () => {
+  // Arrange
+  const { userConfig } = readJson(".claude-plugin/plugin.json");
+
+  // Act
+  const defaults = Object.fromEntries(Object.entries(userConfig).map(([key, option]) => [key, option.default]));
+
+  // Assert
+  assert.deepEqual(Object.keys(userConfig), ["gateway_api_key", "model", "cutoff", "mode"]);
+  assert.deepEqual(defaults, { gateway_api_key: "", model: DEFAULTS.model, cutoff: DEFAULTS.cutoff, mode: DEFAULTS.mode });
+  assert.equal(userConfig.gateway_api_key.sensitive, true);
+  assert.deepEqual(userConfig.mode.options, ["send-back", "report"]);
+  assert.deepEqual([userConfig.model.type, userConfig.cutoff.type, userConfig.mode.type], ["string", "number", "string"]);
+});
 
 test("the manifest names the Claude Code version it needs and the one host it reaches, and the README says the same minimum", () => {
   // Arrange

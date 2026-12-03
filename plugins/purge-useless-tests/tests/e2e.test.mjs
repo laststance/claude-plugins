@@ -3,7 +3,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { projectHash } from "../lib/state.mjs";
@@ -75,14 +75,17 @@ function setup({ on = true, projectFile = null, rootPrefix = "put-project-" } = 
   return world;
 }
 
-/** Runs the plugin's hook entry with one event, as Claude Code does, and returns what it printed. */
+/**
+ * Runs the plugin's hook entry with one event, as Claude Code does, and returns what it printed.
+ * Waits for `close`, not `exit`: the last output can still be on its way when the process has exited.
+ */
 function hook(world, event, extraEnv = {}) {
   return new Promise((resolve) => {
     const env = { PATH: process.env.PATH, HOME: world.data, CLAUDE_PLUGIN_DATA: world.data, CLAUDE_PROJECT_DIR: world.root, ...extraEnv };
     const child = spawn(process.execPath, [CLI, "hook"], { env, cwd: world.root });
     let stdout = "";
     child.stdout.on("data", (chunk) => (stdout += chunk));
-    child.on("exit", (code) => resolve({ code, output: stdout.trim() === "" ? null : JSON.parse(stdout) }));
+    child.on("close", (code) => resolve({ code, output: stdout.trim() === "" ? null : JSON.parse(stdout) }));
     child.stdin.end(typeof event === "string" ? event : JSON.stringify({ session_id: "s1", cwd: world.root, ...event }));
   });
 }
@@ -103,14 +106,25 @@ function runStatus(args, { cwd, env = { PATH: process.env.PATH } }) {
   });
 }
 
-/** Plays one agent Write of `content` to `path`: PreToolUse, the write itself, PostToolUse. */
+/**
+ * Plays one agent Write of `content` to `path` (relative to the project, or absolute): PreToolUse,
+ * the write itself, PostToolUse. A PreToolUse that denies the call ends it there, as in Claude Code:
+ * nothing is written and no result follows. The result says `create` for a file that was not there
+ * and `update`, with the content it replaced, for one that was.
+ *
+ * @returns `denied`: whether the call was refused.
+ */
 async function agentWrites(world, path, content, { prompt = "p1", id = `toolu_${path}`, env = {} } = {}) {
-  const file = join(world.root, path);
+  const file = isAbsolute(path) ? path : join(world.root, path);
   const tool_input = { file_path: file, content };
-  await hook(world, { hook_event_name: "PreToolUse", tool_name: "Write", tool_use_id: id, prompt_id: prompt, tool_input }, env);
+  const before = await hook(world, { hook_event_name: "PreToolUse", tool_name: "Write", tool_use_id: id, prompt_id: prompt, tool_input }, env);
+  if (before.output?.hookSpecificOutput?.permissionDecision === "deny") return { denied: true };
+  const previous = existsSync(file) ? readFileSync(file, "utf8") : null;
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, content);
-  await hook(world, { hook_event_name: "PostToolUse", tool_name: "Write", tool_use_id: id, prompt_id: prompt, tool_input, tool_response: { type: "create", filePath: file, userModified: false } }, env);
+  const tool_response = previous === null ? { type: "create", filePath: file, userModified: false } : { type: "update", filePath: file, originalFile: previous, userModified: false };
+  await hook(world, { hook_event_name: "PostToolUse", tool_name: "Write", tool_use_id: id, prompt_id: prompt, tool_input, tool_response }, env);
+  return { denied: false };
 }
 
 /** Ends the turn: runs the Stop hook. */
@@ -557,7 +571,7 @@ test("a wrong command fails with a usage line instead of looking like success", 
     const child = spawn(process.execPath, [CLI, "stauts"], { cwd: world.root, env: { PATH: process.env.PATH } });
     let stderr = "";
     child.stderr.on("data", (chunk) => (stderr += chunk));
-    child.on("exit", (code) => resolve({ code, stderr }));
+    child.on("close", (code) => resolve({ code, stderr }));
   });
 
   // Assert
@@ -785,6 +799,47 @@ test("after a judged turn and a later look at its score, no file the plugin stor
   assert.equal(stored.some((text) => text.includes("key-that-must-not-reach-the-disk")), false);
   assert.equal(stored.some((text) => text.includes("local-proxy-secret")), false);
   assert.equal(record.includes("127.0.0.1"), false);
+});
+
+test("after a full turn neither the session record nor the status snapshot holds the text of the test file or of the code under test", async (t) => {
+  // Arrange: a sentence in each file that nothing but a copy of the text could repeat
+  const gateway = await startGateway();
+  t.after(gateway.close);
+  const world = setup();
+  const env = { PURGE_USELESS_TESTS_GATEWAY_URL: gateway.url };
+  const inTest = "sentinel-sentence-from-the-test-file";
+  const inSubject = "sentinel-sentence-from-the-code-under-test";
+  await agentWrites(world, "src/isBoolean.ts", `${IS_BOOLEAN}// ${inSubject}\n`);
+  await agentWrites(world, "src/isBoolean.test.ts", `${IS_BOOLEAN_TEST}// ${inTest}\n`);
+
+  // Act: the turn end sends the file back, and its continuation looks whether the file is gone
+  await turnEnds(world, env);
+  await turnEnds(world, env, { active: true });
+  const stored = readdirSync(world.data, { recursive: true })
+    .map((name) => join(world.data, name))
+    .filter((file) => statSync(file).isFile())
+    .map((file) => ({ file, text: readFileSync(file, "utf8") }));
+
+  // Assert: the gateway did get both sentences and both kinds of file were scanned, so that the scan proves something
+  assert.equal(gateway.requests[0].input.includes(inTest) && gateway.requests[0].input.includes(inSubject), true);
+  assert.equal(stored.some(({ file }) => file.includes("/sessions/")), true);
+  assert.equal(stored.some(({ file }) => file.includes("/status/")), true);
+  assert.deepEqual(stored.filter(({ text }) => text.includes(inTest) || text.includes(inSubject)).map(({ file }) => file), []);
+});
+
+test("a write into the folder of consent records is refused before it happens, and an ordinary write is not", async () => {
+  // Arrange
+  const world = setup({ on: false });
+  const record = join(world.data, "consent", "0123456789ab.json");
+
+  // Act
+  const refused = await agentWrites(world, record, "{}");
+  const ordinary = await agentWrites(world, "src/a.ts", "export const a = 1;\n");
+
+  // Assert
+  assert.deepEqual([refused, ordinary], [{ denied: true }, { denied: false }]);
+  assert.equal(existsSync(record), false);
+  assert.equal(existsSync(join(world.root, "src/a.ts")), true);
 });
 
 test("a stored score with an answer missing is not trusted: the gateway is asked again", async (t) => {
