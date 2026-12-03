@@ -7,8 +7,9 @@
 //                                                               [--projects <dir>] [--types <claude-code/index.d.ts>]
 //
 // Exit code 0: nothing new. 1: something needs a look (a field this mod does not know, or a documented contract that
-// changed). 2: a source could not be read, so the check says nothing (the renderer was not found in the bundle, or there
-// were no records): read the renderer by hand, as docs/adr/0002 says.
+// changed). 2: a source could not be read, so the check says nothing (the renderer was not found in the bundle, there
+// were no records, or the types are missing or were written by another Claude Code): read the renderer by hand, as
+// docs/adr/0002 says. When both hold, 1 is the code: a change found is not hidden by a source that was not read.
 
 import fs from 'node:fs'
 import os from 'node:os'
@@ -24,6 +25,8 @@ const PLUGIN_ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..'
 const RENDERER_ANCHOR = '(No output)'
 const RENDERER_COMPANION = 'Running in the background'
 const BYTES_BEFORE_ANCHOR = 8000
+// how much of the text after the anchor is read: the renderer's last rows, up to where the next function starts
+const BYTES_AFTER_ANCHOR = 2000
 const READ_CHUNK_BYTES = 64 * 1024 * 1024
 
 /**
@@ -49,26 +52,34 @@ export const rendererFieldsIn = text => {
  * The fields this mod knows that a renderer reads by property (`result.hiddenRunFailure`) after its destructuring, where
  * {@link rendererFieldsIn} does not look.
  *
- * Only a name the table lists can be told from other code: a field new to this mod, read by property, is not found here. The
- * records' keys are the check on those. Called by {@link rendererFieldsOf}.
+ * Only a read of the destructured object counts (`s.name`, `s?.name`, not `meta.name`), and only a name the table lists can
+ * be told from other code: a field new to this mod, read by property, is not found here. The records' keys are the check on
+ * those. Called by {@link rendererFieldsOf}.
  *
- * @param {string} text - The bundle's text before the anchor.
- * @returns {string[]} the table's field names that appear as `.name` after the last destructuring of the text
+ * @param {string} before - The bundle's text before the anchor, which ends with it.
+ * @param {string} [after] - The text after the anchor that is still the renderer's.
+ * @returns {string[]} the table's field names read as a property of the object the last destructuring of `before` takes apart
  * @example
  * directReadsIn('let {stdout:c}=s;if(s.hiddenRunFailure)x()') // => ['hiddenRunFailure']
+ * directReadsIn('let {stdout:c}=s;if(meta.hiddenRunFailure)x()') // => []
  */
-export const directReadsIn = text => {
+export const directReadsIn = (before, after = '') => {
   let from = -1
-  for (const match of text.matchAll(/\{stdout:[\w$]+(?:,[\w$]+:[\w$]+)*\}=[\w$]+/g)) from = match.index + match[0].length
+  let source = ''
+  for (const match of before.matchAll(/\{stdout:[\w$]+(?:,[\w$]+:[\w$]+)*\}=([\w$]+)/g)) {
+    from = match.index + match[0].length
+    source = match[1] ?? ''
+  }
   if (from === -1) return []
-  const after = text.slice(from)
+  const text = before.slice(from) + after
+  const escapedSource = source.replace(/\$/g, '\\$')
   return Object.values(BASH_RESULT_FIELDS)
     .flat()
-    .filter(field => new RegExp(`\\.${field}(?![\\w$])`).test(after))
+    .filter(field => new RegExp(`(?<![\\w$.])${escapedSource}\\??\\.${field}(?![\\w$])`).test(text))
 }
 
 /**
- * Finds, in a file of any size, the text just before each place a string stands.
+ * Finds, in a file of any size, the text just before and just after each place a string stands.
  *
  * Reads the file in chunks, so a native binary of hundreds of megabytes is searched in a fraction of a second and a few
  * dozen megabytes of memory. Bytes are read as latin1: the strings looked for are ASCII.
@@ -76,18 +87,20 @@ export const directReadsIn = text => {
  * @param {string} file - The path to read.
  * @param {string} anchor - The text to look for.
  * @param {number} bytesBefore - How much of what stands before each place to hand back.
+ * @param {number} bytesAfter - How much of what stands after each place to hand back.
  * @param {number} [chunkBytes] - How much each read takes; a test makes it small to put places across chunk edges.
- * @returns {string[]} one text per place the anchor stands, each ending with the anchor
+ * @returns {Array<{ before: string; after: string }>} one pair per place the anchor stands: the text before it, ending with
+ *   the anchor, and the text after it
  * @example
- * windowsBefore('/usr/local/bin/claude', '(No output)', 8000).length // => 3
+ * windowsAround('/usr/local/bin/claude', '(No output)', 8000, 2000).length // => 3
  */
-export const windowsBefore = (file, anchor, bytesBefore, chunkBytes = READ_CHUNK_BYTES) => {
+export const windowsAround = (file, anchor, bytesBefore, bytesAfter, chunkBytes = READ_CHUNK_BYTES) => {
   const needle = Buffer.from(anchor, 'latin1')
   const windows = []
   const fd = fs.openSync(file, 'r')
   try {
     const size = fs.fstatSync(fd).size
-    const buffer = Buffer.alloc(bytesBefore + chunkBytes + needle.length)
+    const buffer = Buffer.alloc(bytesBefore + chunkBytes + needle.length + bytesAfter)
     // each pass reads one chunk, the `bytesBefore` ahead of it (the text before a place near the chunk's start) and one
     // needle past it (a place at the chunk's end)
     for (let start = 0; start < size; start += chunkBytes) {
@@ -104,13 +117,44 @@ export const windowsBefore = (file, anchor, bytesBefore, chunkBytes = READ_CHUNK
       for (let at = chunk.indexOf(needle); at !== -1; at = chunk.indexOf(needle, at + 1)) {
         // a place belongs to the pass whose chunk it starts in
         if (from + at < start || from + at >= start + chunkBytes) continue
-        windows.push(chunk.subarray(Math.max(0, at - bytesBefore), at + needle.length).toString('latin1'))
+        windows.push({
+          before: chunk.subarray(Math.max(0, at - bytesBefore), at + needle.length).toString('latin1'),
+          after: chunk.subarray(at + needle.length, at + needle.length + bytesAfter).toString('latin1'),
+        })
       }
     }
   } finally {
     fs.closeSync(fd)
   }
   return windows
+}
+
+/**
+ * Finds, in a file of any size, the text just before each place a string stands.
+ *
+ * @param {string} file - The path to read.
+ * @param {string} anchor - The text to look for.
+ * @param {number} bytesBefore - How much of what stands before each place to hand back.
+ * @param {number} [chunkBytes] - How much each read takes; a test makes it small to put places across chunk edges.
+ * @returns {string[]} one text per place the anchor stands, each ending with the anchor
+ * @example
+ * windowsBefore('/usr/local/bin/claude', '(No output)', 8000).length // => 3
+ */
+export const windowsBefore = (file, anchor, bytesBefore, chunkBytes = READ_CHUNK_BYTES) =>
+  windowsAround(file, anchor, bytesBefore, 0, chunkBytes).map(({ before }) => before)
+
+/**
+ * The part of the text after the anchor that is still the renderer's: up to where the next function or the module's exports
+ * start. A heuristic: a function declared inside the renderer ends it early, and the check then reads less, never more.
+ *
+ * @param {string} after - The text after the anchor.
+ * @returns {string} the text up to the next top-level function, or all of it
+ * @example
+ * untilNextFunction('x=1;return he}function other(t){s.hiddenRunFailure}') // => 'x=1;return he'
+ */
+export const untilNextFunction = after => {
+  const end = after.search(/\}function [\w$]+\(|export\{/)
+  return end === -1 ? after : after.slice(0, end)
 }
 
 /**
@@ -124,12 +168,60 @@ export const windowsBefore = (file, anchor, bytesBefore, chunkBytes = READ_CHUNK
  * // => ['stdout', 'stderr', 'isImage', 'returnCodeInterpretation', 'noOutputExpected', 'backgroundTaskId', ...]
  */
 export const rendererFieldsOf = bundle => {
-  for (const text of windowsBefore(bundle, RENDERER_ANCHOR, BYTES_BEFORE_ANCHOR)) {
-    if (!text.includes(RENDERER_COMPANION)) continue
-    const fields = rendererFieldsIn(text)
-    if (fields !== null) return [...fields, ...directReadsIn(text).filter(field => !fields.includes(field))]
+  let found = null
+  for (const { before, after } of windowsAround(bundle, RENDERER_ANCHOR, BYTES_BEFORE_ANCHOR, BYTES_AFTER_ANCHOR)) {
+    if (!before.includes(RENDERER_COMPANION)) continue
+    const fields = rendererFieldsIn(before)
+    // other functions of the bundle show "(No output)" too and read fewer fields: the renderer is the reader of the most
+    if (fields !== null && (found === null || fields.length > found.fields.length)) found = { fields, before, after }
   }
-  return null
+  if (found === null) return null
+  const { fields, before, after } = found
+  return [...fields, ...directReadsIn(before, untilNextFunction(after)).filter(field => !fields.includes(field))]
+}
+
+/**
+ * Counts the keys of the Bash results in one transcript, adding them to `keys`.
+ *
+ * The file is opened here, with no link followed and with no wait for a writer, and checked on the descriptor: what stands
+ * at the path now may not be what a walk found there (a link or a FIFO put in its place).
+ *
+ * @param {string} file - The transcript.
+ * @param {Map<string, number>} keys - Where each key's count is added.
+ * @returns {Promise<number | null>} the Bash results the file held, or null when it was not read (gone, a link, not a regular file)
+ * @example
+ * await countKeysInTranscript('/Users/me/.claude/projects/p/s.jsonl', new Map()) // => 41
+ */
+export const countKeysInTranscript = async (file, keys) => {
+  let handle
+  try {
+    handle = await fs.promises.open(file, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0) | (fs.constants.O_NOFOLLOW ?? 0))
+  } catch {
+    // gone since the walk, or a link in its place
+    return null
+  }
+  try {
+    if (!(await handle.stat()).isFile()) return null
+    let records = 0
+    const lines = createInterface({ input: handle.createReadStream({ autoClose: false }), crlfDelay: Infinity })
+    for await (const line of lines) {
+      // most rows are no Bash result: skip them before parsing
+      if (!line.includes('"toolUseResult"') || !line.includes('"stdout"')) continue
+      let row
+      try {
+        row = JSON.parse(line)
+      } catch {
+        continue
+      }
+      const result = row?.toolUseResult
+      if (result === null || typeof result !== 'object' || Array.isArray(result) || typeof result.stdout !== 'string') continue
+      records++
+      for (const key of Object.keys(result)) keys.set(key, (keys.get(key) ?? 0) + 1)
+    }
+    return records
+  } finally {
+    await handle.close()
+  }
 }
 
 /**
@@ -159,24 +251,14 @@ export const keysOfRecentResults = async (projectsDir, days) => {
   await walk(projectsDir)
   const keys = new Map()
   let records = 0
+  let filesRead = 0
   for (const file of files) {
-    const lines = createInterface({ input: fs.createReadStream(file), crlfDelay: Infinity })
-    for await (const line of lines) {
-      // most rows are no Bash result: skip them before parsing
-      if (!line.includes('"toolUseResult"') || !line.includes('"stdout"')) continue
-      let row
-      try {
-        row = JSON.parse(line)
-      } catch {
-        continue
-      }
-      const result = row?.toolUseResult
-      if (result === null || typeof result !== 'object' || Array.isArray(result) || typeof result.stdout !== 'string') continue
-      records++
-      for (const key of Object.keys(result)) keys.set(key, (keys.get(key) ?? 0) + 1)
-    }
+    const found = await countKeysInTranscript(file, keys)
+    if (found === null) continue
+    filesRead++
+    records += found
   }
-  return { files: files.length, records, keys }
+  return { files: filesRead, records, keys }
 }
 
 /**
@@ -199,6 +281,41 @@ export const groupContractIn = types => {
     { what: "a group's rows draw their result inline, a standalone row's is its own ToolResult", isKept: /group's rows draw it inline; a standalone row's is its own `ToolResult`/.test(flat) },
   ]
 }
+
+/**
+ * The Claude Code version an install names, read from where its files are: a folder or file named for the version
+ * (`.../versions/2.1.335`, `.../2.1.335/claude`), or the `package.json` beside an npm install's `cli.js`. A version
+ * elsewhere in the path (a Node prefix, a home folder) is not taken. No program is run.
+ *
+ * @param {string} bundle - The path of the binary or `cli.js`, links followed.
+ * @returns {string | null} the version, or null when the install does not name one
+ * @example
+ * versionOf('/Users/me/.local/share/claude/versions/2.1.335') // => '2.1.335'
+ * versionOf('/opt/homebrew/Cellar/node/22.1.0/lib/node_modules/@anthropic-ai/claude-code/cli.js') // => version in its package.json, or null
+ */
+export const versionOf = bundle => {
+  for (const name of [path.basename(bundle), path.basename(path.dirname(bundle))]) {
+    const version = /^(\d+\.\d+\.\d+)(?:\.\w+)?$/.exec(name)?.[1]
+    if (version !== undefined) return version
+  }
+  try {
+    const manifest = JSON.parse(fs.readFileSync(path.join(path.dirname(bundle), 'package.json'), 'utf8'))
+    if (manifest?.name === '@anthropic-ai/claude-code' && /^\d+\.\d+\.\d+$/.test(String(manifest.version))) return String(manifest.version)
+  } catch {
+    // no manifest beside it
+  }
+  return null
+}
+
+/**
+ * The Claude Code version the types say they were written by: the engine writes it on their first line.
+ *
+ * @param {string} types - The text of `claude-code/index.d.ts`.
+ * @returns {string | null} the version, or null when the text names none
+ * @example
+ * typesVersionOf('// Written by Claude Code 2.1.335.\n// Claude Code function hooks') // => '2.1.335'
+ */
+export const typesVersionOf = types => /^\/\/ Written by Claude Code (\d+\.\d+\.\d+)\./.exec(types)?.[1] ?? null
 
 /**
  * Compares what the renderer reads and what records hold with the mod's table.
@@ -225,12 +342,17 @@ export const compareWithTable = (renderer, keys) => ({
 /**
  * The installed `claude`: the first executable of that name on the PATH, followed through its links.
  *
+ * @param {NodeJS.ProcessEnv} [env] - The environment to read `PATH` (and, on Windows, `PATHEXT`) from.
+ * @param {string} [platform] - The platform's name; a test gives another.
  * @returns {string | null} the path of the binary (or `cli.js`), or null when none is on the PATH
+ * @example
+ * installedClaude() // => '/Users/me/.local/share/claude/versions/2.1.335'
  */
-const installedClaude = () => {
-  // Windows names an executable with a suffix (`claude.exe`) that the shell adds and file calls do not
-  const suffixes = process.platform === 'win32' ? ['', ...(process.env.PATHEXT ?? '.EXE;.CMD;.BAT').split(';').filter(Boolean)] : ['']
-  for (const dir of (process.env.PATH ?? '').split(path.delimiter)) {
+export const installedClaude = (env = process.env, platform = process.platform) => {
+  // Windows names an executable with a suffix (`claude.exe`) that the shell adds and file calls do not; a name with none
+  // (a shell shim beside it) is not what the shell would run
+  const suffixes = platform === 'win32' ? (env.PATHEXT ?? '.EXE;.CMD;.BAT').split(';').filter(Boolean) : ['']
+  for (const dir of (env.PATH ?? '').split(path.delimiter)) {
     for (const suffix of suffixes) {
       const candidate = path.join(dir, `claude${suffix}`)
       try {
@@ -305,9 +427,9 @@ const main = async argv => {
 
   // --- the renderer in the installed Claude Code
   const bundle = settings.bundle ?? installedClaude()
-  // a label only, read from the path (an install keeps each version in a folder or a file of that name); no program is run
-  const version = (bundle !== null && /\b\d+\.\d+\.\d+\b/.exec(bundle)?.[0]) || 'unknown version'
-  say(`Claude Code ${version}: ${printable(bundle ?? 'not found on the PATH (pass --bundle)', 300)}`)
+  // read from where the install keeps its files, never by running a program
+  const installed = bundle === null ? null : versionOf(bundle)
+  say(`Claude Code ${installed ?? 'unknown version'}: ${printable(bundle ?? 'not found on the PATH (pass --bundle)', 300)}`)
   const renderer = bundle === null ? null : rendererFieldsOf(bundle)
   if (renderer === null) {
     isInconclusive = true
@@ -326,7 +448,7 @@ const main = async argv => {
   try {
     const found = await keysOfRecentResults(settings.projects, settings.days)
     keys = found.keys
-    say(`Records: ${found.records} Bash results with a stdout, in ${found.files} transcripts of the last ${settings.days} days (${settings.projects})`)
+    say(`Records: ${found.records} Bash results with a stdout, in ${found.files} transcripts of the last ${settings.days} days (${printable(settings.projects, 300)})`)
     if (found.records === 0) {
       isInconclusive = true
       say('  none found: widen --days, or pass --projects')
@@ -337,7 +459,7 @@ const main = async argv => {
     }
   } catch (error) {
     isInconclusive = true
-    say(`Records: could not read ${settings.projects}: ${String(error)}`)
+    say(`Records: could not read ${printable(settings.projects, 300)}: ${printable(String(error), 300)}`)
   }
 
   // --- the group contract, as the API's types write it
@@ -347,10 +469,18 @@ const main = async argv => {
     isInconclusive = true
     say(`Group contract: NOT CHECKED, no types at ${printable(settings.types, 300)} (load the mod once with claude --plugin-dir, or pass --types)`)
   } else {
-    say('Group contract (docs/adr/0003), as the API types write it:')
-    for (const { what, isKept } of groupContractIn(fs.readFileSync(settings.types, 'utf8'))) {
-      say(`  ${isKept ? 'ok  ' : 'GONE'} ${what}`)
-      if (!isKept) needsLook = true
+    const types = fs.readFileSync(settings.types, 'utf8')
+    const writtenBy = typesVersionOf(types)
+    if (installed !== null && writtenBy !== null && writtenBy !== installed) {
+      // types of another Claude Code say nothing about this one: the mod rewrites them when it is loaded
+      isInconclusive = true
+      say(`Group contract: NOT CHECKED, the types were written by Claude Code ${writtenBy} and the installed one is ${installed} (load the mod once with claude --plugin-dir to write them again)`)
+    } else {
+      say('Group contract (docs/adr/0003), as the API types write it:')
+      for (const { what, isKept } of groupContractIn(types)) {
+        say(`  ${isKept ? 'ok  ' : 'GONE'} ${what}`)
+        if (!isKept) needsLook = true
+      }
     }
   }
 
@@ -365,7 +495,7 @@ const main = async argv => {
   }
   if (unreadSiblings.length > 0) {
     needsLook = true
-    say(`LOOK: the renderer no longer reads ${unreadSiblings.join(', ')}. The hook still asks Claude Code to draw those rows under a coloured block, and with nothing else to draw it draws "(No output)": take the field out of \`siblingRow\` and out of colourableResult.`)
+    say(`LOOK: the renderer no longer reads ${unreadSiblings.join(', ')} (or its code changed shape: read it by hand). The hook still asks Claude Code to draw those rows under a coloured block, and with nothing else to draw it draws "(No output)": take the field out of \`siblingRow\` and out of colourableResult.`)
   }
   if (unknownKeys.length > 0) {
     needsLook = true
@@ -384,7 +514,7 @@ if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.a
       process.exitCode = code
     },
     error => {
-      console.error(String(error))
+      console.error(printable(String(error), 300))
       process.exitCode = 2
     },
   )

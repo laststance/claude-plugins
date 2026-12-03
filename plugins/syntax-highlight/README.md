@@ -57,7 +57,7 @@ Claude Code itself hides the output of some lone file reads (a bare `cat file.md
 
 ## When the colouring worker fails
 
-Colours come from a `node` process the mod starts for each command and each output block. A worker that is killed or times out (8 s) is run once more after a second; if that fails too, the row stays as Claude Code draws it for the rest of the session. If `node` cannot be started at all (not on the PATH), or three blocks in a row fail even after their retry, the mod shows one toast, once a session, and stops retrying while the failures last. A worker that prints more than the engine hands back (over 4 MiB of JSON) or JSON with no lines is not retried and counts for nothing: that block stays as Claude Code draws it. The toast names a fixed reason (`exit code 1`, `timed out`), never what the worker printed. Every failure, with its cause, is in the debug log (`claude --debug`).
+Colours come from a `node` process the mod starts for each command and each output block. A worker that is killed or times out (8 s) is run once more after a second; if that fails too, the row stays as Claude Code draws it for the rest of the session. If `node` cannot be started at all (not on the PATH), or three blocks in a row fail even after their retry, the mod shows one toast, once a session, and stops retrying while the failures last. A worker that prints more than the engine hands back (over 4 MiB of JSON) or JSON that is not lines of coloured runs is not retried and counts for nothing: that block stays as Claude Code draws it. The toast names a fixed reason (`exit code 1`, `timed out`), never what the worker printed. Every failure, with its cause, is in the debug log (`claude --debug`).
 
 ## Configure
 
@@ -94,11 +94,11 @@ node plugins/syntax-highlight/scripts/check-claude-code.mjs
 
 It writes nothing and prints names and counts only, never the contents of a record. It compares the table in [`bash-result-fields.mjs`](bash-result-fields.mjs) with:
 
-- the fields the installed Claude Code's Bash result renderer reads, found in its binary (its destructuring of the result, and a field the table lists that it reads by property); no program is run to find them;
+- the fields the installed Claude Code's Bash result renderer reads, found in its binary (its destructuring of the result, and a field the table lists that it reads as a property of that result, up to the end of its function); no program is run to find them, and the Claude Code version is read from where the install keeps its files;
 - the keys of the Bash results (records with a `stdout`) in the last 3 days of `~/.claude/projects/**/*.jsonl` (`--days N`, `--projects DIR`);
-- the API types' statements about grouped calls (docs/adr/0003): `.claude-plugin/types/` is written when the mod loads, so run `claude --plugin-dir plugins/syntax-highlight` once after the upgrade, or pass `--types FILE`: without them the check is not done and exits 2.
+- the API types' statements about grouped calls (docs/adr/0003): `.claude-plugin/types/` is written when the mod loads, so run `claude --plugin-dir plugins/syntax-highlight` once after the upgrade, or pass `--types FILE`: without them, or with types written by another Claude Code than the installed one (their first line names it), the check is not done and exits 2.
 
-Exit code 0: nothing new. 1: look at the lines marked `NEW`, `GONE` or `LOOK`. 2: a source could not be read, and the check says nothing (the renderer changed shape in the bundle: read it by hand, as [docs/adr/0002](docs/adr/0002-claude-code-draws-sibling-rows.md) did). For a field it reports:
+Exit code 0: nothing new. 1: look at the lines marked `NEW`, `GONE` or `LOOK` (this wins over 2 when both hold, so a change found is not hidden by a source that was not read). 2: a source could not be read, and the check says nothing (the renderer changed shape in the bundle: read it by hand, as [docs/adr/0002](docs/adr/0002-claude-code-draws-sibling-rows.md) did). For a field it reports:
 
 - Claude Code draws a row from it under the stdout: list it under `siblingRow` in the table and handle it in `colourableResult` (`hooks/register.tsx`), so a coloured block keeps that row;
 - it draws nothing under a non-empty stdout: list it under `noRow` (the renderer reads it) or `notRead` (it does not). Embedding Claude Code's drawing for such a field alone makes it draw "(No output)".

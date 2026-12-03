@@ -22,7 +22,7 @@ type Colours = Result | 'pending' | 'failed' | 'plain'
  * another shape: the same for this payload on every run, and no sign that the worker is unwell) or `transient` (a timeout,
  * a kill, a crash, a start that failed for want of a process or descriptor).
  */
-type WorkerFailure = { message: string; reason: string; kind: 'cannot-start' | 'deterministic' | 'transient' }
+type WorkerFailure = { message: string; reason: string; kind: 'cannot-start' | 'deterministic' | 'transient' | 'skipped' }
 /** What one run of the colouring worker came to: its colours, or why it failed. */
 type WorkerRun = { result: Result } | { failure: WorkerFailure }
 type Options = { editor: string; theme: string; strength: number; codeStrength: number; outputStrength: number; collapsedLines: number }
@@ -64,8 +64,11 @@ const LASTING_FAILURES = 3
 // How long the notice that the worker cannot run stays on screen
 const WORKER_NOTICE_MS = 12_000
 // The errors with which the engine fails to start `node` that no retry changes: not found, not permitted, not executable, a
-// path that is no folder. A start that fails for want of a process or a descriptor (EAGAIN, EMFILE) may pass
-const CANNOT_START_CODES = new Set(['ENOENT', 'EACCES', 'ENOEXEC', 'ENOTDIR'])
+// path that is no folder, a link loop, a name too long
+const CANNOT_START_CODES = new Set(['ENOENT', 'EACCES', 'ENOEXEC', 'ENOTDIR', 'EPERM', 'ELOOP', 'EISDIR', 'ENAMETOOLONG', 'E2BIG'])
+// The errors that may pass: no process, descriptor or memory free for the moment. Any other code is not shown to the user:
+// a toast can reach a remote host, and an error text is not the mod's to forward
+const BUSY_START_CODES = new Set(['EAGAIN', 'EMFILE', 'ENFILE', 'ENOMEM', 'EBUSY'])
 // The nodes an Output block's rows may take in one drawn tree. The engine refuses a tree past 20,000 (index.d.ts,
 // ClientElements), and the rest of this one (the ⎿, the fold, the sibling rows) takes a few more. An expanded block
 // past it (some 5,000 short lines, or fewer with many colours each) is drawn by Claude Code
@@ -124,6 +127,9 @@ const keptAsDrawn = new Map<string, true>()
 // calls read from a resumed conversation at session start: Claude Code drew their rows before this mod was loaded (ADR 0004),
 // so colours that are ready when a drawing first asks for one still come after a drawing the screen may not be able to redo
 const resumedCalls = new Map<string, true>()
+// the first expanded drawing of a resumed call's block (by call), and of its grouped row (by call and fold state), is the one
+// the resume rule decides on: a block that fitted and was coloured is not taken back when the terminal shrinks later
+const resumedDecided = new Map<string, true>()
 // the colours of Output blocks, per call and plan, each with the text it was made from: a lookup for any other text
 // misses (another mod can rewrite a call's record after the tool.call hook coloured it, as secret-guard masks secrets),
 // and the key stays short. Two versions are kept, so two drawings of one call's text (the record before and after a
@@ -269,6 +275,25 @@ const keepColours = (payload: Payload, colours: Colours) => {
   }
 }
 
+/**
+ * Whether JSON the worker printed has the shape of a {@link Result}: lines of runs, each run with its text.
+ *
+ * Called by {@link runWorker} on what it parsed, so a line that is `null` or a run with no text never reaches the code that
+ * reads them (`isColoured`, the row drawing), which would throw past the failure handling and leave the payload pending.
+ *
+ * @param printed - What `JSON.parse` returned.
+ * @returns true when every line is an array of runs and every run is an object with a string `t`
+ * @example
+ * isResult({ lines: [[{ t: 'ls', fg: '#fff' }]] }) // => true
+ * isResult({ lines: [null] }) // => false
+ */
+const isResult = (printed: unknown): printed is Result =>
+  typeof printed === 'object' &&
+  printed !== null &&
+  'lines' in printed &&
+  Array.isArray(printed.lines) &&
+  printed.lines.every(runs => Array.isArray(runs) && runs.every(run => typeof run === 'object' && run !== null && typeof run.t === 'string'))
+
 // whether any run of a result has a colour or a style
 const isColoured = (result: Result) => result.lines.some(runs => runs.some(r => r.fg !== null || r.b || r.i || r.u))
 
@@ -301,18 +326,26 @@ const endWork = () => {
  *
  * @param $ - The engine interface, for `$.process.run`.
  * @param payload - What to colour.
- * @returns the worker's colours, or the failure: the engine could not start the program (`node` missing from the PATH),
- *   the worker overran {@link WORKER_TIMEOUT_MS} (the engine kills it and rejects), exited non-zero, or printed text that
- *   is not JSON. A child ended by a signal reads as exit code 1, so a kill is a non-zero exit
+ * @param shouldStart - Asked once a slot is taken, just before the process starts: a retry that waited for a slot while
+ *   other payloads brought the failures to lasting says no, and nothing is started.
+ * @returns
+ * - `{ result }`: the worker's colours
+ * - `{ failure: { message, reason, kind } }`: the program could not start (`kind: 'cannot-start'` for a missing or unusable
+ *   `node`, else `transient`), the worker overran {@link WORKER_TIMEOUT_MS} (the engine kills it and rejects), exited
+ *   non-zero or printed text that is not JSON (`transient`), or printed more than the engine hands back or JSON of the
+ *   wrong shape (`deterministic`: the same input prints the same again). A child ended by a signal reads as exit code 1
+ * - `{ failure: { kind: 'skipped' } }`: `shouldStart` said no, and nothing was started
  * @example
  * await runWorker($, { command: 'ls -la' }) // => { result: { lines: [[{ t: 'ls', ... }]], editor: 'vscode', theme: '...' } }
  * // with no node on the PATH
- * await runWorker($, { command: 'ls -la' }) // => { failure: { message: '... failed to start: ENOENT: ...', didNotStart: true } }
+ * await runWorker($, { command: 'ls -la' }) // => { failure: { message: '... failed to start: ENOENT: ...', reason: 'ENOENT', kind: 'cannot-start' } }
  */
-const runWorker = async ($: EngineInterface, payload: Payload): Promise<WorkerRun> => {
+const runWorker = async ($: EngineInterface, payload: Payload, shouldStart: () => boolean = () => true): Promise<WorkerRun> => {
   await startWork()
 
   try {
+    // checked here, after the wait for a slot: failures may have become lasting while this run queued
+    if (!shouldStart()) return { failure: { message: 'not started: the failures became lasting while it waited', reason: 'skipped', kind: 'skipped' } }
     // the worker plans an Output block itself; the call id and the hook's plan are only for the cache
     const { id: _id, plan: _plan, ...asked } = payload as Payload & { id?: string; plan?: OutputPlan }
     let done
@@ -325,9 +358,11 @@ const runWorker = async ($: EngineInterface, payload: Payload): Promise<WorkerRu
       // the engine rejects when the program cannot start ("failed to start: ENOENT ...") and when it overruns the limit
       // ("aborted: still running after 8000ms")
       const failed = String(error)
-      const code = /failed to start: ([A-Z]+)/.exec(failed)?.[1]
+      const code = /failed to start: (E[A-Z0-9]+)/.exec(failed)?.[1]
       if (code !== undefined && CANNOT_START_CODES.has(code)) return { failure: { message: failed, reason: code, kind: 'cannot-start' } }
-      return { failure: { message: failed, reason: code !== undefined ? `could not start, ${code}` : /still running after/.test(failed) ? 'timed out' : 'failed', kind: 'transient' } }
+      // the reason is one of a fixed few, never text taken from the error
+      const reason = /still running after/.test(failed) ? 'timed out' : code !== undefined && BUSY_START_CODES.has(code) ? `could not start, ${code}` : code !== undefined ? 'could not start' : 'failed'
+      return { failure: { message: failed, reason, kind: 'transient' } }
     }
     if (done.exitCode !== 0) return { failure: { message: `Error: ${done.stderr.slice(0, 300) || `the worker exited with ${done.exitCode}`}`, reason: `exit code ${done.exitCode}`, kind: 'transient' } }
     // stdout the engine cut at its limit (a dense block can print more than 4 MiB of JSON) is cut the same way on every run
@@ -339,10 +374,8 @@ const runWorker = async ($: EngineInterface, payload: Payload): Promise<WorkerRu
       return { failure: { message: String(error), reason: 'unexpected output', kind: 'transient' } }
     }
     // JSON of another shape would throw in the caller, past the failure handling, and leave the payload pending for good
-    if (typeof printed !== 'object' || printed === null || !('lines' in printed) || !Array.isArray(printed.lines)) {
-      return { failure: { message: 'the worker printed JSON with no lines', reason: 'unexpected output', kind: 'deterministic' } }
-    }
-    return { result: printed as Result }
+    if (!isResult(printed)) return { failure: { message: 'the worker printed JSON that is not coloured lines', reason: 'unexpected output', kind: 'deterministic' } }
+    return { result: printed }
   } finally {
     endWork()
   }
@@ -417,10 +450,15 @@ const highlight = async ($: EngineInterface, payload: Payload) => {
       } catch {
         // a pause that fails still ends in the retry
       }
-      // other payloads may have failed while this one waited: once the failures are lasting, nothing more is started
+      // other payloads may fail while this one waits, for the pause or for a slot: once the failures are lasting, no worker is
+      // started for a retry (runWorker asks again after the slot is taken)
       if (workerFailuresInARow < LASTING_FAILURES) {
-        run = await runWorker($, payload)
-        if ('failure' in run) $.ui.log(`syntax-highlight: ${run.failure.message} (second attempt)`, { to: 'debug' })
+        const retry = await runWorker($, payload, () => workerFailuresInARow < LASTING_FAILURES)
+        // a retry that was not started leaves the first run's failure as it was
+        if (!('failure' in retry && retry.failure.kind === 'skipped')) {
+          run = retry
+          if ('failure' in run) $.ui.log(`syntax-highlight: ${run.failure.message} (second attempt)`, { to: 'debug' })
+        }
       }
     }
   }
@@ -956,7 +994,9 @@ const groupedRow = ($: EngineInterface, e: GroupedRowEvent, elements: { Box: any
   const kept = `${id}:${isFolded ? 'folded' : 'full'}`
   // (a call read from the resumed conversation was drawn by Claude Code before this mod was loaded: its colours, ready or
   // not, come after a drawing too)
-  const isStillColouring = resumedCalls.has(id) || [commandColours, outputColours].some(colours => colours === undefined || colours === 'pending')
+  const isResumedFirstDrawing = resumedCalls.has(id) && !resumedDecided.has(kept)
+  if (isResumedFirstDrawing) remember(resumedDecided, kept, true, MAX_CALLS)
+  const isStillColouring = isResumedFirstDrawing || [commandColours, outputColours].some(colours => colours === undefined || colours === 'pending')
   if (isStillColouring && !keptPlain.has(kept)) {
     const shownCommand = isFolded ? commandText.slice(0, options.collapsedLines) : commandText
     // the blank line above the row and both fold hints are counted, as the prompt below is
@@ -1086,7 +1126,10 @@ export const register: Register = (on, userOptions) => {
     const isExpanded = e.props.isExpanded === true
     // a result of the resumed conversation was drawn by Claude Code before this mod was loaded: colours that are ready now
     // come too late for an expanded block the main screen cannot redraw, as for one whose colours were never ready
-    if (resumedCalls.has(id) && isTooTallToRedraw(result, isExpanded, e.viewport)) remember(keptAsDrawn, id, true, MAX_CALLS)
+    if (resumedCalls.has(id) && isExpanded && !resumedDecided.has(id)) {
+      remember(resumedDecided, id, true, MAX_CALLS)
+      if (isTooTallToRedraw(result, isExpanded, e.viewport)) remember(keptAsDrawn, id, true, MAX_CALLS)
+    }
     // Claude Code draws the block until its colours are back; an expanded one too tall, with its sibling rows, for the
     // main screen to redraw whole stays as Claude Code drew it, so no scrolled-off rows of this drawing are left
     // doubled above a coloured one

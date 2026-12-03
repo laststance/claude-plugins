@@ -117,13 +117,13 @@ const commandRow = (id: string, command: string) =>
   }) as const
 
 /** The Bash call's Output block. */
-const outputBlock = (id: string, stdout: string, isExpanded = true) =>
+const outputBlock = (id: string, stdout: string, isExpanded = true, viewport: { columns: number; rows: number; isFullscreen: boolean } = MAIN_SCREEN) =>
   ({
     plugin: PLUGIN,
     surface: 'terminal',
     component: 'ToolResult',
     requestId: id,
-    viewport: MAIN_SCREEN,
+    viewport,
     props: { tool_use_id: id, tool: 'Bash', output: { stdout, stderr: '', interrupted: false, isImage: false, noOutputExpected: false }, isErrored: false, isExpanded },
   }) as const
 
@@ -236,6 +236,28 @@ test('a session start is not held up by workers that never answer', async ($, on
   // Assert: the start went on with its colours still being made
   expect(started).toEqual({ cwd: '/Users/me/project' })
   expect(seen.workerTexts).toEqual(expect.arrayContaining(['# Stuck', 'cat stuck.md']))
+})
+
+test('a block of a resumed call that fitted the screen and was coloured stays coloured when the terminal shrinks below its height', async ($, on) => {
+  // Arrange: a 30-line `cat`, coloured by the session start; the screen is 60 rows high when the block is first drawn
+  const stdout = listOf(30)
+  const rows = conversationOf([{ id: 'resumed-resize', command: 'cat resize.md', stdout }])
+  const seen = standInForClaudeCode(on, () => ({ value: rows }))
+  await startSession($)
+  await untilColoured(seen, 2)
+  const tallScreen = { columns: 80, rows: 60, isFullscreen: false }
+  const first = await $.ui.mount(outputBlock('resumed-resize', stdout, true, tallScreen))
+  expect((await first.findAll({ type: 'Text' })).map(t => t.text)).toContain('- item 0')
+  await first.unmount()
+
+  // Act: the terminal shrinks to 24 rows, below the block's height, and the block is drawn again
+  const shrunk = await $.ui.mount(outputBlock('resumed-resize', stdout))
+
+  // Assert: the first drawing decided; the block is not taken back to Claude Code's
+  const texts = (await shrunk.findAll({ type: 'Text' })).map(t => t.text)
+  expect(texts).toContain('- item 0')
+  expect(texts).not.toContain(CLAUDE_CODE_DRAWS)
+  await shrunk.unmount()
 })
 
 test('a grouped row of a resumed call taller than the main screen is drawn plain from its first drawing, and one that fits is coloured, though the session start coloured both', async ($, on) => {

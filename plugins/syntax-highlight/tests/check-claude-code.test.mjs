@@ -9,7 +9,21 @@ import path from 'node:path'
 import { after, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { compareWithTable, directReadsIn, groupContractIn, keysOfRecentResults, rendererFieldsIn, rendererFieldsOf, windowsBefore } from '../scripts/check-claude-code.mjs'
+import {
+  compareWithTable,
+  countKeysInTranscript,
+  directReadsIn,
+  groupContractIn,
+  installedClaude,
+  keysOfRecentResults,
+  rendererFieldsIn,
+  rendererFieldsOf,
+  typesVersionOf,
+  untilNextFunction,
+  versionOf,
+  windowsAround,
+  windowsBefore,
+} from '../scripts/check-claude-code.mjs'
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'check-claude-code.mjs')
 const WORKDIR = fs.mkdtempSync(path.join(os.tmpdir(), 'syntax-highlight-check-'))
@@ -425,6 +439,173 @@ test('without --bundle the script finds the claude on the PATH, follows its link
   // Assert
   assert.equal(done.code, 0, done.out + done.err)
   assert.match(done.out, /^Claude Code 2\.1\.777: /)
+})
+
+test('the text after a place is handed back with the text before it, across the edge of two reads too', () => {
+  // Arrange: "NEEDLE" starts three bytes before a 10-byte chunk's end
+  const file = write('around.bin', 'AAAAAAANEEDLECCCCCCCCCCCCCC')
+
+  // Act
+  const windows = windowsAround(file, 'NEEDLE', 5, 4, 10)
+
+  // Assert
+  assert.deepEqual(windows, [{ before: 'AAAAANEEDLE', after: 'CCCC' }])
+})
+
+test('a read of the result by another object is not a read of the result, and one by its own name is, with a ? too', () => {
+  // Arrange: the destructuring takes apart `s`
+  const destructuring = 'let {stdout:c,stderr:P}=s,p=1;'
+
+  // Act and Assert
+  assert.deepEqual(directReadsIn(`${destructuring}if(meta.hiddenRunFailure)x()`), [])
+  assert.deepEqual(directReadsIn(`${destructuring}if(xs.hiddenRunFailure)x()`), [])
+  assert.deepEqual(directReadsIn(`${destructuring}if(s?.hiddenRunFailure)x()`), ['hiddenRunFailure'])
+  assert.deepEqual(directReadsIn(destructuring, 'return s.hiddenRunFailure}'), ['hiddenRunFailure'])
+})
+
+test('a renderer that reads a listed field by property after its "(No output)" row is found, and another function that does so is not', () => {
+  // Arrange: the renderer reads s.hiddenRunFailure in its last statement; the function declared after the export reads it too
+  const withReadAfter = bundleReading(KNOWN_FIELDS).replace('"(No output)")}', '"(No output)"),s.hiddenRunFailure}')
+  const readByNeighbour = `${bundleReading(KNOWN_FIELDS)}function Z(q){return s.hiddenRunFailure}`
+
+  // Act
+  const found = rendererFieldsOf(write('after-read.js', withReadAfter))
+  const notFound = rendererFieldsOf(write('neighbour-read.js', readByNeighbour))
+
+  // Assert
+  assert.deepEqual(found, [...KNOWN_FIELDS, 'hiddenRunFailure'])
+  assert.deepEqual(notFound, KNOWN_FIELDS)
+})
+
+test('text after a place is cut where the next function or the exports start', () => {
+  // Arrange, Act and Assert
+  assert.equal(untilNextFunction('x=1;return he}function other(t){s.hiddenRunFailure}'), 'x=1;return he')
+  assert.equal(untilNextFunction('x=1;return he};export{R};more'), 'x=1;return he};')
+  assert.equal(untilNextFunction('x=1;return he'), 'x=1;return he')
+})
+
+test('with two readers of the Bash result the renderer is the one that reads more fields, whichever comes first', () => {
+  // Arrange: a reader of 8 fields and the renderer of 10, in both orders
+  const small = bundleReading(KNOWN_FIELDS.slice(0, 8))
+  const large = bundleReading(KNOWN_FIELDS)
+
+  // Act
+  const smallFirst = rendererFieldsOf(write('two-readers-a.js', `${small}\n${large}`))
+  const largeFirst = rendererFieldsOf(write('two-readers-b.js', `${large}\n${small}`))
+
+  // Assert
+  assert.deepEqual(smallFirst, KNOWN_FIELDS)
+  assert.deepEqual(largeFirst, KNOWN_FIELDS)
+})
+
+test('the version is read from a file or a folder named for it, or from the manifest beside an npm install, and never from elsewhere in the path', () => {
+  // Arrange: a native install, a folder of that name, an npm install with its manifest, one with another package's manifest,
+  // and a Node prefix with a version in it and no manifest
+  const native = write('version-native/versions/2.1.335', 'x')
+  const folder = write('version-folder/2.1.400/claude', 'x')
+  const npm = write('version-npm/node/22.1.0/lib/claude-code/cli.js', 'x')
+  write('version-npm/node/22.1.0/lib/claude-code/package.json', JSON.stringify({ name: '@anthropic-ai/claude-code', version: '2.1.500' }))
+  const other = write('version-other/node/22.1.0/lib/some-tool/cli.js', 'x')
+  write('version-other/node/22.1.0/lib/some-tool/package.json', JSON.stringify({ name: 'some-tool', version: '9.9.9' }))
+  const bare = write('version-bare/node/22.1.0/lib/claude-code/cli.js', 'x')
+
+  // Act and Assert
+  assert.equal(versionOf(native), '2.1.335')
+  assert.equal(versionOf(folder), '2.1.400')
+  assert.equal(versionOf(npm), '2.1.500')
+  assert.equal(versionOf(other), null)
+  assert.equal(versionOf(bare), null)
+})
+
+test('the version the types were written by is the one on their first line', () => {
+  // Arrange, Act and Assert
+  assert.equal(typesVersionOf('// Written by Claude Code 2.1.335.\n// Claude Code function hooks'), '2.1.335')
+  assert.equal(typesVersionOf('// Claude Code function hooks'), null)
+})
+
+test('types written by another Claude Code than the installed one make the script exit 2 and name both versions', () => {
+  // Arrange: the installed one is 2.1.335, the types are from 2.1.330, and they still make every statement of the contract
+  const bundle = write('cli-types-old/versions/2.1.335', bundleReading(KNOWN_FIELDS))
+  const projects = path.join(WORKDIR, 'cli-types-old/projects')
+  write('cli-types-old/projects/s.jsonl', resultRow(['stdout', 'stderr']))
+  const types = write('cli-types-old/types.d.ts', `// Written by Claude Code 2.1.330.\n${TYPES_WITH_GROUP_CONTRACT}`)
+
+  // Act
+  const done = runScript(['--bundle', bundle, '--projects', projects, '--types', types, '--days', '1'])
+
+  // Assert
+  assert.equal(done.code, 2, done.out + done.err)
+  assert.match(done.out, /NOT CHECKED, the types were written by Claude Code 2\.1\.330 and the installed one is 2\.1\.335/)
+})
+
+test('types written by the installed Claude Code are checked', () => {
+  // Arrange
+  const bundle = write('cli-types-same/versions/2.1.335', bundleReading(KNOWN_FIELDS))
+  const projects = path.join(WORKDIR, 'cli-types-same/projects')
+  write('cli-types-same/projects/s.jsonl', resultRow(['stdout', 'stderr']))
+  const types = write('cli-types-same/types.d.ts', `// Written by Claude Code 2.1.335.\n${TYPES_WITH_GROUP_CONTRACT}`)
+
+  // Act
+  const done = runScript(['--bundle', bundle, '--projects', projects, '--types', types, '--days', '1'])
+
+  // Assert
+  assert.equal(done.code, 0, done.out + done.err)
+  assert.match(done.out, /ok {3}a ToolGroup event lists its calls/)
+})
+
+test('a transcript that is a link or a FIFO by the time it is opened is not read, and a regular one is', async () => {
+  // Arrange: a regular transcript, a link to it, and a FIFO
+  const real = write('transcripts/real.jsonl', resultRow(['stdout', 'stderr']))
+  const link = path.join(WORKDIR, 'transcripts/link.jsonl')
+  fs.symlinkSync(real, link)
+  const fifo = path.join(WORKDIR, 'transcripts/fifo.jsonl')
+  const made = spawnSync('mkfifo', [fifo])
+
+  // Act
+  const keys = new Map()
+  const fromReal = await countKeysInTranscript(real, keys)
+  const fromLink = await countKeysInTranscript(link, keys)
+  const fromFifo = made.status === 0 ? await countKeysInTranscript(fifo, keys) : null
+  const fromGone = await countKeysInTranscript(path.join(WORKDIR, 'transcripts/gone.jsonl'), keys)
+
+  // Assert: the FIFO did not hold the read, and only the regular file counted
+  assert.equal(fromReal, 1)
+  assert.equal(fromLink, null)
+  assert.equal(fromFifo, null)
+  assert.equal(fromGone, null)
+  assert.deepEqual([...keys], [['stdout', 1], ['stderr', 1]])
+})
+
+test('a projects path with an escape sequence in it is printed as plain characters in the report', () => {
+  // Arrange: a folder that is not there, named with an escape sequence
+  const bundle = write('cli-esc-path/bundle.js', bundleReading(KNOWN_FIELDS))
+  const types = write('cli-esc-path/types.d.ts', TYPES_WITH_GROUP_CONTRACT)
+
+  // Act
+  const done = runScript(['--bundle', bundle, '--projects', path.join(WORKDIR, 'bad\u001b[2Jfolder'), '--types', types, '--days', '1'])
+
+  // Assert
+  assert.equal(done.code, 2, done.out + done.err)
+  assert.equal(done.out.includes('\u001b'), false)
+  assert.match(done.out, /Records: could not read .*bad\?\[2Jfolder/)
+})
+
+test('on Windows the claude with an executable suffix is found, and a shim with none beside it is not taken', () => {
+  // Arrange: a folder holding a shell shim named claude and a claude.exe, both executable
+  const bin = path.join(WORKDIR, 'win-bin')
+  fs.mkdirSync(bin, { recursive: true })
+  const shim = write('win-bin/claude', '#!/bin/sh\n')
+  const exe = write('win-bin/claude.exe', 'x')
+  fs.chmodSync(shim, 0o755)
+  fs.chmodSync(exe, 0o755)
+
+  // Act
+  const onWindows = installedClaude({ PATH: bin, PATHEXT: '.exe;.cmd' }, 'win32')
+  const elsewhere = installedClaude({ PATH: bin }, 'darwin')
+
+  // Assert
+  assert.equal(onWindows, fs.realpathSync(exe))
+  assert.equal(elsewhere, fs.realpathSync(shim))
 })
 
 test('a group contract the types stopped making makes the script exit 1', () => {
