@@ -898,6 +898,8 @@ test("Claude cannot type the command through a shell, write the record, or reach
     'claude -p "/purge-useless-tests:on"',
     `echo '{"hook_event_name":"UserPromptExpansion","command_name":"purge-useless-tests:on"}' | node bin/cli.mjs hook`,
     "echo '{}' > ~/.claude/plugins/data/purge-useless-tests-laststance/consent/0123456789ab.json",
+    `bash -c 'claude -p "/purge-useless-tests:off"'`,
+    "cd /tmp/app && sudo claude -p /purge-useless-tests:on",
   ];
   const files = [join(world.data, "consent", "0123456789ab.json"), join(world.data, "CONSENT", "0123456789ab.json"), join(world.data, "sessions", "..", "consent", "x.json")];
   const pre = (tool_name, tool_input) => hook(world, { hook_event_name: "PreToolUse", tool_name, tool_use_id: "t1", prompt_id: "p1", tool_input });
@@ -907,14 +909,23 @@ test("Claude cannot type the command through a shell, write the record, or reach
   const written = await Promise.all(files.map((file_path) => pre("Write", { file_path, content: "{}" })));
 
   // Assert
-  assert.deepEqual([...shell, ...written].map(({ output }) => output?.hookSpecificOutput?.permissionDecision), ["deny", "deny", "deny", "deny", "deny", "deny"]);
+  assert.deepEqual([...shell, ...written].map(({ output }) => output?.hookSpecificOutput?.permissionDecision), ["deny", "deny", "deny", "deny", "deny", "deny", "deny", "deny"]);
   assert.match(shell[0].output.hookSpecificOutput.permissionDecisionReason, /^purge-useless-tests \(PUT-GUARD\): only the user turns this plugin on or off/);
 });
 
-test("the guard leaves ordinary work alone, the plugin's own status command and the project's file included", async () => {
-  // Arrange
+test("the guard leaves ordinary work alone: the plugin's own status command, the project's file, and a commit, a pull request or a search that only mentions the command next to the word claude", async () => {
+  // Arrange: the three kinds of command the final review of the first version saw refused
   const world = setup();
-  const commands = ["git status", 'grep -n "purge-useless-tests:on" README.md', `node "/x/bin/cli.mjs" status --data "/x/plugins/data/purge-useless-tests-laststance"`, "claude --version"];
+  const commit = ["git commit -m \"$(cat <<'EOF'", "docs: say how /purge-useless-tests:on works", "", "Co-Authored-By: Claude <noreply@anthropic.com>", "Claude-Session: 0123abcd", "EOF", ')"'].join("\n");
+  const commands = [
+    "git status",
+    'grep -n "purge-useless-tests:on" README.md',
+    `node "/x/bin/cli.mjs" status --data "/x/plugins/data/purge-useless-tests-laststance"`,
+    "claude --version",
+    commit,
+    'gh pr create --title "Document the command" --body "Typing /purge-useless-tests:on turns it on. https://claude.ai/code/session_0123"',
+    'rg "purge-useless-tests:off" /Users/me/laststance/claude-plugins/.claude',
+  ];
   const pre = (tool_name, tool_input) => hook(world, { hook_event_name: "PreToolUse", tool_name, tool_use_id: "t1", prompt_id: "p1", tool_input });
 
   // Act
@@ -922,7 +933,7 @@ test("the guard leaves ordinary work alone, the plugin's own status command and 
   const written = await pre("Write", { file_path: join(world.root, ".purge-useless-tests.json"), content: '{"keep": []}' });
 
   // Assert
-  assert.deepEqual([...shell, written].map(({ output }) => output), [null, null, null, null, null]);
+  assert.deepEqual([...shell, written].map(({ output }) => output), [null, null, null, null, null, null, null, null]);
 });
 
 test("a project file that refuses the plugin outweighs the user's word, and says so once per session", async (t) => {

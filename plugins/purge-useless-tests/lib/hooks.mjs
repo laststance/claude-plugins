@@ -4,6 +4,7 @@ import { GATEWAY_URL_ENV, PROJECT_FILE, readOptions, readProjectFile, resolveGat
 import { consentDir, readConsent, turnOff, turnOn } from "./consent.mjs";
 import { INPUT_BUDGET_CHARS, MAX_FILE_BYTES, findSubject, hasTestCase, isTestPath, matchesGlob } from "./detect.mjs";
 import { gitIgnored, gitTracks } from "./git.mjs";
+import { isForgery } from "./guard.mjs";
 import { QUESTIONS, QUESTION_CHARS, QUESTION_SET_HASH, buildInput, judge, validScores } from "./judge.mjs";
 import { OFF_COMMAND, ON_COMMAND, message } from "./messages.mjs";
 import { holdsCredential } from "./secrets.mjs";
@@ -29,12 +30,6 @@ const MAX_CONCURRENT = 8;
 const REQUEST_TIMEOUT_MS = 5000;
 /** Time allowed for all judge requests of one turn end. */
 const TURN_TIMEOUT_MS = 30000;
-
-/** A shell command that could type the on or off command in the user's place. */
-const TYPES_THE_COMMAND = /purge-useless-tests:o(?:n|ff)\b/i;
-const COULD_SUBMIT_IT = /\bclaude\b|cli\.mjs|UserPromptExpansion/i;
-/** A shell command that names the folder of consent records. */
-const NAMES_THE_RECORDS = /purge-useless-tests[\w@.-]{0,80}["']?[\\/]+["']?consent\b/i;
 
 /**
  * Resolves symbolic links in a path whose last parts may not exist yet.
@@ -202,11 +197,8 @@ export function onPreToolUse(event, env) {
     },
   };
   const command = event.tool_input?.command;
-  if (typeof command === "string") {
-    // Only the user turns the plugin on: not a shell command that types it, or that writes the record
-    const isForged = (TYPES_THE_COMMAND.test(command) && COULD_SUBMIT_IT.test(command)) || NAMES_THE_RECORDS.test(command);
-    return isForged ? deny : null;
-  }
+  // Only the user turns the plugin on: not a shell command that types it, or that writes the record
+  if (typeof command === "string") return isForgery(command) ? deny : null;
   const target = targetOf(event, root);
   if (target === null) return null;
   // The same for file tools, whatever letter case or link leads to the records
