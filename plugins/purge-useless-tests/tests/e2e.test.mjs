@@ -1160,6 +1160,35 @@ test("a test file or code under test that git ignores is never sent", async (t) 
   assert.match(result.output.systemMessage, /^purge-useless-tests \(PUT-SKIPPED\): 2 new test files kept without checking \(2 ignored by git\)\./);
 });
 
+test("the ignore rules are asked again just before each request: a file that becomes ignored while others are being sent is not sent", async (t) => {
+  // Arrange: nine trivial test files, eight requests at once; while the first is answered, the folder of the ninth is added to .gitignore
+  const world = setup();
+  spawnSync("git", ["init", "-q"], { cwd: world.root });
+  let isIgnored = false;
+  const gateway = await startGateway({
+    beforeAnswer: () => {
+      if (isIgnored) return;
+      isIgnored = true;
+      writeFileSync(join(world.root, ".gitignore"), "src/m9/\n");
+    },
+  });
+  t.after(gateway.close);
+  const env = { PURGE_USELESS_TESTS_GATEWAY_URL: gateway.url };
+  for (let index = 1; index <= 9; index += 1) {
+    await agentWrites(world, `src/m${index}/isBoolean.ts`, IS_BOOLEAN);
+    await agentWrites(world, `src/m${index}/isBoolean.test.ts`, IS_BOOLEAN_TEST);
+  }
+
+  // Act
+  const result = await turnEnds(world, env);
+
+  // Assert: the ninth is never sent, and the eight that were sent are listed
+  assert.equal(gateway.requests.length, 8);
+  assert.equal(result.output.decision, "block");
+  assert.equal(result.output.reason.split("\n").filter((line) => line.startsWith("- ")).length, 8);
+  assert.match(result.output.systemMessage, /^purge-useless-tests \(PUT-SKIPPED\): 1 new test file kept without checking \(1 ignored by git\)\./);
+});
+
 test("when git cannot say whether a file is ignored, it is not sent", async (t) => {
   // Arrange: git works while Claude writes, and is gone at the turn end
   const gateway = await startGateway();

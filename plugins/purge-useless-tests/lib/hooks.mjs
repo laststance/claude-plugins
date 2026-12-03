@@ -608,6 +608,17 @@ async function checkTurn(event, env, canRequest, { root, dir, sessionId, logFile
       skip(candidate.file, "turned off or protected during the check");
       return null;
     }
+    // The ignore rules may have changed since the check before the requests began (a request earlier
+    // in this turn end, or a long wait for a free slot): asked again for this one file, right before it is sent
+    const ignoredNow = gitIgnored(root, [candidate.file.path, candidate.subject.path]);
+    if (ignoredNow === null) {
+      skip(candidate.file, "git could not say whether it is ignored");
+      return null;
+    }
+    if (ignoredNow.has(candidate.file.path) || ignoredNow.has(candidate.subject.path)) {
+      skip(candidate.file, "ignored by git");
+      return null;
+    }
     const { url, token } = gateway;
     // From here the files are on their way: a failure after this point is not one that "did nothing"
     progress.sent += 1;
