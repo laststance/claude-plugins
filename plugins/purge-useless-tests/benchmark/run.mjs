@@ -67,15 +67,48 @@ function flag(args, name) {
   return at === -1 ? undefined : args[at + 1];
 }
 
+/**
+ * Reads the list of models from the command line.
+ *
+ * Exists because a bare `--models` would quietly score the nine default models, and a list with an
+ * empty entry would send a request for a model called "", so both cost requests nobody asked for.
+ * Called by {@link main}.
+ *
+ * @param args - The command line arguments.
+ * @returns The model ids after `--models`, the nine candidates when the flag is absent, or null when
+ *   the flag has no usable list (no value, another flag in its place, or an empty entry).
+ *
+ * @example
+ * ```js
+ * readModels(["--models", "a/x,b/y"]); // ["a/x", "b/y"]
+ * readModels(["--models"]); // null
+ * ```
+ */
+export function readModels(args) {
+  if (!args.includes("--models")) return CANDIDATE_MODELS;
+  const value = flag(args, "--models");
+  // No value, or the next flag where the list belongs
+  if (value === undefined || value.startsWith("--")) return null;
+  const models = value.split(",").map((model) => model.trim());
+  return models.every((model) => model !== "") ? models : null;
+}
+
 /** Runs the benchmark from the command line. */
 async function main(args) {
   const { labelled_by: labelledBy, items: allItems } = JSON.parse(readFileSync(new URL("./items.json", import.meta.url), "utf8"));
   const smoke = args.includes("--smoke");
   const items = smoke ? allItems.slice(0, 2) : allItems;
-  const models = smoke ? [DEFAULTS.model] : (flag(args, "--models")?.split(",") ?? CANDIDATE_MODELS);
+  const listed = readModels(args);
+  const models = smoke ? [DEFAULTS.model] : listed;
   const cutoff = readCutoff(args.includes("--cutoff") ? (flag(args, "--cutoff") ?? "") : undefined);
   if (cutoff === null) {
     console.error("--cutoff must be a number above 0 and at most 1.");
+    process.exitCode = 2;
+    return;
+  }
+  // Checked even for --smoke, which does not use the list: a flag that is wrong is a mistake to name
+  if (listed === null) {
+    console.error("--models must name at least one model id, separated by commas, for example --models typesafe-ai/jev-1.14.0,liquid/d1.2.");
     process.exitCode = 2;
     return;
   }

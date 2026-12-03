@@ -179,14 +179,16 @@ node benchmark/run.mjs --smoke       # 2 items, default model; needs AI_GATEWAY_
 node benchmark/run.mjs --models typesafe-ai/jev-1.14.0,liquid/d1.2 --cutoff 0.9
 ```
 
-For each model it prints the scores per item and the counts at the cutoff. `wrongPurge` (a `keep` item listed) is the number that matters most. Seven items cannot pick a model; the full set and the nine-model comparison are tracked in the repository's issues.
+`--models` and `--cutoff` need a usable value; without one the runner stops with exit code 2 instead of running something else. For each model it prints the scores per item and the counts at the cutoff. `wrongPurge` (a `keep` item listed) is the number that matters most. Seven items cannot pick a model; the full set and the nine-model comparison are tracked in the repository's issues.
 
 ## Development
 
 ```sh
-node --test "plugins/purge-useless-tests/tests/*.test.mjs"
+node --test plugins/purge-useless-tests/tests/*.test.mjs
 claude plugin validate plugins/purge-useless-tests
 ```
+
+The glob is left for the shell to expand: `node --test` expands a quoted one only from Node.js 21, and the plugin runs on 20.3.
 
 The tests start a local gateway on a loopback port. `PURGE_USELESS_TESTS_GATEWAY_URL` points the plugin at such a gateway; it is honoured for a loopback address only, and the configured key is never sent there.
 
