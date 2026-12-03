@@ -20,7 +20,7 @@ From a shell:
 claude plugin install syntax-highlight --marketplace laststance/claude-plugins
 ```
 
-Requires `node` on the PATH and Claude Code 2.1.330 or later (tested with 2.1.330 and 2.1.332).
+Requires `node` on the PATH and Claude Code 2.1.330 or later (tested with 2.1.330, 2.1.332 and 2.1.335). Without `node` nothing can be coloured, and the mod says so once, in a toast.
 
 **Coming from syntax-cmd?** Uninstall it (`claude plugin uninstall syntax-cmd@claude-syntax-cmd`): both mods redraw the same rows. Your edited `~/.claude/syntax-cmd/runners.json` is not read any more; copy it to `~/.claude/syntax-highlight/runners.json`.
 
@@ -49,11 +49,15 @@ Requires `node` on the PATH and Claude Code 2.1.330 or later (tested with 2.1.33
 
   Inside a Language block only rows nothing else prints keep their shape: an `ls -l` row, a `path:12:` hit whose path has a `.` or `/` and no space, or that is in a file or folder the command grepped (so `Makefile:12:` stays in the Language unless the command grepped `Makefile`), the context rows beside such a hit that name the same file and the next line (`path-13-`, from `grep -A 1`), a `wc` row (a count padded to 8 columns, counts before a name with a `.` or `/` and no space or before a file the command gave `wc`, or `total`), a `git status --short` row of status letters and one path, `## branch...upstream`. So `wc -l *.md && cat README.md` colours both, while a heading (`## Usage`), a time (`09:30`), an indented number (`  3 items`), a line opening with status-like capitals (`MR 12 is merged`) or a frontmatter key ending in `:` stays in the Language.
 
-A block is drawn as Claude Code draws it, coloured or not: the same indent, and when collapsed the same fold (`… +N lines (ctrl+o to expand)`). Claude Code's own rows under a block stay Claude Code's and are drawn below the coloured text, behind their own `⎿`: the "Shell cwd was reset" notice a command leaves after a `cd` out of the project, stderr, the diff of files a command changed, and images it viewed. The one exception is collapsed: the one-time note Claude Code adds under the first edit diff of a session is not drawn under a coloured block. Blocks with errors, interrupts or background tasks are left to Claude Code, and so are blocks holding terminal control codes (an ANSI colour) and expanded blocks too large to draw in one tree (some 5,000 short lines, or 100,000 characters). On the main screen, an expanded block that Claude Code drew before its colours were ready (as a resumed session does) stays as drawn when it is taller than the screen, its stderr rows counted, or has an edit diff or images under it, whose height only Claude Code knows: the screen cannot redraw the rows that scrolled off. Past 2,000 lines or 200 KB, the rest of a block is drawn without colour.
+A block is drawn as Claude Code draws it, coloured or not: the same indent, and when collapsed the same fold (`… +N lines (ctrl+o to expand)`). Claude Code's own rows under a block stay Claude Code's and are drawn below the coloured text, behind their own `⎿`: the "Shell cwd was reset" notice a command leaves after a `cd` out of the project, stderr, the diff of files a command changed, and images it viewed. The one exception is collapsed: the one-time note Claude Code adds under the first edit diff of a session is not drawn under a coloured block. Blocks with errors, interrupts or background tasks are left to Claude Code, and so are blocks holding terminal control codes (an ANSI colour) and expanded blocks too large to draw in one tree (some 5,000 short lines, or 100,000 characters). On the main screen, an expanded block that Claude Code drew before its colours were ready (as a resumed session does) stays as drawn when it is taller than the screen, its stderr rows counted, or has an edit diff or images under it, whose height only Claude Code knows: the screen cannot redraw the rows that scrolled off. A resumed session cannot have such a block coloured ahead of its first draw: Claude Code 2.1.335 draws the old rows before it loads mods, and nothing runs ahead of that draw. At session start the mod reads the conversation and starts colouring the newest twelve Bash calls in it, so a block that fits the screen is coloured at once when it is drawn, while one taller than the screen stays as Claude Code drew it even when its colours are ready ([#29](https://github.com/laststance/claude-plugins/issues/29), [docs/adr/0004](docs/adr/0004-resumed-transcripts-are-drawn-before-mods-can-colour-them.md)). Past 2,000 lines or 200 KB, the rest of a block is drawn without colour.
 
-**Grouped calls.** Claude Code folds a run of reads and searches (`ls`, `cat`, `grep` and the like) into one line, and this mod unfolds it so every command is highlighted. Each of those rows shows its output under the command, coloured like any other: folded to three rows (and a long command to `collapsedLines`) as a collapsed result is, in full under ctrl+o and in verbose mode. Claude Code draws such a row itself, command and all, when the mod cannot draw it whole: a call that left a "Shell cwd was reset" notice, changed files or viewed images, printed nothing, failed or was interrupted. In fullscreen mode (`tui: fullscreen`) grouped rows show the command only; press ctrl+o to see their output. Why: [docs/adr/0003](docs/adr/0003-grouped-rows-draw-their-output.md).
+**Grouped calls.** Claude Code folds a run of reads and searches (`ls`, `cat`, `grep` and the like) into one line, and this mod unfolds it so every command is highlighted. Each of those rows shows its output under the command, coloured like any other: folded to three rows (and a long command to `collapsedLines`) as a collapsed result is, in full under ctrl+o and in verbose mode. Claude Code draws such a row itself, command and all, when the mod cannot draw it whole: a call that left a "Shell cwd was reset" notice, changed files or viewed images, printed nothing, failed or was interrupted. In fullscreen mode (`tui: fullscreen`) grouped rows show the command only; press ctrl+o to see their output: the ctrl+o transcript draws the same calls on their own, and Claude Code 2.1.335 gives a row's render event nothing that tells that view from the main one ([#30](https://github.com/laststance/claude-plugins/issues/30)). Why: [docs/adr/0003](docs/adr/0003-grouped-rows-draw-their-output.md).
 
 Claude Code itself hides the output of some lone file reads (a bare `cat file.md` or `jq . file.json`), so there is nothing to colour there.
+
+## When the colouring worker fails
+
+Colours come from a `node` process the mod starts for each command and each output block. A worker that is killed or times out (8 s) is run once more after a second; if that fails too, the row stays as Claude Code draws it for the rest of the session. If `node` cannot be started at all (not on the PATH), or three blocks in a row fail even after their retry, the mod shows one toast, once a session, and stops retrying while the failures last. A worker that prints more than the engine hands back (over 4 MiB of JSON) or JSON that is not the coloured lines of its text is not retried and counts for nothing: that block stays as Claude Code draws it. The toast names a fixed reason (`exit code 1`, `timed out`), never what the worker printed. Every failure, with its cause, is in the debug log (`claude --debug`).
 
 ## Configure
 
@@ -80,6 +84,27 @@ Which programs carry code, and in what language, lives in [`runners.json`](runne
 
 `language` is a TextMate scope (`source.lua`) or a short id (`lua`, `py`, `js`). `evalFlags` are flags whose next word is code (`evalPattern` takes a regex instead), `skipFlags` swallow one argument, `stopFlags` end the scan (like `-m`), `words` are subcommands to skip, `after` is a subcommand that precedes the code (`deno eval`).
 
+## After a Claude Code upgrade
+
+The mod draws a Bash result's stdout and leaves to Claude Code the rows it draws from the rest of the result (stderr, the diff of changed files, viewed images). A field Claude Code starts drawing as a row is dropped under coloured blocks, with no error, until the mod lists it. After each upgrade, from the repository root:
+
+```sh
+node plugins/syntax-highlight/scripts/check-claude-code.mjs
+```
+
+It writes nothing and prints names and counts only, never the contents of a record. It compares the table in [`bash-result-fields.mjs`](bash-result-fields.mjs) with:
+
+- the fields the installed Claude Code's Bash result renderer reads, found in its binary (its destructuring of the result, and every name it reads as a property of that result, up to the end of its function); no program is run to find them, and the Claude Code version is read from where the install keeps its files (a folder or file named for it in the last three parts of the path, or the `package.json` beside `cli.js`);
+- the keys of the results of Bash calls (records with a `stdout`) in the last 3 days of `~/.claude/projects/**/*.jsonl`, or of `$CLAUDE_CONFIG_DIR/projects` when that is set (`--days N`, `--projects DIR`); a file or folder there that cannot be read is said so, and is not a pass;
+- the API types' statements about grouped calls (docs/adr/0003): `.claude-plugin/types/` is written when the mod loads, so run `claude --plugin-dir plugins/syntax-highlight` once after the upgrade, or pass `--types FILE`: without them, or with types that cannot be tied to the installed Claude Code (their first line names the one that wrote them: another one, or no version found for the installed one, which `--bundle` with a path that names it fixes), the check is not done and exits 2. A file passed with `--types` is held to the installed version only when both are named.
+
+Exit code 0: nothing new. 1: look at the lines marked `NEW`, `GONE` or `LOOK` (this wins over 2 when both hold, so a change found is not hidden by a source that was not read). 2: a source could not be read, and the check says nothing (the renderer changed shape in the bundle: read it by hand, as [docs/adr/0002](docs/adr/0002-claude-code-draws-sibling-rows.md) did). For a field it reports:
+
+- Claude Code draws a row from it under the stdout: list it under `siblingRow` in the table and handle it in `colourableResult` (`hooks/register.tsx`), so a coloured block keeps that row;
+- it draws nothing under a non-empty stdout: list it under `noRow` (the renderer reads it) or `notRead` (it does not). Embedding Claude Code's drawing for such a field alone makes it draw "(No output)".
+
+`tests/bash-result-fields.test.tsx` fails when the table and what the hook does with a field disagree. What the script cannot see is how a group draws: with the mod loaded, have Claude run `ls`, `cat README.md` and `grep -n mod README.md` in one turn. Each should be its own row, its command highlighted, its output under it. Then update the versions named under Install.
+
 ## Tests
 
 From the repository root:
@@ -87,13 +112,14 @@ From the repository root:
 ```sh
 claude plugin test plugins/syntax-highlight
 node --test plugins/syntax-highlight/tests/tokenize.test.mjs
+node --test plugins/syntax-highlight/tests/check-claude-code.test.mjs
 ```
 
-The first runs the planning and rendering tests in Claude Code's mod test kit; the second runs the colouring worker (`tokenize.mjs`), a Node program the kit cannot start.
+The first runs the planning and rendering tests in Claude Code's mod test kit; the second runs the colouring worker (`tokenize.mjs`), a Node program the kit cannot start; the third runs the upgrade check above, which reads files the kit cannot.
 
 ## Credits and licenses
 
-Forked from [Lucasbk38/claude-syntax-cmd](https://github.com/Lucasbk38/claude-syntax-cmd) at `a791d1d` (v0.2.3), MIT. Why a fork and not a companion mod: [docs/adr/0001](docs/adr/0001-fork-syntax-cmd-and-draw-output-blocks.md). Why Claude Code still draws the rows under a block: [docs/adr/0002](docs/adr/0002-claude-code-draws-sibling-rows.md). How a grouped call's row draws its output: [docs/adr/0003](docs/adr/0003-grouped-rows-draw-their-output.md).
+Forked from [Lucasbk38/claude-syntax-cmd](https://github.com/Lucasbk38/claude-syntax-cmd) at `a791d1d` (v0.2.3), MIT. Why a fork and not a companion mod: [docs/adr/0001](docs/adr/0001-fork-syntax-cmd-and-draw-output-blocks.md). Why Claude Code still draws the rows under a block: [docs/adr/0002](docs/adr/0002-claude-code-draws-sibling-rows.md). How a grouped call's row draws its output: [docs/adr/0003](docs/adr/0003-grouped-rows-draw-their-output.md). Why a resumed transcript cannot be coloured before its first draw: [docs/adr/0004](docs/adr/0004-resumed-transcripts-are-drawn-before-mods-can-colour-them.md).
 
 Bundled TextMate grammars and themes come from [tm-grammars and tm-themes](https://github.com/shikijs/textmate-grammars-themes) (MIT); `vscode-textmate` and `vscode-oniguruma` are vendored (MIT). See `bundled/` and `vendor/` for their licenses.
 
