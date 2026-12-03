@@ -27,7 +27,7 @@ In a project you turned it on in, at the end of a turn in which Claude created a
 
 Neither file is sent when git ignores it, or when either looks as if it holds a credential (a private key, the shape of a known service's token, a password in an address, a value assigned to something named like a secret, or your gateway key itself).
 
-It stores no file contents and no key on disk. Under the plugin's data directory it keeps your word per project (its path and identity on disk) and, per session, the paths and SHA-256 hashes of files Claude wrote, the model's scores, and what was asked, plus a snapshot of the last turn end for the status command. A local gateway address is kept there by its origin only (`http://127.0.0.1:4000`), never with a path or query. Session records older than 14 days are deleted.
+It stores no file contents and no key on disk. Under the plugin's data directory it keeps your word per project (its path and identity on disk) and, per session, the paths and SHA-256 hashes of files Claude wrote, the model's scores, and what was asked, plus a snapshot of the last turn end for the status command. A local gateway address is kept there by its origin only (`http://127.0.0.1:4000`), never with a path or query. Session records, snapshots and markers older than 14 days are deleted, at most 20 per turn end: only regular files with the plugin's own names, in folders that are not links.
 
 ## Try it
 

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import {
   appendFileSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   readdirSync,
@@ -339,7 +340,22 @@ export function claimOnce(dir, name) {
 }
 
 /**
+ * The names the plugin gives its own files, by folder: a project hash, a session and an ending.
+ * The snapshot may also be a half-written `.json.<pid>.tmp`.
+ */
+const OWN_NAMES = {
+  sessions: /^[0-9a-f]{12}-[A-Za-z0-9_-]+\.jsonl$/,
+  status: /^[0-9a-f]{12}-[A-Za-z0-9_-]+\.json(?:\.\d+\.tmp)?$/,
+  markers: /^[0-9a-f]{12}-[A-Za-z0-9_-]+$/,
+};
+
+/**
  * Deletes a few old session logs, status snapshots and once-only markers.
+ *
+ * Exists so the data directory does not grow for ever. It deletes only what the plugin itself
+ * wrote: a regular file whose name follows the plugin's pattern for its folder, in a folder that
+ * is a directory and not a link. Anything else in there is not the plugin's to delete, and a link
+ * would lead the deletion to a file elsewhere. Runs at turn end; called by `onStop`.
  *
  * @param dir - Data directory.
  * @param now - Current time in milliseconds.
@@ -347,19 +363,26 @@ export function claimOnce(dir, name) {
  */
 export function pruneOld(dir, now = Date.now()) {
   let deleted = 0;
-  for (const folder of ["sessions", "status", "markers"]) {
+  for (const [folder, ownName] of Object.entries(OWN_NAMES)) {
+    const path = join(dir, folder);
     let names = [];
     try {
-      names = readdirSync(join(dir, folder));
+      // A link in the folder's place leads to files that are not the plugin's
+      if (!lstatSync(path).isDirectory()) continue;
+      names = readdirSync(path);
     } catch {
       continue;
     }
     for (const name of names) {
       // Bounded work per turn end
       if (deleted >= 20) return deleted;
-      const file = join(dir, folder, name);
+      // A file that is not named like the plugin's own was put there by someone else
+      if (!ownName.test(name)) continue;
+      const file = join(path, name);
       try {
-        if (now - statSync(file).mtimeMs > MAX_LOG_AGE_MS) {
+        const stats = lstatSync(file);
+        // Only a regular file: a link, a directory or a pipe is not one the plugin wrote
+        if (stats.isFile() && now - stats.mtimeMs > MAX_LOG_AGE_MS) {
           rmSync(file, { force: true });
           deleted += 1;
         }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, lutimesSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -309,12 +309,12 @@ test("the clean-up deletes records older than 14 days, at most 20 per call, and 
     writeFileSync(join(dir, folder, name), "");
     utimesSync(join(dir, folder, name), daysAgo(days), daysAgo(days));
   };
-  for (let index = 1; index <= 25; index += 1) put("sessions", `old-${index}.jsonl`, 15);
-  put("sessions", "fresh.jsonl", 13);
-  put("status", "old.json", 15);
-  put("status", "fresh.json", 13);
-  put("markers", "old", 15);
-  put("markers", "fresh", 13);
+  for (let index = 1; index <= 25; index += 1) put("sessions", `abcdef012345-old${index}.jsonl`, 15);
+  put("sessions", "abcdef012345-fresh.jsonl", 13);
+  put("status", "abcdef012345-old.json", 15);
+  put("status", "abcdef012345-fresh.json", 13);
+  put("markers", "abcdef012345-old", 15);
+  put("markers", "abcdef012345-fresh", 13);
 
   // Act: one call stops at the cap inside the session logs; the next one finishes the rest
   const first = pruneOld(dir);
@@ -326,5 +326,56 @@ test("the clean-up deletes records older than 14 days, at most 20 per call, and 
   assert.equal(first, 20);
   assert.deepEqual(leftAfterFirst, [6, 2, 2]);
   assert.equal(second, 7);
-  assert.deepEqual(leftAfterSecond, [["fresh.jsonl"], ["fresh.json"], ["fresh"]]);
+  assert.deepEqual(leftAfterSecond, [["abcdef012345-fresh.jsonl"], ["abcdef012345-fresh.json"], ["abcdef012345-fresh"]]);
+});
+
+test("the clean-up deletes the half-written snapshot of a stopped run, and only files named as the plugin names its own", () => {
+  // Arrange: old files in each folder, some named by the plugin and some not
+  const dir = mkdtempSync(join(tmpdir(), "put-state-"));
+  const old = new Date(Date.now() - 15 * 24 * 60 * 60 * 1000);
+  const put = (folder, name) => {
+    mkdirSync(join(dir, folder), { recursive: true });
+    writeFileSync(join(dir, folder, name), "");
+    utimesSync(join(dir, folder, name), old, old);
+  };
+  put("status", "abcdef012345-s1.json.4242.tmp");
+  put("sessions", "notes.txt");
+  put("sessions", "old.jsonl");
+  put("sessions", "abcdef012345-s1.jsonl.bak");
+  put("status", "abcdef012345-s1.txt");
+  put("markers", "ABCDEF012345-not-enabled");
+  put("markers", "not-enabled");
+
+  // Act
+  const deleted = pruneOld(dir);
+  const left = ["sessions", "status", "markers"].map((folder) => readdirSync(join(dir, folder)).sort());
+
+  // Assert
+  assert.equal(deleted, 1);
+  assert.deepEqual(left, [["abcdef012345-s1.jsonl.bak", "notes.txt", "old.jsonl"], ["abcdef012345-s1.txt"], ["ABCDEF012345-not-enabled", "not-enabled"]]);
+});
+
+test("the clean-up never deletes through a link: not a linked file, not a linked folder", () => {
+  // Arrange: a file outside the data directory that an old link in sessions names, a linked markers folder, and a directory named like a log
+  const dir = mkdtempSync(join(tmpdir(), "put-state-"));
+  const outside = mkdtempSync(join(tmpdir(), "put-outside-"));
+  const old = new Date(Date.now() - 15 * 24 * 60 * 60 * 1000);
+  writeFileSync(join(outside, "precious.txt"), "keep me");
+  utimesSync(join(outside, "precious.txt"), old, old);
+  writeFileSync(join(outside, "abcdef012345-not-enabled"), "");
+  utimesSync(join(outside, "abcdef012345-not-enabled"), old, old);
+  mkdirSync(join(dir, "sessions"));
+  symlinkSync(join(outside, "precious.txt"), join(dir, "sessions", "abcdef012345-s1.jsonl"));
+  lutimesSync(join(dir, "sessions", "abcdef012345-s1.jsonl"), old, old);
+  mkdirSync(join(dir, "sessions", "abcdef012345-s2.jsonl"));
+  utimesSync(join(dir, "sessions", "abcdef012345-s2.jsonl"), old, old);
+  symlinkSync(outside, join(dir, "markers"));
+
+  // Act
+  const deleted = pruneOld(dir);
+
+  // Assert
+  assert.equal(deleted, 0);
+  assert.deepEqual(readdirSync(outside).sort(), ["abcdef012345-not-enabled", "precious.txt"]);
+  assert.deepEqual(readdirSync(join(dir, "sessions")).sort(), ["abcdef012345-s1.jsonl", "abcdef012345-s2.jsonl"]);
 });
