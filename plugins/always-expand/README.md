@@ -37,7 +37,7 @@ Requires Claude Code 2.1.333 or later (tested with 2.1.333, 2.1.334 and 2.1.335)
 
 `/expand` flips Claude Code's own **Verbose output** setting (the `verbose` row of `/config`), which draws tool output and thinking in full. Because the setting is Claude Code's, the choice lasts across sessions until you run `/expand` again or turn the mod off, and changing it in `/config` does the same thing. Verbose output can show a little more detail than tool output and thinking alone.
 
-When an organization's managed settings fix Verbose output, `/expand` says it could not change it, with the reason. When Claude Code does not save the change to `settings.json` (the file cannot be written), `/expand` says that rows are folded in this session only, and turning the mod off tries again.
+When an organization's managed settings fix Verbose output, `/expand` says it could not change it, with the reason. When Claude Code does not save the change to `settings.json` (the file cannot be written), `/expand` says that rows are folded in this session only. If `/expand` had turned Verbose output on, turning the mod off tries again; Verbose output you turned on yourself stays yours to turn off in `/config`.
 
 ## Turning it off
 
@@ -55,6 +55,8 @@ Turn the mod off in `/plugin` (or turn it off or uninstall it elsewhere and run 
 
 - `$.config.set` and `settings.json` have no conditional write. The mod saves its own record only while no other session has saved one since it read it, but it cannot hold the setting itself to what it read: a session letting the mod go can still overwrite a choice you made in `/config` in another session in the same few milliseconds.
 - `claude plugin test` cannot tell a hook that hands the event on from one that throws and is handed on by its `.catch`, so the suite does not cover those handlers. The `session.start` handler was checked by hand on Claude Code 2.1.335: with a malformed store file the hook fails, its `.catch` answers, and the session starts. Turning the mod off with a malformed store file does not reach the `session.end` handler: the mod catches the failed read and says so (also checked by hand on 2.1.335).
+
+- `/expand` turning rows on does not check that Claude Code saved the change. With a `settings.json` that cannot be written, rows are unfolded in this session only, and Claude Code itself shows "a settings change wasn't saved".
 
 ## Development
 

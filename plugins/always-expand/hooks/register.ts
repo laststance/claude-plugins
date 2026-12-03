@@ -6,6 +6,7 @@ import {
   FOLD_CONFIRM_MS,
   FOLD_CONFIRM_POLL_MS,
   FOLD_NOT_SAVED_TEXT,
+  MAX_LOGGED_REASON_CHARS,
   RECORD_ATTEMPTS,
   SAVE_TRUST_MS,
   VERBOSE_CONFIG_KEY,
@@ -328,7 +329,10 @@ async function recordPersonsOn($: EngineInterface, version: number | undefined):
  * honours the choice although the store still says `/expand` turned the setting on. Once the store holds the choice, a
  * record that another session saves after it (an `/expand` there) is read as it stands.
  *
- * @param $ - The engine interface, for `$.clock.now` and `$.store.set`.
+ * A choice of off that Claude Code did not save (an unwritable `settings.json`) is not recorded: the record stays as it
+ * was, so turning the mod off still undoes what `/expand` left on.
+ *
+ * @param $ - The engine interface, for `$.clock.now`, `$.settings.read` and `$.store.set`.
  * @param isOn - What the person chose.
  * @returns Nothing; rejects when the store cannot be written.
  * @example
@@ -338,6 +342,9 @@ async function recordPersonsOn($: EngineInterface, version: number | undefined):
 async function rememberChoice($: EngineInterface, isOn: boolean): Promise<void> {
   isUnfoldedHere = false
   isOnChosenHere = isOn
+  // `$.config.set` answers before settings.json is written: a choice of off that did not read back as off was not saved, so
+  // the record stays as it was (`true` is still there for turning the mod off to undo)
+  if (!isOn && !(await confirmFoldSaved($))) return
   const savedAt = await $.clock.now()
   // Replaces whatever `/expand` recorded: the person's choice is the latest write, whatever was read before it
   await $.store.set(EXPANDED_BY_MOD_KEY, isOn ? { personsOnAt: savedAt } : { foldedAt: savedAt })
@@ -514,7 +521,8 @@ async function confirmFoldSaved($: EngineInterface): Promise<boolean> {
     const isSavedOn = await readIsSavedOn($).catch(() => true)
     if (!isSavedOn) return true
     if (waitedMs >= FOLD_CONFIRM_MS) return false
-    await $.clock.sleep(FOLD_CONFIRM_POLL_MS)
+    // A clock that cannot sleep ends the wait early: the read-back then counts as it stands
+    await $.clock.sleep(FOLD_CONFIRM_POLL_MS).catch(() => undefined)
   }
 }
 
@@ -571,6 +579,20 @@ async function undoExpand($: EngineInterface): Promise<void> {
 }
 
 /**
+ * Makes an engine message fit one transcript line: control characters (a newline or an escape code in a parse error that
+ * quotes the file) become spaces, and a long message is cut; called by {@link logUnreadableStore} and {@link logFoldFailure}.
+ *
+ * @param reason - What the engine gave as the reason.
+ * @returns The reason on one line, at most {@link MAX_LOGGED_REASON_CHARS} characters and an ellipsis.
+ * @example
+ * toLogReason('bad\nline') // => 'bad line'
+ */
+function toLogReason(reason: string): string {
+  const oneLine = reason.replace(/\p{Cc}+/gu, ' ').trim()
+  return oneLine.length > MAX_LOGGED_REASON_CHARS ? `${oneLine.slice(0, MAX_LOGGED_REASON_CHARS)}…` : oneLine
+}
+
+/**
  * Says in the transcript that turning the mod off could not read what `/expand` saved, when Verbose output is on; called by
  * {@link undoExpand}.
  *
@@ -589,7 +611,7 @@ async function logUnreadableStore($: EngineInterface, reason: string): Promise<v
   const isSavedOn = await readIsSavedOn($).catch(() => true)
   if (!isSavedOn) return
   $.ui.log(
-    `always-expand could not read what /expand saved (${reason}), so it left Verbose output on. If /expand turned it on, turn Verbose output off in /config to fold the rows.`,
+    `always-expand could not read what /expand saved (${toLogReason(reason)}), so it left Verbose output on. If /expand turned it on, turn Verbose output off in /config to fold the rows.`,
   )
 }
 
@@ -604,7 +626,7 @@ async function logUnreadableStore($: EngineInterface, reason: string): Promise<v
  * // => the transcript shows "always-expand could not fold the rows /expand unfolded (set by your organization). …"
  */
 function logFoldFailure($: EngineInterface, reason: string): void {
-  $.ui.log(`always-expand could not fold the rows /expand unfolded (${reason}). Turn Verbose output off in /config to fold them.`)
+  $.ui.log(`always-expand could not fold the rows /expand unfolded (${toLogReason(reason)}). Turn Verbose output off in /config to fold them.`)
 }
 
 /**

@@ -111,6 +111,10 @@ function mockVerboseSetting(on: On, initial: { isSaved: boolean; isRow: boolean 
     get saved() {
       return saved
     },
+    /** What another session's write does to settings.json, which this session's row does not show. */
+    set saved(next: boolean) {
+      saved = next
+    },
     get row() {
       return row
     },
@@ -4542,5 +4546,128 @@ describe('register', () => {
     // Assert
     expect(result.text).toBe('Could not turn always-expand on: set by your organization')
     expect(store.record).toBe(true)
+  })
+
+  // What the person's own choices and the engine's messages do to the record and to the transcript line.
+
+  test('a choice of Verbose output off in /config that Claude Code did not save keeps the record turning the mod off undoes', async ($, on) => {
+    // Arrange
+    const clock = mock.clock(on, { now: 1_764_590_400_000 })
+    const store = mockSharedStore(on)
+    const setting = mockVerboseSetting(on, { isSaved: false, isRow: false })
+    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+    await $.command.run({
+      command: 'expand',
+      args: '',
+      origin: { kind: 'composer' },
+      presentation: { isFullscreen: false, columns: 120 },
+    })
+    // settings.json cannot be written when the person turns Verbose output off in /config
+    setting.canSave = false
+
+    // Act
+    const choosing = $.config.set({
+      key: 'verbose',
+      value: false,
+      previous: true,
+      provider: { plugin: 'engine', tier: 'core' },
+      origin: { kind: 'composer' },
+    })
+    await clock.settle()
+    await clock.advance(1_000)
+    await choosing
+    const recordAfterChoice = store.record
+    setting.canSave = true
+    await $.session.end({ reason: 'unload', sessionId: 'session-1', resume: { id: 'session-1' } })
+
+    // Assert
+    expect(recordAfterChoice).toBe(true)
+    expect(setting.saved).toBe(false)
+  })
+
+  test('/expand still says the fold was not saved when the clock cannot sleep', async ($, on) => {
+    // Arrange
+    on('clock.now', () => ({ value: 1_764_590_400_000 }))
+    on('clock.sleep', () => ({ deny: 'the clock is stopped' }))
+    const store = mockSharedStore(on)
+    const setting = mockVerboseSetting(on, { isSaved: false, isRow: false })
+    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+    await $.command.run({
+      command: 'expand',
+      args: '',
+      origin: { kind: 'composer' },
+      presentation: { isFullscreen: false, columns: 120 },
+    })
+    setting.canSave = false
+
+    // Act
+    const result = await $.command.run({
+      command: 'expand',
+      args: '',
+      origin: { kind: 'composer' },
+      presentation: { isFullscreen: false, columns: 120 },
+    })
+
+    // Assert
+    expect(result.text).toBe(
+      'Always expand: off in this session only. Claude Code did not save it: the saved Verbose output still reads on, so new sessions draw rows in full. Turn Verbose output off in /config.',
+    )
+    expect(store.record).toBe(true)
+  })
+
+  test('turning the mod off quotes the reason a store gives on one line, cut at 300 characters', async ($, on) => {
+    // Arrange
+    mock.clock(on)
+    // The store file is quoted in its own parse error, with a newline and an escape code in it
+    on('store.get', () => ({ deny: `bad\nline\u001b[31m${'x'.repeat(400)}` }))
+    const transcriptLines: string[] = []
+    on('ui.log', (_, e) => {
+      transcriptLines.push(e.text)
+      return { value: undefined }
+    })
+    mockVerboseSetting(on, { isSaved: true, isRow: true })
+    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+
+    // Act
+    await $.session.end({ reason: 'unload', sessionId: 'session-1', resume: { id: 'session-1' } })
+
+    // Assert
+    expect(transcriptLines).toEqual([
+      `always-expand could not read what /expand saved (always-expand: $.store.get: bad line [31m${'x'.repeat(259)}…), so it left Verbose output on. If /expand turned it on, turn Verbose output off in /config to fold the rows.`,
+    ])
+  })
+
+  test('turning the mod off folds what /expand turned on after the person chose Verbose output on while the store could not be written and then ran /expand', async ($, on) => {
+    // Arrange
+    mock.clock(on, { now: 1_764_590_400_000 })
+    const store = mockSharedStore(on)
+    const setting = mockVerboseSetting(on, { isSaved: false, isRow: false })
+    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+    // The person chooses Verbose output on in /config while the store cannot be written: this session keeps a note of it
+    store.isBroken = true
+    await $.config.set({
+      key: 'verbose',
+      value: true,
+      previous: false,
+      provider: { plugin: 'engine', tier: 'core' },
+      origin: { kind: 'composer' },
+    })
+    store.isBroken = false
+    // /expand folds the rows, which gives the choice up
+    await $.command.run({
+      command: 'expand',
+      args: '',
+      origin: { kind: 'composer' },
+      presentation: { isFullscreen: false, columns: 120 },
+    })
+    // /expand in another session turns Verbose output on and records it
+    store.record = true
+    setting.saved = true
+
+    // Act
+    await $.session.end({ reason: 'unload', sessionId: 'session-1', resume: { id: 'session-1' } })
+
+    // Assert
+    expect(setting.saved).toBe(false)
   })
 })

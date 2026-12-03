@@ -40,3 +40,9 @@ export const FOLD_CONFIRM_POLL_MS = 50
  */
 export const FOLD_NOT_SAVED_TEXT =
   'Always expand: off in this session only. Claude Code did not save it: the saved Verbose output still reads on, so new sessions draw rows in full. Turn Verbose output off in /config.'
+
+/**
+ * How many characters of an engine message a transcript line quotes: enough for a store path and a parse error, short
+ * enough that a store file quoted in its own parse error does not fill the screen.
+ */
+export const MAX_LOGGED_REASON_CHARS = 300
