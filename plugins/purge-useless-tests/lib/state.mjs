@@ -18,6 +18,9 @@ export const LOG_VERSION = 1;
 /** Session logs older than this are deleted at turn end. */
 const MAX_LOG_AGE_MS = 14 * 24 * 60 * 60 * 1000;
 
+/** A turn-end lock older than this was left by a hook that died; the hook's own time limit is 60 seconds. */
+const STALE_LOCK_MS = 90 * 1000;
+
 /**
  * Hashes text or bytes with SHA-256.
  *
@@ -63,6 +66,16 @@ export function projectHash(root) {
 }
 
 /**
+ * Turns a session id into text that is safe in a file name.
+ *
+ * @param sessionId - Claude Code session id.
+ * @returns The id with every character but letters, digits, `_` and `-` replaced by `_`.
+ */
+export function safeSessionName(sessionId) {
+  return String(sessionId).replace(/[^A-Za-z0-9_-]/g, "_");
+}
+
+/**
  * Path of one session's event log.
  *
  * @param dir - Data directory from {@link dataDir}.
@@ -71,8 +84,7 @@ export function projectHash(root) {
  * @returns Absolute path of the `.jsonl` file.
  */
 export function sessionLogPath(dir, root, sessionId) {
-  const safeSession = String(sessionId).replace(/[^A-Za-z0-9_-]/g, "_");
-  return join(dir, "sessions", `${projectHash(root)}-${safeSession}.jsonl`);
+  return join(dir, "sessions", `${projectHash(root)}-${safeSessionName(sessionId)}.jsonl`);
 }
 
 /**
@@ -274,8 +286,7 @@ export function replay(events) {
 export function writeStatus(dir, root, sessionId, snapshot) {
   const folder = join(dir, "status");
   mkdirSync(folder, { recursive: true });
-  const safeSession = String(sessionId).replace(/[^A-Za-z0-9_-]/g, "_");
-  const target = join(folder, `${projectHash(root)}-${safeSession}.json`);
+  const target = join(folder, `${projectHash(root)}-${safeSessionName(sessionId)}.json`);
   const temporary = `${target}.${process.pid}.tmp`;
   let outcome = snapshot.outcome;
   if (outcome === null) {
@@ -340,6 +351,43 @@ export function claimOnce(dir, name) {
 }
 
 /**
+ * Claims the right to check the turn end of one session.
+ *
+ * Exists because two turn-end hooks of one session (the same session resumed in two terminals)
+ * would each read the session record before the other wrote its verdict and its send-back, and
+ * both could send the same file to the gateway. The hook that holds the lock checks; the other
+ * leaves its files to a later look. The claim is a file created with the `wx` flag, so only one
+ * process can make it, as {@link claimOnce} does. Called by `onStop`, which releases it at its end.
+ *
+ * @param dir - Data directory.
+ * @param root - Absolute project root.
+ * @param sessionId - Claude Code session id.
+ * @returns A function that releases the lock, or null when another check of this session holds it.
+ * @throws When the lock folder cannot be written.
+ */
+export function lockTurnEnd(dir, root, sessionId) {
+  const folder = join(dir, "locks");
+  mkdirSync(folder, { recursive: true });
+  const file = join(folder, `${projectHash(root)}-${safeSessionName(sessionId)}.lock`);
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      writeFileSync(file, String(process.pid), { flag: "wx" });
+      return () => rmSync(file, { force: true });
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error;
+    }
+    try {
+      // A lock held for longer than any check can last was left by a hook that was killed
+      if (Date.now() - lstatSync(file).mtimeMs <= STALE_LOCK_MS) return null;
+      rmSync(file, { force: true });
+    } catch {
+      // Released in the meantime: the next attempt takes it
+    }
+  }
+  return null;
+}
+
+/**
  * The names the plugin gives its own files, by folder: a project hash, a session and an ending.
  * The snapshot may also be a half-written `.json.<pid>.tmp`.
  */
@@ -347,6 +395,7 @@ const OWN_NAMES = {
   sessions: /^[0-9a-f]{12}-[A-Za-z0-9_-]+\.jsonl$/,
   status: /^[0-9a-f]{12}-[A-Za-z0-9_-]+\.json(?:\.\d+\.tmp)?$/,
   markers: /^[0-9a-f]{12}-[A-Za-z0-9_-]+$/,
+  locks: /^[0-9a-f]{12}-[A-Za-z0-9_-]+\.lock$/,
 };
 
 /**

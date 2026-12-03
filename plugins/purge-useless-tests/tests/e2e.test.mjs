@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { projectHash } from "../lib/state.mjs";
 
 const CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "bin", "cli.mjs");
 
@@ -17,16 +18,18 @@ const CLAMP_TEST = "import { clamp } from './clamp';\ntest('clamps above the max
 
 /**
  * Starts a local gateway. It scores a test file about `isBoolean` 0.97 on "trivial subject"
- * and everything else 0.04, unless `status` makes it fail.
+ * and everything else 0.04, unless `status` makes it fail. Every answer waits for `holdAnswers`
+ * (a promise) when one is given, so that a test can keep a check open.
  */
-async function startGateway({ status = 200, beforeAnswer = () => {} } = {}) {
+async function startGateway({ status = 200, beforeAnswer = () => {}, holdAnswers = null } = {}) {
   const requests = [];
   const server = createServer((request, response) => {
     let body = "";
     request.on("data", (chunk) => (body += chunk));
-    request.on("end", () => {
+    request.on("end", async () => {
       const parsed = JSON.parse(body);
       requests.push({ authorization: request.headers.authorization, input: parsed.input });
+      if (holdAnswers !== null) await holdAnswers;
       response.writeHead(status, { "content-type": "application/json" });
       if (status !== 200) return response.end(JSON.stringify({ error: { message: "Invalid API key" } }));
       beforeAnswer();
@@ -36,6 +39,15 @@ async function startGateway({ status = 200, beforeAnswer = () => {} } = {}) {
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   return { url: `http://127.0.0.1:${server.address().port}/v1/decisions`, requests, close: () => server.close() };
+}
+
+/** Waits until `condition` holds, looking every 10 ms, and gives up after five seconds. */
+async function until(condition) {
+  const deadline = Date.now() + 5000;
+  while (!condition()) {
+    if (Date.now() > deadline) throw new Error("the condition never held");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
 }
 
 /**
@@ -1492,6 +1504,66 @@ test("test files under a directory named in decomposed Japanese or with a dollar
   );
   assert.match(result.output.reason, /Keep the single quotes around a path: inside them a `\$` stays literal\./);
   assert.match(result.output.systemMessage, /^purge-useless-tests \(PUT-SKIPPED\): 1 new test file kept without checking \(1 unusual file name\)\./);
+});
+
+test("two turn ends of one session at the same moment send a file once: the one that finds the other running leaves its files to a later look", async (t) => {
+  // Arrange: the gateway keeps its answer back, so the first check is still running when the second one starts
+  let open;
+  const gate = new Promise((resolve) => (open = resolve));
+  const gateway = await startGateway({ holdAnswers: gate });
+  t.after(gateway.close);
+  const world = setup();
+  const env = { PURGE_USELESS_TESTS_GATEWAY_URL: gateway.url };
+  await agentWrites(world, "src/isBoolean.ts", IS_BOOLEAN);
+  await agentWrites(world, "src/isBoolean.test.ts", IS_BOOLEAN_TEST);
+  const first = turnEnds(world, env);
+  await until(() => gateway.requests.length === 1);
+
+  // Act
+  const second = await turnEnds(world, env);
+  const requestsWhileTheFirstRuns = gateway.requests.length;
+  open();
+  const firstResult = await first;
+
+  // Assert
+  assert.equal(second.output, null);
+  assert.equal(requestsWhileTheFirstRuns, 1);
+  assert.equal(firstResult.output.decision, "block");
+  assert.equal(gateway.requests.length, 1);
+  assert.deepEqual(readdirSync(join(world.data, "locks")), []);
+});
+
+test("a turn end that finds a fresh lock of its session checks nothing and leaves the lock alone, and one that finds an old lock takes it over", async (t) => {
+  // Arrange: two projects whose session holds a lock, one made just now and one left by a hook that was killed long ago
+  const gateway = await startGateway();
+  t.after(gateway.close);
+  const env = { PURGE_USELESS_TESTS_GATEWAY_URL: gateway.url };
+  const lockOf = (world) => {
+    mkdirSync(join(world.data, "locks"), { recursive: true });
+    return join(world.data, "locks", `${projectHash(world.root)}-s1.lock`);
+  };
+  const busy = setup();
+  const abandoned = setup();
+  for (const world of [busy, abandoned]) {
+    await agentWrites(world, "src/isBoolean.ts", IS_BOOLEAN);
+    await agentWrites(world, "src/isBoolean.test.ts", IS_BOOLEAN_TEST);
+    writeFileSync(lockOf(world), "4242");
+  }
+  const longAgo = new Date(Date.now() - 5 * 60 * 1000);
+  utimesSync(lockOf(abandoned), longAgo, longAgo);
+
+  // Act
+  const whileBusy = await turnEnds(busy, env);
+  const requestsWhileBusy = gateway.requests.length;
+  const afterAbandoned = await turnEnds(abandoned, env);
+
+  // Assert
+  assert.equal(whileBusy.output, null);
+  assert.equal(requestsWhileBusy, 0);
+  assert.equal(existsSync(lockOf(busy)), true);
+  assert.equal(afterAbandoned.output.decision, "block");
+  assert.equal(gateway.requests.length, 1);
+  assert.equal(existsSync(lockOf(abandoned)), false);
 });
 
 test("a test file written after another plugin's Stop hook continued the turn is judged when the turn ends again, and sent back once", async (t) => {

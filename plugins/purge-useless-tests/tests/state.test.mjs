@@ -4,7 +4,7 @@ import { appendFileSync, lutimesSync, mkdirSync, mkdtempSync, readFileSync, read
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { appendEvent, claimOnce, dataDir, pruneOld, readEvents, replay, sha256 } from "../lib/state.mjs";
+import { appendEvent, claimOnce, dataDir, lockTurnEnd, pruneOld, readEvents, replay, sha256 } from "../lib/state.mjs";
 
 const A = "a".repeat(64);
 const B = "b".repeat(64);
@@ -329,7 +329,28 @@ test("the clean-up deletes records older than 14 days, at most 20 per call, and 
   assert.deepEqual(leftAfterSecond, [["abcdef012345-fresh.jsonl"], ["abcdef012345-fresh.json"], ["abcdef012345-fresh"]]);
 });
 
-test("the clean-up deletes the half-written snapshot of a stopped run, and only files named as the plugin names its own", () => {
+test("a session's turn-end lock is given to one caller at a time, and to the next one once it is released", () => {
+  // Arrange
+  const dir = mkdtempSync(join(tmpdir(), "put-state-"));
+  const root = "/work/app";
+
+  // Act
+  const first = lockTurnEnd(dir, root, "session-1");
+  const second = lockTurnEnd(dir, root, "session-1");
+  const otherSession = lockTurnEnd(dir, root, "session-2");
+  const otherProject = lockTurnEnd(dir, "/work/other", "session-1");
+  first();
+  const afterRelease = lockTurnEnd(dir, root, "session-1");
+
+  // Assert
+  assert.equal(typeof first, "function");
+  assert.equal(second, null);
+  assert.equal(typeof otherSession, "function");
+  assert.equal(typeof otherProject, "function");
+  assert.equal(typeof afterRelease, "function");
+});
+
+test("the clean-up deletes the half-written snapshot and the lock of a stopped run, and only files named as the plugin names its own", () => {
   // Arrange: old files in each folder, some named by the plugin and some not
   const dir = mkdtempSync(join(tmpdir(), "put-state-"));
   const old = new Date(Date.now() - 15 * 24 * 60 * 60 * 1000);
@@ -339,6 +360,8 @@ test("the clean-up deletes the half-written snapshot of a stopped run, and only 
     utimesSync(join(dir, folder, name), old, old);
   };
   put("status", "abcdef012345-s1.json.4242.tmp");
+  put("locks", "abcdef012345-s1.lock");
+  put("locks", "abcdef012345-s1.lock.bak");
   put("sessions", "notes.txt");
   put("sessions", "old.jsonl");
   put("sessions", "abcdef012345-s1.jsonl.bak");
@@ -348,11 +371,11 @@ test("the clean-up deletes the half-written snapshot of a stopped run, and only 
 
   // Act
   const deleted = pruneOld(dir);
-  const left = ["sessions", "status", "markers"].map((folder) => readdirSync(join(dir, folder)).sort());
+  const left = ["sessions", "status", "markers", "locks"].map((folder) => readdirSync(join(dir, folder)).sort());
 
   // Assert
-  assert.equal(deleted, 1);
-  assert.deepEqual(left, [["abcdef012345-s1.jsonl.bak", "notes.txt", "old.jsonl"], ["abcdef012345-s1.txt"], ["ABCDEF012345-not-enabled", "not-enabled"]]);
+  assert.equal(deleted, 2);
+  assert.deepEqual(left, [["abcdef012345-s1.jsonl.bak", "notes.txt", "old.jsonl"], ["abcdef012345-s1.txt"], ["ABCDEF012345-not-enabled", "not-enabled"], ["abcdef012345-s1.lock.bak"]]);
 });
 
 test("the clean-up never deletes through a link: not a linked file, not a linked folder", () => {

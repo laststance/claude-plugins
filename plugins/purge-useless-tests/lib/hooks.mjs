@@ -12,11 +12,13 @@ import {
   appendEvent,
   claimOnce,
   dataDir,
+  lockTurnEnd,
   projectHash,
   pruneOld,
   readEvents,
   readLatestStatus,
   replay,
+  safeSessionName,
   sessionLogPath,
   sha256,
   writeStatus,
@@ -299,8 +301,9 @@ function reasonList(reasons) {
  * whole, and asks the agent once to delete them.
  *
  * Exists as the plugin's purpose. It never deletes anything itself, sends nothing unless
- * the project opted in, and keeps every file it is unsure about. Runs on Stop; called by
- * `cli.mjs`.
+ * the project opted in, and keeps every file it is unsure about. Only one turn end of a session
+ * is checked at a time: when another one holds the session's lock, this one leaves its files to
+ * a later look. Runs on Stop; called by `cli.mjs`.
  *
  * @param event - The Stop event.
  * @param env - The hook's environment.
@@ -309,9 +312,29 @@ function reasonList(reasons) {
  *   for the user), or null for silence.
  */
 export async function onStop(event, env, canRequest = true) {
-  const { root, dir, sessionId, logFile, prompt } = contextOf(event, env);
+  const context = contextOf(event, env);
   // Without a session id and a prompt id this turn end cannot be told from another's: nothing is judged
-  if (logFile === null) return null;
+  if (context.logFile === null) return null;
+  const release = lockTurnEnd(context.dir, context.root, context.sessionId);
+  // Another turn end of this session is being checked this moment, and it sees the same files
+  if (release === null) return null;
+  try {
+    return await checkTurn(event, env, canRequest, context);
+  } finally {
+    release();
+  }
+}
+
+/**
+ * Does the work of {@link onStop} while it holds the session's lock.
+ *
+ * @param event - The Stop event.
+ * @param env - The hook's environment.
+ * @param canRequest - Whether this Node.js can make the requests.
+ * @param context - What {@link contextOf} found for the event: a project, a data directory, a session and a prompt.
+ * @returns Hook output, or null for silence.
+ */
+async function checkTurn(event, env, canRequest, { root, dir, sessionId, logFile, prompt }) {
   const options = readOptions(env);
   const gateway = resolveGateway(env, options.key);
   const { events, complete } = readEvents(logFile);
@@ -319,7 +342,7 @@ export async function onStop(event, env, canRequest = true) {
   const consent = readConsent(dir, root);
   const project = readProjectFile(root);
   const say = (text) => ({ systemMessage: text });
-  const safeSession = sessionId.replace(/[^A-Za-z0-9_-]/g, "_");
+  const safeSession = safeSessionName(sessionId);
   const finish = (outcome, output) => {
     try {
       writeStatus(dir, root, sessionId, {
