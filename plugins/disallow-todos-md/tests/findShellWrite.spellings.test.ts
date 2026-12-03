@@ -122,7 +122,7 @@ describe('programs that the rule tables list', () => {
 
   test('skips the time stamp of touch -t and -d and the reference of truncate -r when it looks for the file', () => {
     // Arrange
-    const commands = ['touch -t 202001010000 notes.md', 'touch -d yesterday notes.md', 'truncate -r TODOS.md notes.md', 'touch --date=yesterday notes.md']
+    const commands = ['touch -t 2001010000.30 notes.md', 'touch -d yesterday notes.md', 'truncate -r TODOS.md notes.md', 'touch --date=yesterday notes.md']
 
     // Act
     const refusedCommands = commands.filter(command => findShellWrite(command, 'posix') !== undefined)
