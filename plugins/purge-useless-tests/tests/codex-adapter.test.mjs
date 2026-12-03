@@ -134,14 +134,16 @@ test("a folder or file named Claude keeps its name in the lines shown to the use
   const onLine = message("PUT-ON", { root: "/Users/me/Claude/app", refusedBy: "" });
   const skipped = message("PUT-SKIPPED", { count: 1, reasons: "1 changed after Claude wrote it" });
   const stillThere = message("PUT-STILL-THERE", { paths: ["src/Claude.test.ts"] });
+  const spaced = message("PUT-ON", { root: "/Users/me/My Claude Projects/app", refusedBy: "" });
 
   // Act
-  const lines = [forCodex(onLine), forCodex(skipped), forCodex(stillThere)];
+  const lines = [forCodex(onLine), forCodex(skipped), forCodex(stillThere), forCodex(spaced)];
 
   // Assert
   assert.equal(lines[0].includes("on for /Users/me/Claude/app. At the end of a turn in which Codex creates a test file"), true);
   assert.equal(lines[1].includes("(1 changed after Codex wrote it)"), true);
   assert.equal(lines[2].includes("in git: src/Claude.test.ts."), true);
+  assert.equal(lines[3].includes("on for /Users/me/My Claude Projects/app. At the end of a turn in which Codex creates a test file"), true);
 });
 
 test("the on command, run by a person in a terminal, turns the project on and the off command turns it off again", () => {

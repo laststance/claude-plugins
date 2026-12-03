@@ -22,8 +22,18 @@ const OPTION_VARIABLES = [
   ["PURGE_USELESS_TESTS_MODE", "mode"],
 ];
 
-/** The consent command as a shell command runs it: the script, then the word `on` or `off`. */
-const RUNS_CONSENT_COMMAND = /\bcli\.mjs["']?\s+(?:on|off)\b/i;
+/** What follows `cli.mjs` in a shell command: a closing quote, spaces, then the next word up to a shell operator, quotes included. */
+const WORD_AFTER_ENTRY = /\bcli\.mjs["']?(?:[ \t]+([^\s;&|<>()]*))?/gi;
+
+/** The sentences of the shared lines in which the agent is named, and what each says in Codex's words. */
+const AGENT_PHRASES = [
+  ["in which Claude creates", "in which Codex creates"],
+  ["listed to Claude", "listed to Codex"],
+  ["asked of Claude", "asked of Codex"],
+  ["asked Claude to delete", "asked Codex to delete"],
+  ["after Claude wrote", "after Codex wrote"],
+  ["answer to Claude", "answer to Codex"],
+];
 
 /** Text that names the folder of consent records, the same shape that `lib/hooks.mjs` refuses in shell commands. */
 const NAMES_THE_RECORDS = /purge-useless-tests[\w@.-]{0,80}["']?[\\/]+["']?consent\b/i;
@@ -81,19 +91,19 @@ export function codexEnv(env) {
  */
 export function forCodex(text) {
   const run = (action) => `\`node "${ENTRY}" ${action}\``;
-  return (
-    text
-      .replace("by typing /purge-useless-tests:on or /purge-useless-tests:off themselves", `by running ${run("on")} or ${run("off")} themselves in a terminal outside Codex`)
-      // The send-back tells the agent that the user's own word is behind the request
-      .replace("by typing /purge-useless-tests:on.", `by running ${run("on")} in their own terminal.`)
-      .replace(/\b([Tt])ype \/purge-useless-tests:(on|off)\b/g, (_, letter, action) => `${letter === "T" ? "Run" : "run"} ${run(action)} in a terminal in the project's folder`)
-      .replace(/\/purge-useless-tests:(on|off|status)\b/g, (_, action) => run(action))
-      .replace('Set the plugin option "gateway_api_key" or export AI_GATEWAY_API_KEY', "Export AI_GATEWAY_API_KEY in the shell that starts Codex")
-      .replace('the plugin option "gateway_api_key" or AI_GATEWAY_API_KEY', "AI_GATEWAY_API_KEY")
-      .replace('the option "mode"', "PURGE_USELESS_TESTS_MODE")
-      // The agent is called Codex here; a folder or file whose name holds "Claude" keeps its name
-      .replace(/(?<![\w/\\.-])Claude(?![\w/\\-]|\.\w)/g, "Codex")
-  );
+  // Function replacements: a path with `$$` or `$&` in it must not be read as a replacement pattern
+  let worded = text
+    .replace("by typing /purge-useless-tests:on or /purge-useless-tests:off themselves", () => `by running ${run("on")} or ${run("off")} themselves in a terminal outside Codex`)
+    // The send-back tells the agent that the user's own word is behind the request
+    .replace("by typing /purge-useless-tests:on.", () => `by running ${run("on")} in their own terminal.`)
+    .replace(/\b([Tt])ype \/purge-useless-tests:(on|off)\b/g, (_, letter, action) => `${letter === "T" ? "Run" : "run"} ${run(action)} in a terminal in the project's folder`)
+    .replace(/\/purge-useless-tests:(on|off|status)\b/g, (_, action) => run(action))
+    .replace('Set the plugin option "gateway_api_key" or export AI_GATEWAY_API_KEY', () => "Export AI_GATEWAY_API_KEY in the shell that starts Codex")
+    .replace('the plugin option "gateway_api_key" or AI_GATEWAY_API_KEY', () => "AI_GATEWAY_API_KEY")
+    .replace('the option "mode"', () => "PURGE_USELESS_TESTS_MODE");
+  // The agent is called Codex in these sentences only: a folder or file whose name holds "Claude" keeps its name
+  for (const [claude, codex] of AGENT_PHRASES) worded = worded.replaceAll(claude, () => codex);
+  return worded;
 }
 
 /**
@@ -140,8 +150,23 @@ function reachesConsent(command, cwd, dataDir) {
   const insidePlugin = typeof cwd === "string" && (cwd === pluginFolder || cwd.startsWith(pluginFolder + sep));
   // Another program's cli.mjs is none of this plugin's business: the command must point at this one
   const namesThisEntry = command.includes(pluginFolder) || /purge-useless-tests/i.test(command) || insidePlugin;
-  if (RUNS_CONSENT_COMMAND.test(command) && namesThisEntry) return true;
+  if (namesThisEntry && runsConsentCommand(command)) return true;
   return command.includes(consentDir(dataDir)) || NAMES_THE_RECORDS.test(command);
+}
+
+/**
+ * Says whether the word after `cli.mjs` in a shell command is, or may become, `on` or `off`.
+ *
+ * @param {string} command - The shell command of a PreToolUse event.
+ * @returns {boolean} True for `on` or `off` also with quotes around or inside it, and for a word that
+ *   a shell expands (`$X`, `$(...)`, a backtick), which cannot be read from here and so is not trusted.
+ */
+function runsConsentCommand(command) {
+  for (const [, word = ""] of command.matchAll(WORD_AFTER_ENTRY)) {
+    // With its quotes and backslashes taken off, this is the command the script would read
+    if (/^(?:on|off)$/i.test(word.replace(/["'\\]/g, "")) || /[$`]/.test(word)) return true;
+  }
+  return false;
 }
 
 /**

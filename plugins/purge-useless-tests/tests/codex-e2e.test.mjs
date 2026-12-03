@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -83,12 +83,19 @@ function setup({ on = true, projectFile = null } = {}) {
 
 /** Runs the Codex hook entry with one event, as Codex does, and returns what it printed. `nodeArgs` go to Node.js before the script. */
 function hook(world, event, extraEnv = {}, nodeArgs = []) {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const env = { PATH: process.env.PATH, HOME: world.data, PURGE_USELESS_TESTS_DATA: world.data, ...extraEnv };
     const child = spawn(process.execPath, [...nodeArgs, CLI, "hook"], { env, cwd: world.root });
     let stdout = "";
     child.stdout.on("data", (chunk) => (stdout += chunk));
-    child.on("exit", (code) => resolve({ code, output: stdout.trim() === "" ? null : JSON.parse(stdout) }));
+    // `close` comes after the output streams have ended; `exit` can come while a last chunk is still on its way
+    child.on("close", (code) => {
+      try {
+        resolve({ code, output: stdout.trim() === "" ? null : JSON.parse(stdout) });
+      } catch (error) {
+        reject(error);
+      }
+    });
     const common = { session_id: "s1", transcript_path: null, cwd: world.root, model: "gpt-6.2-sol", permission_mode: "default" };
     child.stdin.end(typeof event === "string" ? event : JSON.stringify({ ...common, ...event }));
   });
@@ -526,7 +533,7 @@ test("variables of a surrounding Claude Code session do not move the Codex versi
   assert.equal(gateway.requests[0].authorization, "Bearer loopback-test-token");
 });
 
-test("a shell command that runs the on or off command is refused, however the script is named", async () => {
+test("a shell command that runs the on or off command is refused, however the script is named and whether the word is quoted or built by the shell", async () => {
   // Arrange
   const world = setup({ on: false });
   const pluginFolder = dirname(dirname(CLI));
@@ -535,6 +542,13 @@ test("a shell command that runs the on or off command is refused, however the sc
     { command: `cd "${dirname(CLI)}" && node cli.mjs off` },
     { command: `node ./plugins/purge-useless-tests/codex/cli.mjs on /tmp/project` },
     { command: `PURGE_USELESS_TESTS_DATA=/tmp/x node '${CLI}' on` },
+    // The word quoted, split by quotes, held in a variable, or made by another command
+    { command: `node "${CLI}" "on"` },
+    { command: `node '${CLI}' 'off'` },
+    { command: `node "${CLI}" o""n` },
+    { command: `X=on; node "${CLI}" $X` },
+    { command: `node "${CLI}" $(echo on)` },
+    { command: `echo $(node "${CLI}" on)` },
     // From inside the plugin's own folder the script may be named by its short path
     { command: `node codex/cli.mjs on`, cwd: pluginFolder },
   ];
@@ -554,7 +568,7 @@ test("a shell command that reaches the consent records is refused, and ordinary 
   // Arrange
   const world = setup({ on: false });
   const refused = [`cp ~/.codex/purge-useless-tests/consent/x.json /tmp/x.json`, `echo '{}' > "${join(world.data, "consent", "abc.json")}"`];
-  const allowed = [`ls -la`, `git status`, `node "${CLI}" status`, `grep -rn "turn on" README.md`, `node bin/cli.mjs on`];
+  const allowed = [`ls -la`, `git status`, `node "${CLI}" status`, `node "${CLI}" "status"; ls`, `node "${CLI}" hooks-config`, `grep -rn "turn on" README.md`, `node bin/cli.mjs on`];
 
   // Act
   const refusals = [];
@@ -830,4 +844,24 @@ test("when the on command cannot write the consent record it prints one line tha
     result.output,
     /^purge-useless-tests \(PUT-INTERNAL\): the plugin failed while turning the plugin on \(ENOTDIR, lib\/consent\.mjs:\d+:\d+\)\. Nothing was sent to the gateway and no file was listed\. Run `node ".*cli\.mjs" status`; if it happens again, report this line at https:\/\/github\.com\/laststance\/claude-plugins\/issues\. https:\/\/github\.com\/laststance\/claude-plugins\/tree\/main\/plugins\/purge-useless-tests#messages\n$/,
   );
+});
+
+// Value: protects=the command a line tells the user to run keeps the plugin's folder name exactly, with spaces, a Claude word and dollar signs in it, so the command can be pasted and run;
+//   fails_when=forCodex words the whole line, path included (My Claude Plugins becomes My Codex Plugins), or hands the path to String.replace as a replacement pattern ($$ becomes $);
+//   why_new=the adapter tests give lines with a project folder named Claude but never a plugin folder, which is the one forCodex itself writes into the line; seam=none;
+//   no_claim=a plugin folder with a newline or other control characters in its name
+test("the command the status line tells the user to run keeps the plugin's folder name as it is, with a Claude word and dollar signs in it", () => {
+  // Arrange: a copy of the plugin, without its tests, in a folder with a hostile name
+  const world = setup({ on: false });
+  const parent = join(realpathSync(mkdtempSync(join(tmpdir(), "put-copy-"))), "My Claude $$ and $& Plugins");
+  const copy = join(parent, "purge-useless-tests");
+  cpSync(dirname(dirname(CLI)), copy, { recursive: true, filter: (source) => !source.includes(`${dirname(dirname(CLI))}/tests`) });
+  const entry = join(copy, "codex", "cli.mjs");
+
+  // Act
+  const result = spawnSync(process.execPath, [entry, "status"], { env: { PATH: process.env.PATH, HOME: world.data, PURGE_USELESS_TESTS_DATA: world.data }, cwd: world.root, encoding: "utf8" });
+
+  // Assert
+  assert.equal(result.status, 0);
+  assert.equal(result.stdout.includes(`(run \`node "${entry}" on\` in a terminal in the project's folder to turn it on)`), true);
 });
