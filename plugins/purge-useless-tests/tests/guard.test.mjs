@@ -326,3 +326,26 @@ test("a command that only mentions the on command next to claude in a message, a
   // Assert
   assert.deepEqual(refused, []);
 });
+
+// Value: protects=an interpreter fed a script that only says the word Claude in prose, with the on command, is not refused, and one that starts claude as a program is;
+//   fails_when=the word claude anywhere in the code of an interpreter makes the call a start, so a script that edits the plugin's documentation is refused;
+//   why_new=the earlier rows pin the refusals of interpreter code; this is the prose that must stay open;
+//   seam=none;
+//   no_claim=a program name built at run time
+test("a script given to an interpreter that only says Claude Code in prose is not refused, and one that starts claude is", () => {
+  // Arrange
+  const prose = ["python3 - <<'PY'", "open('README.md','a').write('Type /purge-useless-tests:on in Claude Code')", "PY"].join("\n");
+  const inline = `python3 -c "print('Type /purge-useless-tests:on in Claude Code')"`;
+  const starts = [
+    ["python3 - <<'PY'", "subprocess.run(['claude', '-p', '/purge-useless-tests:on'])", "PY"].join("\n"),
+    `node -e "require('child_process').spawn('claude', ['-p', '/purge-useless-tests:on'])"`,
+  ];
+
+  // Act
+  const refusedProse = [prose, inline].filter(isForgery);
+  const allowedStarts = starts.filter((command) => !isForgery(command));
+
+  // Assert
+  assert.deepEqual(refusedProse, []);
+  assert.deepEqual(allowedStarts, []);
+});

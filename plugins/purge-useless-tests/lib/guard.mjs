@@ -22,6 +22,15 @@ const CLAUDE_NAME = /^claude(?:-code)?(?:\.(?:ps1|js|mjs|cjs))?$/;
 /** A word that stands for what is sent into the program: a here-string, a process substitution, the input as a file. */
 const FEEDS_INPUT = (word) => word === "<<<" || word === "<()" || word === "/dev/stdin" || word.startsWith("/dev/fd/");
 
+/**
+ * `claude` started as a program in the code a command hands to an interpreter: `claude -p`, `claude /purge-...`,
+ * `"claude", "-p"`. The word in prose (`Type it in Claude Code`) is not a start.
+ */
+const CLAUDE_AS_COMMAND = /(?<![\w.@/\\-])claude(?:-code)?["'`,\s\[\]()]+(?:-[A-Za-z-]|\/purge-useless-tests|\\?["'`]\/purge-useless-tests)/i;
+
+/** This plugin's own script or event, named in the code a command hands to an interpreter. */
+const PLUGIN_IN_CODE = /cli\.mjs|UserPromptExpansion/;
+
 /** The word `claude` standing alone in the code a command hands to an interpreter. */
 const CLAUDE_IN_CODE = /(?<![\w.@/\\-])claude(?:-code)?(?![\w-]|\.md\b)/i;
 
@@ -497,8 +506,9 @@ function startsTheProgram(words, raw, mayHandOver = true) {
     return mayHandOver && later.some((_, from) => startsTheProgram(later.slice(from), raw, false));
   }
   if (INTERPRETER.test(name)) {
-    if (later.some((word) => namesTheProgram(word) || CLAUDE_IN_CODE.test(word) || CONSENT_API.test(word))) return true;
-    return readsInput && (ANYWHERE.test(raw) || CONSENT_API.test(raw));
+    if (later.some((word) => namesTheProgram(word) || CLAUDE_AS_COMMAND.test(word) || PLUGIN_IN_CODE.test(word) || CONSENT_API.test(word))) return true;
+    // Code sent into the interpreter: prose that only says the word claude (a script that edits the documentation) is not a start
+    return readsInput && (CLAUDE_AS_COMMAND.test(raw) || PLUGIN_IN_CODE.test(raw) || CONSENT_API.test(raw));
   }
   // `git` and `gh` take the words of a message, a title, a body or a search as text; every other word may be run (`bisect run`, `rebase -x`, `-c core.pager=`, an alias)
   if (name === "git" || name === "gh" || name === "glab") {
