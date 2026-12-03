@@ -63,22 +63,50 @@ function insideRepository(root) {
 }
 
 /**
- * Says whether git has a file in its index, under any letter case.
- *
- * Exists because a file missing from the working tree can still be the user's: deleting
- * what Claude writes in its place, and committing that, would delete theirs. Runs before
- * Claude's first write to a path that does not exist and when a removal is checked; called
- * by `onPreToolUse` and `onStop`.
+ * Says whether the last commit holds a file that the index no longer has, that is, whether the
+ * deletion of a committed file is staged.
  *
  * @param root - Absolute project root.
  * @param path - Project-relative path with forward slashes.
+ * @returns `yes`, `no` (also when nothing is committed yet), or `unknown` (git did not answer).
+ */
+function committedAndUnstaged(root, path) {
+  const head = askGit(root, ["rev-parse", "--verify", "--quiet", "HEAD"]);
+  // A repository with no commit holds nothing in its last one
+  if (head.status === 1 && head.stdout.trim() === "") return "no";
+  if (head.status !== 0 || !/^[0-9a-f]{40,64}$/.test(head.stdout.trim())) return "unknown";
+  // Files that the last commit has and the index does not: the index is compared with it
+  const { status, stdout } = askGit(root, ["diff-index", "--cached", "--name-only", "--diff-filter=D", "-z", "HEAD", "--", `:(icase,literal)${path}`]);
+  if (status !== 0) return "unknown";
+  return stdout === "" ? "no" : "yes";
+}
+
+/**
+ * Says whether git has a file in its index, under any letter case, and with `includeHead` in the
+ * last commit too.
+ *
+ * Exists because a file missing from the working tree can still be the user's: deleting
+ * what Claude writes in its place, and committing that, would delete theirs. With `includeHead`
+ * a committed file whose deletion is staged counts as known as well: it is the user's even though
+ * the index no longer lists it. Runs before Claude's first write to a path that does not exist
+ * (with `includeHead`) and when a removal is checked (without it: a staged deletion is a removal);
+ * called by `onPreToolUse` and `onStop`.
+ *
+ * @param root - Absolute project root.
+ * @param path - Project-relative path with forward slashes.
+ * @param options - `includeHead`: also look in the last commit.
  * @returns `yes`, `no`, or `unknown` (a repository is there and git did not answer).
  */
-export function gitTracks(root, path) {
+export function gitTracks(root, path, { includeHead = false } = {}) {
   // An empty answer means "not tracked" only from a git that demonstrably answers here
   if (askGit(root, ["rev-parse", "--is-inside-work-tree"]).stdout.trim() === "true") {
     const { status, stdout } = askGit(root, ["ls-files", "--cached", "-z", "--", `:(icase,literal)${path}`]);
-    if (status === 0) return stdout === "" ? "no" : "yes";
+    if (status === 0 && stdout !== "") return "yes";
+    if (status === 0 && !includeHead) return "no";
+    if (status === 0) {
+      const committed = committedAndUnstaged(root, path);
+      if (committed !== "unknown") return committed;
+    }
   }
   return insideRepository(root) ? "unknown" : "no";
 }

@@ -988,6 +988,53 @@ test("a test file git knows but that is missing from the working tree is the use
   assert.equal(result.output, null);
 });
 
+test("a committed test file whose deletion is staged is still the user's when Claude writes it again", async (t) => {
+  // Arrange: the user ran git rm on a committed test, so it is gone from the working tree and from the index but not from the last commit
+  const gateway = await startGateway();
+  t.after(gateway.close);
+  const world = setup();
+  const env = { PURGE_USELESS_TESTS_GATEWAY_URL: gateway.url };
+  const git = (...args) => spawnSync("git", ["-c", "user.name=n", "-c", "user.email=a@b.c", ...args], { cwd: world.root });
+  git("init", "-q");
+  mkdirSync(join(world.root, "src"));
+  writeFileSync(join(world.root, "src/isBoolean.test.ts"), "// written by a person\n");
+  git("add", "src/isBoolean.test.ts");
+  git("commit", "-q", "-m", "a person's test");
+  git("rm", "-q", "src/isBoolean.test.ts");
+  await agentWrites(world, "src/isBoolean.ts", IS_BOOLEAN);
+  await agentWrites(world, "src/isBoolean.test.ts", IS_BOOLEAN_TEST);
+
+  // Act
+  const result = await turnEnds(world, env);
+
+  // Assert
+  assert.equal(gateway.requests.length, 0);
+  assert.equal(result.output, null);
+});
+
+test("a sent-back file that Claude removes with git rm counts as removed, though the last commit still has it", async (t) => {
+  // Arrange: Claude's test file was committed; asked to delete it, Claude stages the deletion and does not commit
+  const gateway = await startGateway();
+  t.after(gateway.close);
+  const world = setup();
+  const env = { PURGE_USELESS_TESTS_GATEWAY_URL: gateway.url };
+  const git = (...args) => spawnSync("git", ["-c", "user.name=n", "-c", "user.email=a@b.c", ...args], { cwd: world.root });
+  git("init", "-q");
+  await agentWrites(world, "src/isBoolean.ts", IS_BOOLEAN);
+  await agentWrites(world, "src/isBoolean.test.ts", IS_BOOLEAN_TEST);
+  git("add", "-A");
+  git("commit", "-q", "-m", "tests");
+  const sentBack = await turnEnds(world, env);
+  git("rm", "-q", "src/isBoolean.test.ts");
+
+  // Act
+  const continuation = await turnEnds(world, env, { active: true });
+
+  // Assert
+  assert.equal(sentBack.output.decision, "block");
+  assert.equal(continuation.output, null);
+});
+
 test("when git cannot say whether a missing test file is the user's, it is treated as theirs", async (t) => {
   // Arrange: a repository, and a git that fails without a word
   const gateway = await startGateway();

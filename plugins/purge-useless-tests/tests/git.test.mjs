@@ -41,6 +41,61 @@ test("a file missing from the working tree is still known to git, under any lett
   assert.deepEqual(answers, ["yes", "yes", "no", "no"]);
 });
 
+/** Creates a repository with one commit that holds `src/Kept.test.ts`, whose deletion is then staged. */
+function repositoryWithStagedDeletion() {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "put-git-")));
+  const git = (...args) => spawnSync("git", ["-c", "user.name=n", "-c", "user.email=a@b.c", ...args], { cwd: root });
+  git("init", "-q");
+  mkdirSync(join(root, "src"));
+  writeFileSync(join(root, "src/Kept.test.ts"), "// a person's test\n");
+  git("add", "src/Kept.test.ts");
+  git("commit", "-q", "-m", "a person's test");
+  git("rm", "-q", "src/Kept.test.ts");
+  return root;
+}
+
+test("a committed file whose deletion is staged is known to git through the last commit only when that is asked, under any letter case", () => {
+  // Arrange: the index no longer lists the file; the last commit still does
+  const root = repositoryWithStagedDeletion();
+
+  // Act
+  const indexOnly = ["src/Kept.test.ts", "SRC/kept.TEST.ts"].map((path) => gitTracks(root, path));
+  const withHead = ["src/Kept.test.ts", "SRC/kept.TEST.ts", "src/new.test.ts", "src/[K]ept.test.ts"].map((path) => gitTracks(root, path, { includeHead: true }));
+
+  // Assert
+  assert.deepEqual(indexOnly, ["no", "no"]);
+  assert.deepEqual(withHead, ["yes", "yes", "no", "no"]);
+});
+
+test("a repository with no commit has nothing in its last commit", () => {
+  // Arrange
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "put-git-")));
+  spawnSync("git", ["init", "-q"], { cwd: root });
+
+  // Act
+  const answer = gitTracks(root, "src/a.test.ts", { includeHead: true });
+
+  // Assert
+  assert.equal(answer, "no");
+});
+
+test("when git answers about the index but not about the last commit, the answer is unknown", () => {
+  // Arrange: a git that says it is inside a work tree and lists no file, then fails for everything else
+  const root = repositoryWithStagedDeletion();
+  const bin = mkdtempSync(join(tmpdir(), "put-bin-"));
+  writeFileSync(join(bin, "git"), '#!/bin/sh\ncase "$*" in\n  *--is-inside-work-tree*) echo true ;;\n  *ls-files*) exit 0 ;;\n  *) exit 128 ;;\nesac\n', { mode: 0o755 });
+  const path = process.env.PATH;
+  process.env.PATH = bin;
+
+  // Act
+  const withHead = gitTracks(root, "src/Kept.test.ts", { includeHead: true });
+  const indexOnly = gitTracks(root, "src/Kept.test.ts");
+  process.env.PATH = path;
+
+  // Assert
+  assert.deepEqual([withHead, indexOnly], ["unknown", "no"]);
+});
+
 test("outside a repository nothing is tracked and nothing is ignored", () => {
   // Arrange
   const root = realpathSync(mkdtempSync(join(tmpdir(), "put-plain-")));

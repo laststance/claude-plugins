@@ -208,9 +208,10 @@ export function onPreToolUse(event, env) {
   // Files outside the project are none of this plugin's business
   if (target.path === null) return null;
   const before = fingerprint(target.absolute);
-  // Missing from the working tree but known to git: it is the user's file that Claude is about to
-  // write again. When git cannot say, it is treated the same
-  const isUsers = !before.exists && isTestPath(target.path) && gitTracks(root, target.path) !== "no";
+  // Missing from the working tree but known to git, in its index or in the last commit (a staged
+  // deletion): it is the user's file that Claude is about to write again. When git cannot say, it
+  // is treated the same
+  const isUsers = !before.exists && isTestPath(target.path) && gitTracks(root, target.path, { includeHead: true }) !== "no";
   appendEvent(logFile, {
     t: "pre",
     id: event.tool_use_id ?? null,

@@ -82,7 +82,7 @@ To see what the plugin would do without Claude acting on it, set the option `mod
 
 **Which files.** A file is a candidate when all of this holds:
 
-- Claude created it in this session: the path did not exist at Claude's first write to it, git did not know it either (a test file you deleted from the working tree only is still yours), and after every write the bytes on disk were exactly what Claude's tool wrote.
+- Claude created it in this session: the path did not exist at Claude's first write to it, git did not know it either, in its index or in the last commit (a test file you deleted from the working tree only, or whose deletion you staged, is still yours), and after every write the bytes on disk were exactly what Claude's tool wrote.
 - It is program code and follows a test convention: `test`, `tests`, `spec` or `specs` as a separate word of the file name (`foo.test.ts`, `test_foo.py`, `foo_test.go`, `FooTest.java`, `foo_spec.rb`) or, in JavaScript, TypeScript and Rust, a `test`, `tests`, `__tests__`, `spec` or `specs` directory. `tests/conftest.py` and `foo.test.json` are not tests.
 - Its path is made of letters, combining marks and digits of any script (a Japanese directory name, composed or decomposed) and the signs `_@%+=:,./ ()[]~$-`, without a `$(`. The path is shown to Claude inside a command in single quotes, where a `$` stays literal (`users.$id.test.tsx`), so a file under any other name is kept (`PUT-SKIPPED`, unusual file name).
 - It is not in a repository nested inside the project (a submodule, a second checkout), and no directory above it became a link.
