@@ -1,0 +1,49 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { MESSAGES, message } from "../lib/messages.mjs";
+
+test("every message code is explained under Messages in the README", () => {
+  // Arrange
+  const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
+  const section = readme.slice(readme.indexOf("## Messages"), readme.indexOf("## Limitations"));
+
+  // Act
+  const missing = Object.keys(MESSAGES).filter((code) => !section.includes(`\`${code}\``));
+
+  // Assert
+  assert.deepEqual(missing, []);
+});
+
+test("the send-back tells the agent to check the hash before deleting and not to touch coverage settings", () => {
+  // Arrange
+  const items = [{ path: "src/isBoolean.test.ts", sha: "3f9a1c0b7e2d".padEnd(64, "0"), question: "trivial_subject", score: 0.974 }];
+
+  // Act
+  const text = message("PUT-SENDBACK", { items, root: "/work/app" });
+
+  // Assert
+  assert.equal(
+    text,
+    [
+      "purge-useless-tests (PUT-SENDBACK): delete these test files you created this session. They are low-value as a whole.",
+      "Paths are relative to /work/app",
+      "- src/isBoolean.test.ts (sha256 3f9a1c0b7e2d): every test checks a one-line type or null check, getter or constant that is evident from reading it (score 0.97)",
+      "What to do:",
+      "1. For each file, run `shasum -a 256 '<path>'` from that directory. Delete the file only if the result starts with the hash shown. If it differs, leave the file and say so.",
+      "2. If a file is already committed, remove it with `git --literal-pathspecs rm -- '<path>'` and commit only that path with `git --literal-pathspecs commit -m '<message>' -- '<path>'` (without that option git reads brackets in a path as a pattern and can match other files). Leave other staged changes alone.",
+      "3. Do not write other tests for the same code in this turn.",
+      "4. Do not edit coverage thresholds, coverage configuration or ignore comments.",
+      "5. If you ran a coverage command in this turn, run it again after deleting and report its result. Otherwise say coverage was not rerun.",
+      "You will not be asked again for these files.",
+    ].join("\n"),
+  );
+});
+
+test("a kept file prints nothing", () => {
+  // Arrange / Act
+  const text = message("PUT-KEPT");
+
+  // Assert
+  assert.equal(text, "");
+});

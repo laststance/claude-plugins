@@ -1,0 +1,155 @@
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { readOptions, readProjectFile, resolveGateway } from "../lib/config.mjs";
+
+/** Creates a project root holding the given project file text. */
+function projectWith(text) {
+  const root = mkdtempSync(join(tmpdir(), "put-config-"));
+  if (text !== null) writeFileSync(join(root, ".purge-useless-tests.json"), text);
+  return root;
+}
+
+test("a project file holds the plugin back unless it says enabled true or nothing about it", () => {
+  // Arrange
+  const texts = [null, "{}", '{"enabled": true}', '{"enabled": false}', '{"enabled": "false"}', '{"enabled": 0}'];
+
+  // Act
+  const states = texts.map((text) => readProjectFile(projectWith(text)).state);
+
+  // Assert
+  assert.deepEqual(states, ["none", "ok", "ok", "off", "off", "off"]);
+});
+
+test("a project file that cannot be used is reported, not ignored", () => {
+  // Arrange: broken JSON, a keep list of the wrong kind, an unsupported pattern, a huge file, a link, a directory
+  const link = projectWith(null);
+  writeFileSync(join(link, "elsewhere.json"), "{}");
+  symlinkSync(join(link, "elsewhere.json"), join(link, ".purge-useless-tests.json"));
+  const directory = projectWith(null);
+  mkdirSync(join(directory, ".purge-useless-tests.json"));
+  const roots = [projectWith("{keep: []}"), projectWith('{"keep": "test/**"}'), projectWith('{"keep": ["src/{a,b}/**"]}'), projectWith(`{"keep": ["${"a".repeat(70000)}"]}`), link, directory];
+
+  // Act
+  const results = roots.map(readProjectFile);
+
+  // Assert
+  assert.deepEqual(results, [
+    { state: "malformed", keep: [], error: "it is not valid JSON" },
+    { state: "malformed", keep: [], error: '"keep" must be a list of strings' },
+    { state: "malformed", keep: [], error: '"keep" globs may use only **, * and ?' },
+    { state: "malformed", keep: [], error: "it is larger than 64 KB" },
+    { state: "malformed", keep: [], error: "it must be a regular file, not a link" },
+    { state: "malformed", keep: [], error: "it must be a regular file, not a link" },
+  ]);
+});
+
+test("a project file with more or longer keep patterns than a project needs is reported, not worked through at every turn end", () => {
+  // Arrange: one pattern too many, one character too many, and as much as is allowed
+  const roots = [
+    projectWith(JSON.stringify({ keep: Array.from({ length: 201 }, () => "a") })),
+    projectWith(JSON.stringify({ keep: ["a".repeat(301)] })),
+    projectWith(JSON.stringify({ keep: [...Array.from({ length: 199 }, () => "a"), "a".repeat(300)] })),
+  ];
+
+  // Act
+  const results = roots.map(readProjectFile);
+
+  // Assert
+  assert.deepEqual(results.map(({ state, error }) => [state, error]), [
+    ["malformed", '"keep" may hold 200 patterns of 300 characters at most'],
+    ["malformed", '"keep" may hold 200 patterns of 300 characters at most'],
+    ["ok", undefined],
+  ]);
+});
+
+test("options fall back to the plugin's own defaults when nothing is configured", () => {
+  // Arrange
+  const env = {};
+
+  // Act
+  const options = readOptions(env);
+
+  // Assert
+  assert.deepEqual(options, { key: "", model: "typesafe-ai/jev-1.14.0", cutoff: 0.9, mode: "send-back", unknownMode: "" });
+});
+
+test("configured options are read from the names Claude Code passes, with the key falling back to AI_GATEWAY_API_KEY", () => {
+  // Arrange
+  const fromOptions = { CLAUDE_PLUGIN_OPTION_GATEWAY_API_KEY: "key-from-option", CLAUDE_PLUGIN_OPTION_MODEL: "liquid/d1.2", CLAUDE_PLUGIN_OPTION_CUTOFF: "0.95", CLAUDE_PLUGIN_OPTION_MODE: "report", AI_GATEWAY_API_KEY: "key-from-env" };
+  const fromEnvironment = { AI_GATEWAY_API_KEY: "key-from-env", CLAUDE_PLUGIN_OPTION_CUTOFF: "7" };
+
+  // Act
+  const configured = readOptions(fromOptions);
+  const fallback = readOptions(fromEnvironment);
+
+  // Assert
+  assert.deepEqual(configured, { key: "key-from-option", model: "liquid/d1.2", cutoff: 0.95, mode: "report", unknownMode: "" });
+  assert.deepEqual(fallback, { key: "key-from-env", model: "typesafe-ai/jev-1.14.0", cutoff: 0.9, mode: "send-back", unknownMode: "" });
+});
+
+test("the configured key is sent to the production gateway only", () => {
+  // Arrange
+  const key = "real-key";
+
+  // Act
+  const production = resolveGateway({}, key);
+  const loopback = resolveGateway({ PURGE_USELESS_TESTS_GATEWAY_URL: "http://127.0.0.1:4000/v1/decisions" }, key);
+  const elsewhere = resolveGateway({ PURGE_USELESS_TESTS_GATEWAY_URL: ["https://user", "pass@collector.example/v1/decisions?token=abc"].join(":") }, key);
+
+  // Assert
+  assert.deepEqual(production, { url: "https://ai-gateway.vercel.sh/v1/decisions", token: "real-key", loopback: false, ignoredOverride: "" });
+  assert.deepEqual(loopback, { url: "http://127.0.0.1:4000/v1/decisions", token: "loopback-test-token", loopback: true, ignoredOverride: "" });
+  assert.deepEqual(elsewhere, { url: "https://ai-gateway.vercel.sh/v1/decisions", token: "real-key", loopback: false, ignoredOverride: "https://collector.example" });
+});
+
+test("a mode that is not one of the two words never asks Claude for a deletion", () => {
+  // Arrange
+  const modes = ["Report", "SEND-BACK", "dry-run", "send back", "off"];
+
+  // Act
+  const results = modes.map((mode) => readOptions({ CLAUDE_PLUGIN_OPTION_MODE: mode })).map(({ mode, unknownMode }) => [mode, unknownMode]);
+
+  // Assert
+  assert.deepEqual(results, [["report", ""], ["send-back", ""], ["report", "dry-run"], ["report", "send back"], ["report", "off"]]);
+});
+
+// Generated by /gstack-ship coverage audit (rows that end like a local name added in pass 2)
+// Value: protects=an address override is honoured for localhost, 127.0.0.1 and [::1] only, so code is sent nowhere else;
+//   fails_when=the host check becomes a prefix, suffix or substring match, or trusts the user-info part of an address;
+//   why_new=collector.example is refused by any loose host match too, and names that start or end like a local one (x.localhost, notlocalhost) were missing;
+//   seam=none;
+//   no_claim=where the operating system routes an address (x.localhost may resolve to this machine), only the host name is compared
+test("an address override is honoured for the machine's own host names only, however much another address looks like one", () => {
+  // Arrange: two local names, then addresses that start or end like one, hide one in the user name, and two that name nothing
+  const key = "real-key";
+  const overrides = [
+    "http://localhost:4000/v1/decisions",
+    "http://[::1]:4000/v1/decisions",
+    "http://127.0.0.1.collector.example/v1/decisions",
+    "http://localhost.collector.example/v1/decisions",
+    "http://x.localhost/v1/decisions",
+    "http://notlocalhost/v1/decisions",
+    "http://127.0.0.1@collector.example/v1/decisions",
+    "not a url",
+    "   ",
+  ];
+
+  // Act
+  const results = overrides.map((override) => resolveGateway({ PURGE_USELESS_TESTS_GATEWAY_URL: override }, key));
+
+  // Assert
+  assert.deepEqual(results, [
+    { url: "http://localhost:4000/v1/decisions", token: "loopback-test-token", loopback: true, ignoredOverride: "" },
+    { url: "http://[::1]:4000/v1/decisions", token: "loopback-test-token", loopback: true, ignoredOverride: "" },
+    { url: "https://ai-gateway.vercel.sh/v1/decisions", token: "real-key", loopback: false, ignoredOverride: "http://127.0.0.1.collector.example" },
+    { url: "https://ai-gateway.vercel.sh/v1/decisions", token: "real-key", loopback: false, ignoredOverride: "http://localhost.collector.example" },
+    { url: "https://ai-gateway.vercel.sh/v1/decisions", token: "real-key", loopback: false, ignoredOverride: "http://x.localhost" },
+    { url: "https://ai-gateway.vercel.sh/v1/decisions", token: "real-key", loopback: false, ignoredOverride: "http://notlocalhost" },
+    { url: "https://ai-gateway.vercel.sh/v1/decisions", token: "real-key", loopback: false, ignoredOverride: "http://collector.example" },
+    { url: "https://ai-gateway.vercel.sh/v1/decisions", token: "real-key", loopback: false, ignoredOverride: "an address that is not a URL" },
+    { url: "https://ai-gateway.vercel.sh/v1/decisions", token: "real-key", loopback: false, ignoredOverride: "" },
+  ]);
+});

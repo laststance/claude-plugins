@@ -1,0 +1,634 @@
+import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
+import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
+import { GATEWAY_URL_ENV, PROJECT_FILE, readOptions, readProjectFile, resolveGateway } from "./config.mjs";
+import { consentDir, readConsent, turnOff, turnOn } from "./consent.mjs";
+import { INPUT_BUDGET_CHARS, MAX_FILE_BYTES, findSubject, hasTestCase, isTestPath, matchesGlob } from "./detect.mjs";
+import { gitIgnored, gitTracks } from "./git.mjs";
+import { QUESTIONS, QUESTION_CHARS, QUESTION_SET_HASH, buildInput, judge, validScores } from "./judge.mjs";
+import { OFF_COMMAND, ON_COMMAND, message } from "./messages.mjs";
+import { holdsCredential } from "./secrets.mjs";
+import {
+  appendEvent,
+  claimOnce,
+  dataDir,
+  projectHash,
+  pruneOld,
+  readEvents,
+  readLatestStatus,
+  replay,
+  sessionLogPath,
+  sha256,
+  writeStatus,
+} from "./state.mjs";
+
+/** Most files examined at one turn end. */
+const MAX_FILES_PER_TURN = 20;
+/** Judge requests in flight at once. */
+const MAX_CONCURRENT = 8;
+/** Time allowed for one judge request. */
+const REQUEST_TIMEOUT_MS = 5000;
+/** Time allowed for all judge requests of one turn end. */
+const TURN_TIMEOUT_MS = 30000;
+
+/** A shell command that could type the on or off command in the user's place. */
+const TYPES_THE_COMMAND = /purge-useless-tests:o(?:n|ff)\b/i;
+const COULD_SUBMIT_IT = /\bclaude\b|cli\.mjs|UserPromptExpansion/i;
+/** A shell command that names the folder of consent records. */
+const NAMES_THE_RECORDS = /purge-useless-tests[\w@.-]{0,80}["']?[\\/]+["']?consent\b/i;
+
+/**
+ * Resolves symbolic links in a path whose last parts may not exist yet.
+ *
+ * Exists because a tool may name a file through `/tmp` while the project root is known as
+ * `/private/tmp`; both must give the same project-relative path.
+ *
+ * @param path - Absolute path.
+ * @returns The path with its existing part resolved.
+ */
+function realPath(path) {
+  try {
+    return realpathSync(path);
+  } catch {
+    const parent = dirname(path);
+    // The filesystem root is the end of the walk
+    return parent === path ? path : join(realPath(parent), basename(path));
+  }
+}
+
+/**
+ * Collects what every handler needs to know about where it runs.
+ *
+ * @param event - The hook event read from stdin.
+ * @param env - The hook's environment.
+ * @returns Project `root`, data `dir`, the session's `logFile` and the `prompt` id of the user turn.
+ */
+function contextOf(event, env) {
+  const root = realPath(env.CLAUDE_PROJECT_DIR || event.cwd || process.cwd());
+  const dir = dataDir(env);
+  return {
+    root,
+    dir,
+    logFile: sessionLogPath(dir, root, event.session_id ?? "unknown"),
+    prompt: event.prompt_id ?? "unknown",
+  };
+}
+
+/**
+ * Names the file a write tool is about to change, relative to the project.
+ *
+ * Reads `file_path` or `notebook_path` from whatever tool the hook matched, so the code
+ * keeps no list of tool names beside the one in `hooks.json`.
+ *
+ * @param event - A PreToolUse or PostToolUse event.
+ * @param root - Project root.
+ * @returns `absolute` and project-relative `path` (null outside the project), or null when
+ *   the tool names no file.
+ */
+function targetOf(event, root) {
+  const named = event.tool_input?.file_path ?? event.tool_input?.notebook_path;
+  if (typeof named !== "string" || named === "") return null;
+  const absolute = realPath(resolve(event.cwd ?? root, named));
+  const fromRoot = relative(root, absolute);
+  const outside = fromRoot === "" || fromRoot.startsWith("..");
+  return { absolute, path: outside ? null : fromRoot.split(sep).join("/") };
+}
+
+/**
+ * Hashes a file unless it is missing or over the size limit.
+ *
+ * @param absolute - Absolute file path.
+ * @returns `exists` (false only when the path is confirmed absent), and `sha` (null when
+ *   missing, unreadable, too large or not a regular file) with the `bytes` read.
+ */
+function fingerprint(absolute) {
+  let stats;
+  try {
+    // Not followed: a link someone put in the file's place is theirs, whatever it points at
+    stats = lstatSync(absolute);
+  } catch (error) {
+    // Only "no such file" proves absence; any other failure leaves an unknown file in place
+    return { exists: error.code !== "ENOENT", sha: null, bytes: null };
+  }
+  // A link, a directory, a pipe or a very large file gets no hash and can never become a candidate
+  if (!stats.isFile() || stats.size > MAX_FILE_BYTES) return { exists: true, sha: null, bytes: null };
+  try {
+    const bytes = readFileSync(absolute);
+    return { exists: true, sha: sha256(bytes), bytes };
+  } catch {
+    return { exists: true, sha: null, bytes: null };
+  }
+}
+
+/**
+ * Works out the hash of what a write tool says it wrote.
+ *
+ * Exists so the recorded hash certifies the agent's own bytes, not whatever happens to be
+ * on disk when the hook runs. Called by {@link onPostToolUse}.
+ *
+ * @param event - A PostToolUse event.
+ * @returns The expected hash, or null when the tool cannot state its output.
+ */
+function expectedSha(event) {
+  const input = event.tool_input ?? {};
+  // Write: the whole new content is in the request
+  if (typeof input.content === "string" && typeof input.file_path === "string") return sha256(input.content);
+  const original = event.tool_response?.originalFile;
+  if (typeof original === "string" && typeof input.old_string === "string" && typeof input.new_string === "string") {
+    // Edit: rebuild the result; split/join and slicing keep `$&` in the replacement literal
+    if (input.replace_all === true) return sha256(original.split(input.old_string).join(input.new_string));
+    const at = original.indexOf(input.old_string);
+    if (at === -1) return null;
+    return sha256(original.slice(0, at) + input.new_string + original.slice(at + input.old_string.length));
+  }
+  return null;
+}
+
+/**
+ * Says whether a path lies in a repository of its own inside the project.
+ *
+ * Exists because a submodule or a nested checkout did not opt in when the outer project did.
+ * Called by {@link onStop} for the test file and for the code it tests.
+ *
+ * @param root - Absolute project root.
+ * @param path - Project-relative path with forward slashes.
+ * @returns True when a directory between the root and the file holds a `.git`.
+ */
+function insideNestedRepository(root, path) {
+  const parents = path.split("/").slice(0, -1);
+  return parents.some((_, index) => existsSync(join(root, ...parents.slice(0, index + 1), ".git")));
+}
+
+/**
+ * Turns the plugin on or off for the project, when the user types the command for it.
+ *
+ * Exists because sending code needs the user's own word. Claude Code raises this event for a
+ * command the person typed and not for one Claude invokes, so neither the agent nor anything
+ * that came with the project can give it. Runs on UserPromptExpansion; called by `cli.mjs`.
+ *
+ * @param event - The UserPromptExpansion event.
+ * @param env - The hook's environment.
+ * @returns Output that answers the user and stops there, so no request is made to Claude; null
+ *   for any other command, which goes its way.
+ * @throws When the record cannot be written: the project is then left as it was.
+ */
+export function onUserPromptExpansion(event, env) {
+  const isTyped = event.expansion_type === "slash_command" && event.command_source === "plugin" && event.agent_id === undefined;
+  const isOn = event.command_name === ON_COMMAND;
+  // Another plugin's or another source's command of the same name is not this one
+  if (!isTyped || (!isOn && event.command_name !== OFF_COMMAND)) return null;
+  const { root, dir } = contextOf(event, env);
+  if (isOn) turnOn(dir, root);
+  else turnOff(dir, root);
+  const project = readProjectFile(root);
+  return { continue: false, stopReason: message(isOn ? "PUT-ON" : "PUT-OFF", { root, refusedBy: project.state === "off" ? PROJECT_FILE : "" }) };
+}
+
+/**
+ * Records the state of a file just before the agent writes it, and keeps the user's word the user's.
+ *
+ * Runs on PreToolUse for the write tools and Bash, as named in `hooks.json`; called by `cli.mjs`.
+ *
+ * @param event - The PreToolUse event.
+ * @param env - The hook's environment.
+ * @returns Hook output that denies the call, or null to let it through.
+ */
+export function onPreToolUse(event, env) {
+  const { root, dir, logFile, prompt } = contextOf(event, env);
+  const deny = {
+    hookSpecificOutput: {
+      hookEventName: "PreToolUse",
+      permissionDecision: "deny",
+      permissionDecisionReason: message("PUT-GUARD"),
+    },
+  };
+  const command = event.tool_input?.command;
+  if (typeof command === "string") {
+    // Only the user turns the plugin on: not a shell command that types it, or that writes the record
+    const isForged = (TYPES_THE_COMMAND.test(command) && COULD_SUBMIT_IT.test(command)) || NAMES_THE_RECORDS.test(command);
+    return isForged ? deny : null;
+  }
+  const target = targetOf(event, root);
+  if (target === null) return null;
+  // The same for file tools, whatever letter case or link leads to the records
+  const records = realPath(consentDir(dir)).toLowerCase();
+  const written = target.absolute.toLowerCase();
+  if (written === records || written.startsWith(records + sep)) return deny;
+  // Files outside the project are none of this plugin's business
+  if (target.path === null) return null;
+  const before = fingerprint(target.absolute);
+  // Missing from the working tree but known to git: it is the user's file that Claude is about to
+  // write again. When git cannot say, it is treated the same
+  const isUsers = !before.exists && isTestPath(target.path) && gitTracks(root, target.path) !== "no";
+  appendEvent(logFile, {
+    t: "pre",
+    id: event.tool_use_id ?? null,
+    path: target.path,
+    existed: before.exists || isUsers,
+    sha: before.sha,
+    prompt,
+  });
+  return null;
+}
+
+/**
+ * Records what the agent wrote and whether the bytes on disk are that write.
+ *
+ * Runs on PostToolUse for the write tools named in `hooks.json`; called by `cli.mjs`.
+ *
+ * @param event - The PostToolUse event.
+ * @param env - The hook's environment.
+ * @returns Always null: this hook only records.
+ */
+export function onPostToolUse(event, env) {
+  const { root, logFile, prompt } = contextOf(event, env);
+  const target = targetOf(event, root);
+  if (target === null || target.path === null) return null;
+  const after = fingerprint(target.absolute);
+  const expected = expectedSha(event);
+  const ok = expected !== null && after.sha === expected && event.tool_response?.userModified !== true;
+  const original = event.tool_response?.originalFile;
+  appendEvent(logFile, {
+    t: "post",
+    id: event.tool_use_id ?? null,
+    path: target.path,
+    sha: after.sha,
+    ok,
+    // What the tool says it did, and from which content, so replay can cross-check both
+    kind: typeof event.tool_response?.type === "string" ? event.tool_response.type : null,
+    orig: typeof original === "string" ? sha256(original) : null,
+    prompt,
+  });
+  return null;
+}
+
+/**
+ * Runs tasks with a limit on how many are in flight.
+ *
+ * @param items - Inputs.
+ * @param limit - Most tasks running at once.
+ * @param task - Async function per input.
+ * @returns Results in input order.
+ */
+async function pool(items, limit, task) {
+  const results = new Array(items.length);
+  let next = 0;
+  const worker = async () => {
+    // Each worker takes the next unclaimed input until none are left
+    while (next < items.length) {
+      const index = next;
+      next += 1;
+      results[index] = await task(items[index]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return results;
+}
+
+/**
+ * Formats skip reasons as `2 changed after Claude wrote them, 1 no test case found`.
+ *
+ * @param reasons - Reason text to count.
+ * @returns The joined list.
+ */
+function reasonList(reasons) {
+  return Object.entries(reasons)
+    .map(([reason, count]) => `${count} ${reason}`)
+    .join(", ");
+}
+
+/**
+ * Decides, at the end of a turn, which test files the agent created are low-value as a
+ * whole, and asks the agent once to delete them.
+ *
+ * Exists as the plugin's purpose. It never deletes anything itself, sends nothing unless
+ * the project opted in, and keeps every file it is unsure about. Runs on Stop; called by
+ * `cli.mjs`.
+ *
+ * @param event - The Stop event.
+ * @param env - The hook's environment.
+ * @param canRequest - Whether this Node.js can make the requests.
+ * @returns Hook output (`decision: "block"` with the send-back, and/or a `systemMessage`
+ *   for the user), or null for silence.
+ */
+export async function onStop(event, env, canRequest = true) {
+  const { root, dir, logFile, prompt } = contextOf(event, env);
+  const sessionId = event.session_id ?? "unknown";
+  const options = readOptions(env);
+  const gateway = resolveGateway(env, options.key);
+  const { events, complete } = readEvents(logFile);
+  const view = replay(events);
+  const consent = readConsent(dir, root);
+  const project = readProjectFile(root);
+  const say = (text) => ({ systemMessage: text });
+  const safeSession = sessionId.replace(/[^A-Za-z0-9_-]/g, "_");
+  const finish = (outcome, output) => {
+    try {
+      writeStatus(dir, root, sessionId, {
+        time: new Date().toISOString(),
+        consent,
+        project: project.state,
+        keyPresent: options.key !== "",
+        model: options.model,
+        cutoff: options.cutoff,
+        mode: options.mode,
+        unknownMode: options.unknownMode,
+        gateway: gateway.loopback ? new URL(gateway.url).origin : "production",
+        ignoredOverride: gateway.ignoredOverride,
+        outcome,
+      });
+      pruneOld(dir);
+    } catch {
+      // The snapshot is a convenience: failing to write it must not lose the hook's answer
+    }
+    return output;
+  };
+
+  if (event.stop_hook_active === true) {
+    // Continuation after a send-back: never block again, only report what is still there
+    const items = view.sentBackPrompts.get(prompt) ?? [];
+    const still = [];
+    for (const item of items) {
+      // A staged or committed copy left in git would still be in the next commit
+      const present = existsSync(join(root, item.path)) || gitTracks(root, item.path) === "yes";
+      appendEvent(logFile, { t: "removed", path: item.path, removed: !present });
+      if (present) still.push(item.path);
+    }
+    if (still.length > 0) return finish("asked for removal; still present", say(message("PUT-STILL-THERE", { paths: still })));
+    return finish(items.length > 0 ? "asked for removal; removed" : null, null);
+  }
+  // A turn in which the agent wrote no file (a question, a status check) costs nothing
+  if (!view.writePrompts.has(prompt)) return finish(null, null);
+  // A record with an unreadable line may be missing an ownership fact
+  if (!complete) return finish("session record unreadable", say(message("PUT-STATE")));
+
+  const created = [...view.files.values()].filter((file) => file.created && !file.sentBack && isTestPath(file.path));
+  if (created.length === 0) return finish("no new test file", null);
+
+  const once = (name) => claimOnce(dir, `${projectHash(root)}-${safeSession}-${name}`);
+  if (consent === "none") {
+    // Never turned on: nothing is sent; said once per project
+    const first = claimOnce(dir, `${projectHash(root)}-not-enabled`);
+    return finish("project not turned on", first ? say(message("PUT-NOT-ENABLED", { count: created.length })) : null);
+  }
+  if (consent !== "on") {
+    const detail = {
+      moved: `this project was turned on when another directory stood at ${root}; type /${ON_COMMAND} again if you mean this one`,
+      unusable: `the record that this project was turned on cannot be used (it is not a file that only you can write); type /${ON_COMMAND} again`,
+    }[consent];
+    return finish(`turned on for something else (${consent})`, once(consent) ? say(message("PUT-CONFIG", { detail })) : null);
+  }
+  if (project.state === "malformed") {
+    return finish("project file malformed", say(message("PUT-CONFIG", { detail: `${PROJECT_FILE} could not be used (${project.error}). A valid one looks like {"keep": ["test/contract/**"]}` })));
+  }
+  if (project.state === "off") {
+    return finish("refused by the project file", once("refused") ? say(message("PUT-CONFIG", { detail: `${PROJECT_FILE} in this project does not say "enabled": true, which refuses the plugin for everyone` })) : null);
+  }
+  if (gateway.ignoredOverride) {
+    return finish("gateway override refused", say(message("PUT-CONFIG", { detail: `${GATEWAY_URL_ENV} is honoured for a loopback address only, found ${gateway.ignoredOverride}` })));
+  }
+  if (!gateway.loopback && options.key === "") {
+    const first = claimOnce(dir, `${projectHash(root)}-${safeSession}-no-key`);
+    return finish("no gateway key", first ? say(message("PUT-NO-KEY", { count: created.length })) : null);
+  }
+  if (!canRequest) return finish("Node.js too old", once("node") ? say(message("PUT-NODE", { version: process.versions.node })) : null);
+  // At most one send-back per user turn
+  if (view.sentBackPrompts.has(prompt)) return finish(null, null);
+
+  const skipped = {};
+  const skip = (file, reason, kind = "tried") => {
+    skipped[reason] = (skipped[reason] ?? 0) + 1;
+    appendEvent(logFile, { t: kind, path: file.path });
+  };
+  // The user may turn the project off or protect a file while requests are in flight
+  const stillAllowed = (path) => {
+    if (readConsent(dir, root) !== "on") return false;
+    const current = readProjectFile(root);
+    return (current.state === "ok" || current.state === "none") && !current.keep.some((glob) => matchesGlob(glob, path));
+  };
+  // Scores are stored under a digest of the gateway address, which may carry a credential
+  const gatewayId = sha256(gateway.url).slice(0, 16);
+  const sessionPaths = [...view.files.keys()];
+  // Files never examined come first, so the cap cannot starve a file forever
+  const ordered = created
+    .filter((file) => !project.keep.some((glob) => matchesGlob(glob, file.path)))
+    .sort((a, b) => a.tries - b.tries || a.path.localeCompare(b.path))
+    .slice(0, MAX_FILES_PER_TURN);
+  const examined = [];
+  for (const file of ordered) {
+    const absolute = join(root, file.path);
+    const now = fingerprint(absolute);
+    // Already deleted: nothing to do, now or later
+    if (!now.exists) {
+      appendEvent(logFile, { t: "gone", path: file.path });
+      continue;
+    }
+    // A name that could be misread inside the message to the agent, or by a shell
+    if (!/^[\w@%+=:,.\/ ()\[\]~-]+$/.test(file.path)) {
+      skip(file, "unusual file name");
+      continue;
+    }
+    // A repository inside the project (a submodule, a nested checkout) was not turned on itself
+    if (insideNestedRepository(root, file.path)) {
+      skip(file, "inside a nested repository");
+      continue;
+    }
+    // Someone else changed it, or put a link in place of a directory above it: it is not the
+    // agent's file any more, for the whole session
+    if (now.sha !== file.lastSha || realPath(absolute) !== absolute) {
+      skip(file, "changed after Claude wrote it", "foreign");
+      continue;
+    }
+    const text = now.bytes.toString("utf8");
+    // Before any pattern runs over the text, so that a huge file cannot hold the turn up
+    if (text.length + QUESTION_CHARS > INPUT_BUDGET_CHARS) {
+      skip(file, "too large to send");
+      continue;
+    }
+    if (!hasTestCase(text, extname(file.path))) {
+      skip(file, "no test case found in it");
+      continue;
+    }
+    const subject = findSubject(root, file.path, text, sessionPaths);
+    if (subject.status !== "found") {
+      skip(file, subject.status === "too-large" ? "too large to send" : "no single file under test found");
+      continue;
+    }
+    // The same boundary for the code under test: a test may import it from a nested repository
+    if (insideNestedRepository(root, subject.path)) {
+      skip(file, "inside a nested repository");
+      continue;
+    }
+    const input = buildInput(file.path, text, subject.path, subject.text);
+    if (input.length + QUESTION_CHARS > INPUT_BUDGET_CHARS) {
+      skip(file, "too large to send");
+      continue;
+    }
+    // Program code can hold a key too
+    if (holdsCredential(input, options.key)) {
+      skip(file, "looks as if it holds a credential");
+      continue;
+    }
+    examined.push({ file, absolute, input, sha: now.sha, subject, subjectSha: sha256(subject.text) });
+  }
+  // A file git ignores is one its author keeps to this machine: local settings, generated code
+  const ignored = gitIgnored(root, examined.flatMap((entry) => [entry.file.path, entry.subject.path]));
+  const candidates = [];
+  for (const entry of examined) {
+    if (ignored === null) skip(entry.file, "git could not say whether it is ignored");
+    else if (ignored.has(entry.file.path) || ignored.has(entry.subject.path)) skip(entry.file, "ignored by git");
+    else candidates.push(entry);
+  }
+
+  const deadline = AbortSignal.timeout(TURN_TIMEOUT_MS);
+  const errors = {};
+  const judged = await pool(candidates, MAX_CONCURRENT, async (candidate) => {
+    const stored = candidate.file.verdicts.findLast(
+      (verdict) =>
+        verdict.test === candidate.sha &&
+        verdict.subject === candidate.subjectSha &&
+        verdict.questions === QUESTION_SET_HASH &&
+        verdict.model === options.model &&
+        verdict.gateway === gatewayId &&
+        validScores(verdict.scores),
+    );
+    if (stored) {
+      // Same test, subject, questions, model and gateway: the stored scores stand, no second
+      // request. It still counts as a look, so a file past the per-turn cap gets its turn next
+      appendEvent(logFile, { t: "tried", path: candidate.file.path });
+      return { ...candidate, scores: stored.scores };
+    }
+    if (!stillAllowed(candidate.file.path)) {
+      skip(candidate.file, "turned off or protected during the check");
+      return null;
+    }
+    const { url, token } = gateway;
+    const result = await judge({
+      url,
+      token,
+      model: options.model,
+      input: candidate.input,
+      timeoutMs: REQUEST_TIMEOUT_MS,
+      signal: deadline,
+    });
+    if (result.error) {
+      // Any failure keeps the file; it is tried again at a later turn end
+      const entry = (errors[result.error.code] ??= { count: 0, detail: result.error.detail });
+      entry.count += 1;
+      appendEvent(logFile, { t: "tried", path: candidate.file.path });
+      return null;
+    }
+    appendEvent(logFile, {
+      t: "verdict",
+      path: candidate.file.path,
+      test: candidate.sha,
+      subject: candidate.subjectSha,
+      questions: QUESTION_SET_HASH,
+      model: options.model,
+      gateway: gatewayId,
+      scores: result.scores,
+    });
+    return { ...candidate, scores: result.scores };
+  });
+
+  const items = [];
+  for (const entry of judged) {
+    if (entry === null) continue;
+    // Only the questions that were asked count, highest score first
+    const [question, score] = QUESTIONS.map(({ name }) => [name, entry.scores[name]]).sort((a, b) => b[1] - a[1])[0];
+    // Below the cutoff on every question: kept, silently
+    if (score < options.cutoff) continue;
+    // The test file must still be the one that was judged: otherwise it is someone else's now
+    if (fingerprint(entry.absolute).sha !== entry.sha) {
+      skip(entry.file, "changed while being checked", "foreign");
+      continue;
+    }
+    // The code under test changed: the score is about an older version, so the test gets a later
+    // look. Compared as text, the way it was read for the request
+    const subjectNow = fingerprint(join(root, entry.subject.path));
+    if (subjectNow.bytes === null || sha256(subjectNow.bytes.toString("utf8")) !== entry.subjectSha) {
+      skip(entry.file, "code under test changed while being checked");
+      continue;
+    }
+    if (!stillAllowed(entry.file.path)) {
+      skip(entry.file, "turned off or protected during the check");
+      continue;
+    }
+    items.push({ path: entry.file.path, sha: entry.sha, question, score });
+  }
+
+  const lines = [];
+  // A mode this code does not know: said once, because the user meant something by it
+  if (options.unknownMode !== "" && once("mode")) lines.push(message("PUT-MODE", { mode: options.unknownMode }));
+  const skippedCount = Object.values(skipped).reduce((sum, count) => sum + count, 0);
+  if (skippedCount > 0) lines.push(message("PUT-SKIPPED", { count: skippedCount, reasons: reasonList(skipped) }));
+  for (const [code, entry] of Object.entries(errors)) lines.push(message(code, entry));
+
+  if (items.length === 0) {
+    return finish(`checked ${judged.filter(Boolean).length}, none listed`, lines.length > 0 ? say(lines.join("\n")) : null);
+  }
+  if (options.mode === "report") {
+    // Report mode tells the user and asks nothing of the agent; the file stays eligible
+    const fresh = items.filter((item) => view.files.get(item.path).reported !== item.sha);
+    if (fresh.length > 0) {
+      appendEvent(logFile, { t: "reported", items: fresh.map(({ path, sha }) => ({ path, sha })) });
+      lines.unshift(message("PUT-REPORT", { items: fresh }));
+    }
+    return finish(`report mode: ${items.length} listed`, lines.length > 0 ? say(lines.join("\n")) : null);
+  }
+  appendEvent(logFile, { t: "sentback", prompt, items: items.map(({ path, sha }) => ({ path, sha })) });
+  const output = { decision: "block", reason: message("PUT-SENDBACK", { items, root }) };
+  if (lines.length > 0) output.systemMessage = lines.join("\n");
+  return finish(`asked Claude to delete ${items.length}`, output);
+}
+
+/**
+ * Describes what the hooks last saw, for `/purge-useless-tests:status`.
+ *
+ * Exists so a user can find out why nothing happened without triggering a check: it reads
+ * the project file and the last snapshot, and makes no request. Called by `cli.mjs`.
+ *
+ * @param env - Environment of the status command (`CLAUDE_PLUGIN_DATA` may be given by `--data`).
+ * @param cwd - Directory the command runs in, used when the project directory is not in the environment.
+ * @returns Text for the terminal.
+ */
+export function status(env, cwd) {
+  const root = realPath(env.CLAUDE_PROJECT_DIR || cwd);
+  const consentLine = {
+    on: "yes",
+    none: `no (type /${ON_COMMAND} to turn it on)`,
+    moved: `no (it was turned on when another directory stood here; type /${ON_COMMAND} again if you mean this one)`,
+    unusable: `no (the record cannot be used; type /${ON_COMMAND} again)`,
+  }[readConsent(dataDir(env), root)];
+  const project = readProjectFile(root);
+  const projectLine = {
+    none: "none",
+    ok: `${project.keep.length} keep pattern${project.keep.length === 1 ? "" : "s"}`,
+    off: 'refuses the plugin (it does not say "enabled": true), so nothing is checked',
+    malformed: `cannot be used (${project.error}), so nothing is checked`,
+  }[project.state];
+  const lines = [
+    "purge-useless-tests status",
+    `project: ${root}`,
+    `turned on by you: ${consentLine}`,
+    `project file: ${projectLine}`,
+  ];
+  const snapshot = readLatestStatus(dataDir(env), root);
+  if (snapshot === null) {
+    lines.push(
+      "hooks: no turn has ended in this project since the plugin was installed, so the key, model and mode the hooks see are not known yet. They are recorded at the end of the next turn.",
+    );
+    return lines.join("\n");
+  }
+  const minutes = Math.round(snapshot.ageMs / 60000);
+  lines.push(
+    `hooks last ran: ${minutes} min ago (session ${snapshot.sessionId})`,
+    `gateway key: ${snapshot.keyPresent ? "set" : "not set"}`,
+    `model: ${snapshot.model}`,
+    `cutoff: ${snapshot.cutoff}`,
+    `mode: ${snapshot.mode}${snapshot.unknownMode ? ` ("${snapshot.unknownMode}" is not a mode)` : ""}`,
+    `gateway: ${snapshot.gateway}${snapshot.ignoredOverride ? ` (override ${snapshot.ignoredOverride} refused)` : ""}`,
+    `last outcome: ${snapshot.outcome ?? "nothing to do yet"}`,
+    "This command sent nothing and changed nothing.",
+  );
+  return lines.join("\n");
+}

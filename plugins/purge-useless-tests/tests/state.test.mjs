@@ -1,0 +1,310 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { appendEvent, claimOnce, pruneOld, readEvents, replay, sha256 } from "../lib/state.mjs";
+
+const A = "a".repeat(64);
+const B = "b".repeat(64);
+
+test("a file the agent alone created and wrote is a candidate", () => {
+  // Arrange
+  const events = [
+    { t: "pre", id: "t1", path: "src/a.test.ts", existed: false, sha: null, prompt: "p1" },
+    { t: "post", id: "t1", path: "src/a.test.ts", sha: A, ok: true, kind: "create", prompt: "p1" },
+  ];
+
+  // Act
+  const view = replay(events);
+
+  // Assert
+  assert.equal(view.files.get("src/a.test.ts").created, true);
+  assert.equal(view.files.get("src/a.test.ts").lastSha, A);
+  assert.deepEqual([...view.writePrompts], ["p1"]);
+});
+
+test("a file that existed before the agent's first write is never a candidate, even after it is removed and recreated", () => {
+  // Arrange
+  const events = [
+    { t: "pre", id: "t1", path: "src/a.test.ts", existed: true, sha: A, prompt: "p1" },
+    { t: "post", id: "t1", path: "src/a.test.ts", sha: B, ok: true, kind: "create", prompt: "p1" },
+    { t: "pre", id: "t2", path: "src/a.test.ts", existed: false, sha: null, prompt: "p2" },
+    { t: "post", id: "t2", path: "src/a.test.ts", sha: A, ok: true, kind: "create", prompt: "p2" },
+  ];
+
+  // Act
+  const view = replay(events);
+
+  // Assert
+  assert.equal(view.files.get("src/a.test.ts").created, false);
+});
+
+test("a failed agent write followed by a file a person created does not count as created by the agent", () => {
+  // Arrange: the first write never finished; a person made the file; the agent then edited it
+  const events = [
+    { t: "pre", id: "t1", path: "src/a.test.ts", existed: false, sha: null, prompt: "p1" },
+    { t: "pre", id: "t2", path: "src/a.test.ts", existed: true, sha: A, prompt: "p1" },
+    { t: "post", id: "t2", path: "src/a.test.ts", sha: B, ok: true, kind: "create", prompt: "p1" },
+  ];
+
+  // Act
+  const view = replay(events);
+
+  // Assert
+  assert.equal(view.files.get("src/a.test.ts").created, false);
+});
+
+test("a file someone else changed between two agent writes is never a candidate", () => {
+  // Arrange: the second write starts from content the agent did not write
+  const events = [
+    { t: "pre", id: "t1", path: "src/a.test.ts", existed: false, sha: null, prompt: "p1" },
+    { t: "post", id: "t1", path: "src/a.test.ts", sha: A, ok: true, kind: "create", prompt: "p1" },
+    { t: "pre", id: "t2", path: "src/a.test.ts", existed: true, sha: "c".repeat(64), prompt: "p1" },
+    { t: "post", id: "t2", path: "src/a.test.ts", sha: B, ok: true, kind: "create", prompt: "p1" },
+  ];
+
+  // Act
+  const view = replay(events);
+
+  // Assert
+  assert.equal(view.files.get("src/a.test.ts").foreign, true);
+  assert.equal(view.files.get("src/a.test.ts").created, false);
+});
+
+test("a write whose bytes on disk are not what the tool wrote is never a candidate", () => {
+  // Arrange
+  const events = [
+    { t: "pre", id: "t1", path: "src/a.test.ts", existed: false, sha: null, prompt: "p1" },
+    { t: "post", id: "t1", path: "src/a.test.ts", sha: A, ok: false, kind: "create", prompt: "p1" },
+  ];
+
+  // Act
+  const view = replay(events);
+
+  // Assert
+  assert.equal(view.files.get("src/a.test.ts").created, false);
+});
+
+test("a file that was sent back once is marked so it is never sent back again", () => {
+  // Arrange
+  const events = [
+    { t: "pre", id: "t1", path: "src/a.test.ts", existed: false, sha: null, prompt: "p1" },
+    { t: "post", id: "t1", path: "src/a.test.ts", sha: A, ok: true, kind: "create", prompt: "p1" },
+    { t: "sentback", prompt: "p1", items: [{ path: "src/a.test.ts", sha: A }] },
+  ];
+
+  // Act
+  const view = replay(events);
+
+  // Assert
+  assert.equal(view.files.get("src/a.test.ts").sentBack, true);
+  assert.deepEqual(view.sentBackPrompts.get("p1"), [{ path: "src/a.test.ts", sha: A }]);
+});
+
+test("twenty hooks appending at the same time lose no record", async () => {
+  // Arrange
+  const file = join(mkdtempSync(join(tmpdir(), "put-state-")), "sessions", "log.jsonl");
+  const script = `import { appendEvent } from ${JSON.stringify(new URL("../lib/state.mjs", import.meta.url).href)}; appendEvent(process.argv[1], { t: "tried", path: process.argv[2] });`;
+
+  // Act
+  await Promise.all(
+    Array.from({ length: 20 }, (_, index) =>
+      new Promise((resolve) => spawn(process.execPath, ["--input-type=module", "-e", script, file, `f${index}.test.ts`]).on("exit", resolve)),
+    ),
+  );
+  const { events, complete } = readEvents(file);
+
+  // Assert
+  assert.equal(events.length, 20);
+  assert.equal(complete, true);
+  assert.equal(new Set(events.map((event) => event.path)).size, 20);
+});
+
+test("a truncated line does not swallow the next record, and marks the session unreadable", () => {
+  // Arrange: a record cut off mid-line, then a normal append
+  const file = join(mkdtempSync(join(tmpdir(), "put-state-")), "log.jsonl");
+  appendFileSync(file, '\n{"v":1,"t":"pre","id":"t1","pa');
+  appendEvent(file, { t: "tried", path: "src/b.test.ts" });
+
+  // Act
+  const { events, complete } = readEvents(file);
+
+  // Assert
+  assert.deepEqual(events.map(({ t, path }) => ({ t, path })), [{ t: "tried", path: "src/b.test.ts" }]);
+  assert.equal(complete, false);
+});
+
+test("a record written by another version marks the session unreadable", () => {
+  // Arrange
+  const file = join(mkdtempSync(join(tmpdir(), "put-state-")), "log.jsonl");
+  appendFileSync(file, '\n{"v":2,"at":1,"t":"foreign","path":"src/a.test.ts"}\n');
+
+  // Act
+  const { events, complete } = readEvents(file);
+
+  // Assert
+  assert.deepEqual(events, []);
+  assert.equal(complete, false);
+});
+
+test("the event log never holds file contents", () => {
+  // Arrange
+  const file = join(mkdtempSync(join(tmpdir(), "put-state-")), "log.jsonl");
+
+  // Act
+  appendEvent(file, { t: "post", id: "t1", path: "src/a.test.ts", sha: sha256("secret body"), ok: true, kind: "create", prompt: "p1" });
+
+  // Assert
+  assert.equal(readFileSync(file, "utf8").includes("secret body"), false);
+});
+
+test("a once-only notice is granted to the first caller only", () => {
+  // Arrange
+  const dir = mkdtempSync(join(tmpdir(), "put-state-"));
+
+  // Act
+  const first = claimOnce(dir, "abc-not-enabled");
+  const second = claimOnce(dir, "abc-not-enabled");
+
+  // Assert
+  assert.equal(first, true);
+  assert.equal(second, false);
+});
+
+test("a record that lacks a field it needs marks the session unreadable instead of being read as a fact", () => {
+  // Arrange: a start-of-write record without "existed", which must not read as "the file did not exist"
+  const file = join(mkdtempSync(join(tmpdir(), "put-state-")), "log.jsonl");
+  appendFileSync(file, '\n{"v":1,"at":1,"t":"pre","id":"t1","path":"src/a.test.ts","sha":null,"prompt":"p1"}\n');
+
+  // Act
+  const { events, complete } = readEvents(file);
+
+  // Assert
+  assert.deepEqual(events, []);
+  assert.equal(complete, false);
+});
+
+test("a file with a later write whose result is still unknown is not a candidate", () => {
+  // Arrange: created and verified, then an edit that started and never reported back
+  const events = [
+    { t: "pre", id: "t1", path: "src/a.test.ts", existed: false, sha: null, prompt: "p1" },
+    { t: "post", id: "t1", path: "src/a.test.ts", sha: A, ok: true, kind: "create", prompt: "p1" },
+    { t: "pre", id: "t2", path: "src/a.test.ts", existed: true, sha: A, prompt: "p1" },
+  ];
+
+  // Act
+  const view = replay(events);
+
+  // Assert
+  assert.equal(view.files.get("src/a.test.ts").created, false);
+});
+
+test("a first write the tool reports as an update of an existing file is not a creation by the agent", () => {
+  // Arrange: a person created the file between the hook's look and the tool's write
+  const events = [
+    { t: "pre", id: "t1", path: "src/a.test.ts", existed: false, sha: null, prompt: "p1" },
+    { t: "post", id: "t1", path: "src/a.test.ts", sha: A, ok: true, kind: "update", prompt: "p1" },
+  ];
+
+  // Act
+  const view = replay(events);
+
+  // Assert
+  assert.equal(view.files.get("src/a.test.ts").created, false);
+});
+
+test("an edit that started from content other than what was on disk makes the file someone else's", () => {
+  // Arrange: the tool's own record of the original content differs from the hash seen before the write
+  const events = [
+    { t: "pre", id: "t1", path: "src/a.test.ts", existed: false, sha: null, prompt: "p1" },
+    { t: "post", id: "t1", path: "src/a.test.ts", sha: A, ok: true, kind: "create", prompt: "p1" },
+    { t: "pre", id: "t2", path: "src/a.test.ts", existed: true, sha: A, prompt: "p1" },
+    { t: "post", id: "t2", path: "src/a.test.ts", sha: B, ok: true, kind: "update", orig: "c".repeat(64), prompt: "p1" },
+  ];
+
+  // Act
+  const view = replay(events);
+
+  // Assert
+  assert.equal(view.files.get("src/a.test.ts").created, false);
+});
+
+test("a file seen changed by someone else at turn end stays theirs even if the old content returns", () => {
+  // Arrange
+  const events = [
+    { t: "pre", id: "t1", path: "src/a.test.ts", existed: false, sha: null, prompt: "p1" },
+    { t: "post", id: "t1", path: "src/a.test.ts", sha: A, ok: true, kind: "create", prompt: "p1" },
+    { t: "foreign", path: "src/a.test.ts" },
+  ];
+
+  // Act
+  const view = replay(events);
+
+  // Assert
+  assert.equal(view.files.get("src/a.test.ts").created, false);
+});
+
+test("a record of a kind this version does not write marks the session unreadable", () => {
+  // Arrange: a kind of record an earlier version wrote
+  const file = join(mkdtempSync(join(tmpdir(), "put-state-")), "log.jsonl");
+  appendFileSync(file, '\n{"v":1,"at":1,"t":"start","source":"resume"}\n');
+
+  // Act
+  const { events, complete } = readEvents(file);
+
+  // Assert
+  assert.deepEqual(events, []);
+  assert.equal(complete, false);
+});
+
+test("a later write that began without a tool-use id and never reported back leaves the file out", () => {
+  // Arrange: created and verified, then an edit whose start carries no id and whose result never came
+  const events = [
+    { t: "pre", id: "t1", path: "src/a.test.ts", existed: false, sha: null, prompt: "p1" },
+    { t: "post", id: "t1", path: "src/a.test.ts", sha: A, ok: true, kind: "create", prompt: "p1" },
+    { t: "pre", id: null, path: "src/a.test.ts", existed: true, sha: A, prompt: "p1" },
+  ];
+
+  // Act
+  const view = replay(events);
+
+  // Assert
+  assert.equal(view.files.get("src/a.test.ts").created, false);
+});
+
+// Generated by /gstack-ship coverage audit
+// Value: protects=the clean-up deletes session logs, status snapshots and markers older than 14 days, at most 20 per call, and keeps newer ones;
+//   fails_when=the age limit or the cap of 20 moves, a folder is left out of the clean-up, or a record younger than 14 days is deleted;
+//   why_new=every other test writes fresh files only, so the deletion lines of pruneOld run in none (it is exported and called by onStop);
+//   seam=none;
+//   no_claim=that onStop calls pruneOld at turn end (nothing checks the call) and file systems with coarse modification times (files are back-dated by whole days)
+test("the clean-up deletes records older than 14 days, at most 20 per call, and keeps newer ones", () => {
+  // Arrange: 25 session logs, a status snapshot and a marker 15 days old, and one file 13 days old in each of the three folders
+  const dir = mkdtempSync(join(tmpdir(), "put-state-"));
+  const daysAgo = (days) => new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+  const put = (folder, name, days) => {
+    mkdirSync(join(dir, folder), { recursive: true });
+    writeFileSync(join(dir, folder, name), "");
+    utimesSync(join(dir, folder, name), daysAgo(days), daysAgo(days));
+  };
+  for (let index = 1; index <= 25; index += 1) put("sessions", `old-${index}.jsonl`, 15);
+  put("sessions", "fresh.jsonl", 13);
+  put("status", "old.json", 15);
+  put("status", "fresh.json", 13);
+  put("markers", "old", 15);
+  put("markers", "fresh", 13);
+
+  // Act: one call stops at the cap inside the session logs; the next one finishes the rest
+  const first = pruneOld(dir);
+  const leftAfterFirst = ["sessions", "status", "markers"].map((folder) => readdirSync(join(dir, folder)).length);
+  const second = pruneOld(dir);
+  const leftAfterSecond = ["sessions", "status", "markers"].map((folder) => readdirSync(join(dir, folder)));
+
+  // Assert
+  assert.equal(first, 20);
+  assert.deepEqual(leftAfterFirst, [6, 2, 2]);
+  assert.equal(second, 7);
+  assert.deepEqual(leftAfterSecond, [["fresh.jsonl"], ["fresh.json"], ["fresh"]]);
+});
