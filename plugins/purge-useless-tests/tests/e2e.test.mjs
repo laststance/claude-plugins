@@ -1615,6 +1615,112 @@ test("a turn end that finds a fresh lock of its session checks nothing and leave
   assert.equal(existsSync(lockOf(abandoned)), false);
 });
 
+test("a file kept for a reason that will not change is named once, and again when its content changes", async (t) => {
+  // Arrange: a test with a test case and no file under test, kept at three turn ends; its content changes before the last
+  const gateway = await startGateway();
+  t.after(gateway.close);
+  const world = setup();
+  const env = { PURGE_USELESS_TESTS_GATEWAY_URL: gateway.url };
+  await agentWrites(world, "src/orphan.test.ts", "test('x', () => {});\n");
+
+  // Act
+  const first = await turnEnds(world, env);
+  await agentWrites(world, "src/clamp.ts", CLAMP, { prompt: "p2" });
+  const second = await turnEnds(world, env, { prompt: "p2" });
+  await agentWrites(world, "src/orphan.test.ts", "test('y', () => {});\n", { prompt: "p3" });
+  const third = await turnEnds(world, env, { prompt: "p3" });
+
+  // Assert
+  const note = /^purge-useless-tests \(PUT-SKIPPED\): 1 new test file kept without checking \(1 no single file under test found\)\./;
+  assert.match(first.output.systemMessage, note);
+  assert.equal(second.output, null);
+  assert.match(third.output.systemMessage, note);
+  assert.equal(gateway.requests.length, 0);
+});
+
+test("a write the user refused at the permission prompt, whose start was recorded and whose result never came, does not make the file ineligible", async (t) => {
+  // Arrange: Claude's first attempt reached PreToolUse and was refused; the second was approved
+  const gateway = await startGateway();
+  t.after(gateway.close);
+  const world = setup();
+  const env = { PURGE_USELESS_TESTS_GATEWAY_URL: gateway.url };
+  const tool_input = { file_path: join(world.root, "src/isBoolean.test.ts"), content: IS_BOOLEAN_TEST };
+  await agentWrites(world, "src/isBoolean.ts", IS_BOOLEAN);
+  await hook(world, { hook_event_name: "PreToolUse", tool_name: "Write", tool_use_id: "toolu_refused", prompt_id: "p1", tool_input }, env);
+  await agentWrites(world, "src/isBoolean.test.ts", IS_BOOLEAN_TEST);
+
+  // Act
+  const result = await turnEnds(world, env);
+
+  // Assert
+  assert.equal(result.output.decision, "block");
+  assert.equal(gateway.requests.length, 1);
+});
+
+test("a file whose earlier write never finished, and that was not as it had been when the next write began, is kept and the user is told once", async (t) => {
+  // Arrange: the first attempt was refused; a person then made the file; Claude wrote over it
+  const gateway = await startGateway();
+  t.after(gateway.close);
+  const world = setup();
+  const env = { PURGE_USELESS_TESTS_GATEWAY_URL: gateway.url };
+  const file = join(world.root, "src/isBoolean.test.ts");
+  await agentWrites(world, "src/isBoolean.ts", IS_BOOLEAN);
+  await hook(world, { hook_event_name: "PreToolUse", tool_name: "Write", tool_use_id: "toolu_refused", prompt_id: "p1", tool_input: { file_path: file, content: IS_BOOLEAN_TEST } }, env);
+  writeFileSync(file, "// a person's draft\n");
+  await agentWrites(world, "src/isBoolean.test.ts", IS_BOOLEAN_TEST);
+
+  // Act
+  const first = await turnEnds(world, env);
+  await agentWrites(world, "src/clamp.ts", CLAMP, { prompt: "p2" });
+  const second = await turnEnds(world, env, { prompt: "p2" });
+
+  // Assert
+  assert.match(first.output.systemMessage, /^purge-useless-tests \(PUT-SKIPPED\): 1 new test file kept without checking \(1 an earlier write did not finish\)\./);
+  assert.equal(second.output, null);
+  assert.equal(gateway.requests.length, 0);
+});
+
+test("a write the user refused, which left no file, is not counted as a new test file that the plugin did not check", async () => {
+  // Arrange: the project is not turned on; one write went through and one test file was refused and never written
+  const world = setup({ on: false });
+  await agentWrites(world, "src/clamp.ts", CLAMP);
+  const tool_input = { file_path: join(world.root, "src/never.test.ts"), content: CLAMP_TEST };
+  await hook(world, { hook_event_name: "PreToolUse", tool_name: "Write", tool_use_id: "toolu_refused", prompt_id: "p1", tool_input });
+
+  // Act
+  const result = await turnEnds(world, {});
+
+  // Assert
+  assert.equal(result.output, null);
+});
+
+test("a write that failed is recorded as failed, and a refused one that left no file is not named at all", async (t) => {
+  // Arrange: an Edit that failed after its start was recorded, and a write that was refused and never repeated
+  const gateway = await startGateway();
+  t.after(gateway.close);
+  const world = setup();
+  const env = { PURGE_USELESS_TESTS_GATEWAY_URL: gateway.url };
+  await agentWrites(world, "src/clamp.ts", CLAMP);
+  await agentWrites(world, "src/clamp.test.ts", CLAMP_TEST);
+  const file = join(world.root, "src/clamp.test.ts");
+  const edit = { file_path: file, old_string: "clamps above", new_string: "clamps over" };
+  const refused = { file_path: join(world.root, "src/never.test.ts"), content: CLAMP_TEST };
+  await hook(world, { hook_event_name: "PreToolUse", tool_name: "Edit", tool_use_id: "toolu_failing", prompt_id: "p1", tool_input: edit }, env);
+  await hook(world, { hook_event_name: "PreToolUse", tool_name: "Write", tool_use_id: "toolu_refused", prompt_id: "p1", tool_input: refused }, env);
+
+  // Act
+  const failure = await hook(world, { hook_event_name: "PostToolUseFailure", tool_name: "Edit", tool_use_id: "toolu_failing", prompt_id: "p1", tool_input: edit, error: "the tool failed" }, env);
+  const result = await turnEnds(world, env);
+  const sessions = join(world.data, "sessions");
+  const record = readFileSync(join(sessions, readdirSync(sessions)[0]), "utf8");
+
+  // Assert
+  assert.equal(failure.output, null);
+  assert.equal(record.includes('"t":"failed","id":"toolu_failing","path":"src/clamp.test.ts"'), true);
+  assert.equal(result.output, null);
+  assert.equal(gateway.requests.length, 1);
+});
+
 test("a test file written after another plugin's Stop hook continued the turn is judged when the turn ends again, and sent back once", async (t) => {
   // Arrange: the first turn end finds nothing to list; another plugin's Stop hook then makes Claude go on, and Claude writes a trivial test
   const gateway = await startGateway();

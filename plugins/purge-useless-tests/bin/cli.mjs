@@ -2,8 +2,8 @@
 /**
  * Entry script of the purge-useless-tests plugin.
  *
- * `cli.mjs hook` is run by Claude Code for UserPromptExpansion, PreToolUse, PostToolUse and Stop
- * with the event as JSON on stdin; `cli.mjs status --data <dir> [--project <dir>]` is run by the
+ * `cli.mjs hook` is run by Claude Code for UserPromptExpansion, PreToolUse, PostToolUse,
+ * PostToolUseFailure and Stop with the event as JSON on stdin; `cli.mjs status --data <dir> [--project <dir>]` is run by the
  * status command. A hook never fails the session: every error becomes one PUT-INTERNAL line and
  * exit code 0. The status command and a wrong command fail with a non-zero exit code.
  */
@@ -37,6 +37,7 @@ const STAGE_OF_EVENT = {
   UserPromptExpansion: "while turning the plugin on or off",
   PreToolUse: "while recording a file write",
   PostToolUse: "while recording a file write",
+  PostToolUseFailure: "while recording a file write",
   Stop: "while checking the turn end",
 };
 
@@ -91,14 +92,20 @@ try {
       console.log(status(env, process.cwd()));
     }
   } else if (command === "hook") {
-    const { onUserPromptExpansion, onPreToolUse, onPostToolUse, onStop } = await import("../lib/hooks.mjs");
+    const { onUserPromptExpansion, onPreToolUse, onPostToolUse, onPostToolUseFailure, onStop } = await import("../lib/hooks.mjs");
     let input = "";
     // Decode as one stream: a character split across two chunks must stay one character
     process.stdin.setEncoding("utf8");
     for await (const chunk of process.stdin) input += chunk;
     const event = JSON.parse(input);
     eventName = typeof event?.hook_event_name === "string" ? event.hook_event_name : "";
-    const handlers = { UserPromptExpansion: onUserPromptExpansion, PreToolUse: onPreToolUse, PostToolUse: onPostToolUse, Stop: onStop };
+    const handlers = {
+      UserPromptExpansion: onUserPromptExpansion,
+      PreToolUse: onPreToolUse,
+      PostToolUse: onPostToolUse,
+      PostToolUseFailure: onPostToolUseFailure,
+      Stop: onStop,
+    };
     const handler = handlers[event.hook_event_name];
     // An event this plugin did not ask for is ignored
     if (handler) emit(await handler(event, process.env, canRequest));

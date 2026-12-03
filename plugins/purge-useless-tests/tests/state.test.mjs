@@ -123,6 +123,67 @@ test("a file that was sent back once is marked so it is never sent back again", 
   assert.deepEqual(view.sentBackPrompts.get("p1"), [{ path: "src/a.test.ts", sha: A }]);
 });
 
+test("a start that never got its result is closed by a later start that finds the file as it was, and the file stays a candidate", () => {
+  // Arrange: the user refused the first write at the permission prompt, then Claude wrote the same path again
+  const events = [
+    { t: "pre", id: "t1", path: "src/a.test.ts", existed: false, sha: null, prompt: "p1" },
+    { t: "pre", id: "t2", path: "src/a.test.ts", existed: false, sha: null, prompt: "p1" },
+    { t: "post", id: "t2", path: "src/a.test.ts", sha: A, ok: true, kind: "create", prompt: "p1" },
+  ];
+
+  // Act
+  const file = replay(events).files.get("src/a.test.ts");
+
+  // Assert
+  assert.equal(file.created, true);
+  assert.equal(file.unfinished, false);
+});
+
+test("a start that never got its result and a later start that finds the file changed leave it out, marked as an unfinished write", () => {
+  // Arrange: the first write never reported back, and by the second one a person had made the file
+  const events = [
+    { t: "pre", id: "t1", path: "src/a.test.ts", existed: false, sha: null, prompt: "p1" },
+    { t: "pre", id: "t2", path: "src/a.test.ts", existed: true, sha: A, prompt: "p1" },
+    { t: "post", id: "t2", path: "src/a.test.ts", sha: B, ok: true, kind: "create", prompt: "p1" },
+  ];
+
+  // Act
+  const file = replay(events).files.get("src/a.test.ts");
+
+  // Assert
+  assert.equal(file.created, false);
+  assert.equal(file.unfinished, true);
+});
+
+test("a write that is still open at the end of the record is an unfinished one, and a write the tool reported as failed is closed", () => {
+  // Arrange: one write with no result at all, one that failed under its own id, one whose id the failure does not name
+  const open = [{ t: "pre", id: "t1", path: "src/a.test.ts", existed: false, sha: null, prompt: "p1" }];
+  const failed = [...open, { t: "failed", id: "t1", path: "src/a.test.ts" }];
+  const other = [...open, { t: "failed", id: "t9", path: "src/a.test.ts" }];
+
+  // Act
+  const files = [open, failed, other].map((events) => replay(events).files.get("src/a.test.ts"));
+
+  // Assert
+  assert.deepEqual(files.map(({ pending, unfinished }) => [pending, unfinished]), [[true, true], [false, false], [true, true]]);
+});
+
+test("a skip is remembered with its reason and the content it was about, and only those", () => {
+  // Arrange
+  const events = [
+    { t: "tried", path: "src/a.test.ts", reason: "no test case found in it", sha: A },
+    { t: "tried", path: "src/a.test.ts" },
+    { t: "tried", path: "src/a.test.ts", reason: "unusual file name", sha: null },
+  ];
+
+  // Act
+  const file = replay(events).files.get("src/a.test.ts");
+
+  // Assert
+  assert.deepEqual([...file.skips], [`no test case found in it\u0000${A}`, "unusual file name\u0000"]);
+  assert.equal(file.tries, 3);
+});
+
 test("twenty hooks appending at the same time lose no record", async () => {
   // Arrange
   const file = join(mkdtempSync(join(tmpdir(), "put-state-")), "sessions", "log.jsonl");

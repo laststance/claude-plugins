@@ -32,6 +32,22 @@ const MAX_CONCURRENT = 8;
 const REQUEST_TIMEOUT_MS = 5000;
 /** Time allowed for all judge requests of one turn end. */
 const TURN_TIMEOUT_MS = 30000;
+/**
+ * Reasons for keeping a file that stay true of the same bytes. A file kept for one of them is named
+ * in `PUT-SKIPPED` once per version of its content, not at every later turn end. The other reasons
+ * (a change while the check ran, a user who turned the plugin off, git that could not answer) are
+ * about that moment, and are said each time.
+ */
+const LASTING_SKIPS = new Set([
+  "unusual file name",
+  "inside a nested repository",
+  "no test case found in it",
+  "no single file under test found",
+  "too large to send",
+  "looks as if it holds a credential",
+  "ignored by git",
+  "an earlier write did not finish",
+]);
 
 /**
  * Resolves symbolic links in a path whose last parts may not exist yet.
@@ -262,6 +278,27 @@ export function onPostToolUse(event, env) {
 }
 
 /**
+ * Records that a write tool failed, so that the start recorded for it is closed.
+ *
+ * Exists because a failed write leaves a start with no result, and a second start while one is
+ * open makes a file ineligible. A write the user refuses at the permission prompt raises no event
+ * at all (the tool never ran); a later start that finds the file as it was before closes that one
+ * instead. Runs on PostToolUseFailure for the write tools named in `hooks.json`; called by `cli.mjs`.
+ *
+ * @param event - The PostToolUseFailure event.
+ * @param env - The hook's environment.
+ * @returns Always null: this hook only records.
+ */
+export function onPostToolUseFailure(event, env) {
+  const { root, logFile } = contextOf(event, env);
+  const target = targetOf(event, root);
+  // Outside the project, or without the ids that tell this session apart: nothing was recorded for it
+  if (target === null || target.path === null || logFile === null) return null;
+  appendEvent(logFile, { t: "failed", id: event.tool_use_id ?? null, path: target.path });
+  return null;
+}
+
+/**
  * Runs tasks with a limit on how many are in flight.
  *
  * @param items - Inputs.
@@ -398,13 +435,31 @@ async function checkTurn(event, env, canRequest, { root, dir, sessionId, logFile
   if (!complete) return finish("session record unreadable", say(message("PUT-STATE")));
 
   const created = [...view.files.values()].filter((file) => file.created && !file.sentBack && isTestPath(file.path));
-  if (created.length === 0) return finish("no new test file", null);
+  // Files that cannot be shown to be Claude's own because an earlier write of theirs never finished.
+  // One that is not on disk (the user refused the write) has nothing to name
+  const unfinished = [...view.files.values()]
+    .filter(
+      (file) =>
+        file.unfinished &&
+        !file.created &&
+        !file.foreign &&
+        !file.gone &&
+        !file.sentBack &&
+        file.firstExisted === false &&
+        isTestPath(file.path) &&
+        !project.keep.some((glob) => matchesGlob(glob, file.path)),
+    )
+    .map((file) => ({ file, now: fingerprint(join(root, file.path)) }))
+    .filter(({ now }) => now.exists);
+  if (created.length === 0 && unfinished.length === 0) return finish("no new test file", null);
+  // What a notice counts: the files that wait for a check, whichever way they got here
+  const waiting = created.length + unfinished.length;
 
   const once = (name) => claimOnce(dir, `${projectHash(root)}-${safeSession}-${name}`);
   if (consent === "none") {
     // Never turned on: nothing is sent; said once per project
     const first = claimOnce(dir, `${projectHash(root)}-not-enabled`);
-    return finish("project not turned on", first ? say(message("PUT-NOT-ENABLED", { count: created.length })) : null);
+    return finish("project not turned on", first ? say(message("PUT-NOT-ENABLED", { count: waiting })) : null);
   }
   if (consent !== "on") {
     const detail = {
@@ -424,16 +479,20 @@ async function checkTurn(event, env, canRequest, { root, dir, sessionId, logFile
   }
   if (!gateway.loopback && options.key === "") {
     const first = claimOnce(dir, `${projectHash(root)}-${safeSession}-no-key`);
-    return finish("no gateway key", first ? say(message("PUT-NO-KEY", { count: created.length })) : null);
+    return finish("no gateway key", first ? say(message("PUT-NO-KEY", { count: waiting })) : null);
   }
   if (!canRequest) return finish("Node.js too old", once("node") ? say(message("PUT-NODE", { version: process.versions.node })) : null);
   // At most one send-back per user turn
   if (view.sentBackPrompts.has(prompt)) return finish(null, null);
 
   const skipped = {};
-  const skip = (file, reason, kind = "tried") => {
-    skipped[reason] = (skipped[reason] ?? 0) + 1;
-    appendEvent(logFile, { t: kind, path: file.path });
+  // A file is kept without a word to the agent; the user is told by `PUT-SKIPPED`. A reason that
+  // stays true of the same bytes is counted the first time only, as report mode does with `reported`
+  const skip = (file, reason, kind = "tried", sha = file.lastSha) => {
+    const isRepeat = kind === "tried" && LASTING_SKIPS.has(reason) && file.skips.has(`${reason}\u0000${sha ?? ""}`);
+    if (!isRepeat) skipped[reason] = (skipped[reason] ?? 0) + 1;
+    // Still a look at the file, which keeps the cap of files per turn from starving the others
+    appendEvent(logFile, kind === "tried" ? { t: "tried", path: file.path, reason, sha } : { t: kind, path: file.path });
   };
   // The user may turn the project off or protect a file while requests are in flight
   const stillAllowed = (path) => {
@@ -507,6 +566,8 @@ async function checkTurn(event, env, canRequest, { root, dir, sessionId, logFile
     }
     examined.push({ file, absolute, input, sha: now.sha, subject, subjectSha: sha256(subject.text) });
   }
+  // A file whose earlier write never finished cannot be shown to be Claude's own: kept, and named once
+  for (const { file, now } of unfinished) skip(file, "an earlier write did not finish", "tried", now.sha);
   // A file git ignores is one its author keeps to this machine: local settings, generated code
   const ignored = gitIgnored(root, examined.flatMap((entry) => [entry.file.path, entry.subject.path]));
   const candidates = [];

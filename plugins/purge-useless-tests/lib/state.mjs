@@ -122,9 +122,12 @@ function isUsable(event) {
     case "post":
       return text(event.path) && hash(event.sha) && typeof event.ok === "boolean" && text(event.prompt);
     case "tried":
+      // A skip names its reason and the content it was about; a plain look names neither
+      return text(event.path) && (event.reason === undefined || (text(event.reason) && hash(event.sha ?? null)));
     case "foreign":
     case "gone":
     case "removed":
+    case "failed":
       return text(event.path);
     case "verdict":
       return text(event.path) && text(event.test) && text(event.subject) && event.scores !== null && typeof event.scores === "object";
@@ -204,6 +207,9 @@ export function replay(events) {
         tries: 0,
         gone: false,
         preSha: null,
+        preExisted: null,
+        unfinished: false,
+        skips: new Set(),
         sentBack: false,
         verdicts: [],
         created: false,
@@ -219,9 +225,12 @@ export function replay(events) {
         // The first observed write decides ownership for the whole session
         file.seen = true;
         file.firstExisted = event.existed === true;
-      } else if (file.pending) {
-        // A second write started before the first one finished: order is ambiguous
+      } else if (file.pending && (event.sha !== file.preSha || event.existed !== file.preExisted)) {
+        // A second write started before the first one finished, and the file is not as it was
+        // before the first: the order is ambiguous. When the file is as it was, the first changed
+        // nothing (the user refused it at the permission prompt, or another hook did) and is closed
         file.ineligible = true;
+        file.unfinished = true;
       }
       // Content differs from what the agent last wrote: someone else changed the file
       if (file.lastSha !== null && event.sha !== file.lastSha) file.foreign = true;
@@ -229,6 +238,15 @@ export function replay(events) {
       file.pending = true;
       file.open = event.id;
       file.preSha = event.sha;
+      file.preExisted = event.existed;
+    } else if (event.t === "failed") {
+      const file = fileFor(event.path);
+      // The tool reported that it failed: the start that carried this id is closed. A later start
+      // still compares the bytes on disk with the last verified write
+      if (file.pending && file.open === event.id) {
+        file.pending = false;
+        file.open = null;
+      }
     } else if (event.t === "post") {
       const file = fileFor(event.path);
       // A result without its own start cannot confirm who created the file
@@ -244,7 +262,10 @@ export function replay(events) {
       file.lastSha = event.sha ?? null;
       writePrompts.add(event.prompt);
     } else if (event.t === "tried") {
-      fileFor(event.path).tries += 1;
+      const file = fileFor(event.path);
+      file.tries += 1;
+      // A skip is remembered with the content it was about, so that the same one is not told twice
+      if (typeof event.reason === "string") file.skips.add(`${event.reason}\u0000${event.sha ?? ""}`);
     } else if (event.t === "foreign") {
       // Seen changed by someone else at turn end: never the agent's file again
       fileFor(event.path).foreign = true;
@@ -267,6 +288,8 @@ export function replay(events) {
     // A write still without its result leaves the file's state unknown
     file.created =
       file.firstExisted === false && !file.foreign && !file.ineligible && !file.gone && !file.pending && file.lastSha !== null;
+    // Whether it is that, or an overlap, that keeps a file from being judged: the user is told once
+    file.unfinished ||= file.pending;
   }
   return { files, writePrompts, sentBackPrompts };
 }
