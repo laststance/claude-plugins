@@ -1,10 +1,63 @@
-import { MAX_SCANNED_CHARS, SECRET_RULES } from './constants'
+import { MAX_SCANNED_CHARS, SECRET_RULES, type SecretRule } from './constants'
 
 /** A text with its secrets masked, and what was masked: each kind with how many times. */
 export type Masked = {
   text: string
   /** Kind of secret, then how many values of it were masked; empty when the text had none. */
   found: Map<string, number>
+}
+
+/**
+ * The whole match and its groups, from the arguments `String.prototype.replace` gives its callback.
+ *
+ * Why it exists: {@link maskSecrets} hands the groups to {@link SecretRule.accepts} and to the rule's
+ * replacement. Called once for each match of each rule.
+ *
+ * @param callbackArguments - The match, then one argument per group (undefined for a group that took no
+ *   part), then the match's position (a number) and the text.
+ * @returns The match and its groups, a group that took no part as an empty string.
+ *
+ * @example
+ * groupsOf(['sk-abc', 'sk-', undefined, 12, 'a sk-abc']) // ['sk-abc', 'sk-', '']
+ */
+function groupsOf(callbackArguments: readonly unknown[]): string[] {
+  // The match's position, the first number, ends the groups
+  const positionIndex = callbackArguments.findIndex(argument => typeof argument === 'number')
+  return callbackArguments.slice(0, positionIndex).map(group => (typeof group === 'string' ? group : ''))
+}
+
+/**
+ * Whether a match of a rule is a secret: always, unless the rule asks about each match.
+ *
+ * @param rule - The rule that found the match.
+ * @param groups - The whole match, then its groups.
+ * @returns False when the rule's {@link SecretRule.accepts} turns the match down.
+ */
+function isSecret(rule: SecretRule, groups: readonly string[]): boolean {
+  return rule.accepts === undefined || rule.accepts(groups)
+}
+
+/**
+ * Whether a text holds a match that a rule takes for a secret certain enough to refuse a command.
+ *
+ * Why it exists: {@link findLiteralSecret} asks it of each rule that refuses a command. A rule with
+ * {@link SecretRule.accepts} has to be asked about each match, so every match is read; any other rule
+ * needs one search.
+ *
+ * @param rule - The rule to look for.
+ * @param text - The text to look in.
+ * @returns Whether at least one match is a secret.
+ */
+function hasSecret(rule: SecretRule, text: string): boolean {
+  // A rule that masks more than it refuses has a narrower pattern for commands
+  const pattern = rule.blockingPattern ?? rule.pattern
+  // `search` ignores where a global pattern stopped last time
+  if (rule.accepts === undefined) return text.search(pattern) !== -1
+  // A copy of the pattern, so that `lastIndex` of the shared one stays untouched
+  for (const match of text.matchAll(new RegExp(pattern))) {
+    if (rule.accepts(Array.from(match, group => group ?? ''))) return true
+  }
+  return false
 }
 
 /**
@@ -28,10 +81,13 @@ export function maskSecrets(text: string): Masked {
   let shown = text
   for (const rule of SECRET_RULES) {
     let hits = 0
-    shown = shown.replace(rule.pattern, (...match: unknown[]) => {
+    shown = shown.replace(rule.pattern, (...callbackArguments: unknown[]) => {
+      const groups = groupsOf(callbackArguments)
+      // A match the rule turns down is no secret after all: it stays as it is, and is not counted
+      if (!isSecret(rule, groups)) return groups[0] ?? ''
       hits += 1
       // `$1`, `$2` stand for the pattern's groups: the prefix or the name that stays readable
-      return rule.replacement.replace(/\$(\d)/g, (_, group: string) => String(match[Number(group)] ?? ''))
+      return rule.replacement.replace(/\$(\d)/g, (_, group: string) => groups[Number(group)] ?? '')
     })
     if (hits > 0) found.set(rule.kind, (found.get(rule.kind) ?? 0) + hits)
   }
@@ -44,8 +100,9 @@ export function maskSecrets(text: string): Masked {
  * Why it exists: a command is shown on screen and stays in the transcript, so a secret belongs in
  * something the command reads (an environment variable, a file, a password manager), never in its
  * text. Only shapes that are certainly a secret count: a reference such as `$TOKEN` or
- * `"$(op read …)"` and a name-based guess such as `PGPASSWORD=app123` let the command run. Called by
- * the `tool.call` hook in {@link register} before a shell command runs.
+ * `"$(op read …)"`, a name-based guess such as `PGPASSWORD=app123` and a credential that only looks
+ * made by a machine (a short `Basic` credential) let the command run. Called by the `tool.call` hook
+ * in {@link register} before a shell command runs.
  *
  * @param command - The command as the model wrote it.
  * @returns The kind of the first secret found ("API key", "bearer token"), or undefined.
@@ -54,8 +111,7 @@ export function maskSecrets(text: string): Masked {
  * findLiteralSecret('curl -H "Authorization: Bearer $TOKEN" https://api.test/me') // undefined
  */
 export function findLiteralSecret(command: string): string | undefined {
-  // `search` ignores where a global pattern stopped last time
-  return SECRET_RULES.find(rule => rule.isBlocking && command.search(rule.pattern) !== -1)?.kind
+  return SECRET_RULES.find(rule => rule.isBlocking && hasSecret(rule, command))?.kind
 }
 
 /**

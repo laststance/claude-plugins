@@ -42,7 +42,7 @@ What you type in your own prompt is left as it is: a key you write there is one 
 | --- | --- | --- |
 | API key by its prefix | OpenAI and Anthropic `sk-…`, GitHub `ghp_…` `github_pat_…`, GitLab `glpat-…`, Slack `xoxb-…`, Stripe `sk_live_…` `whsec_…`, Google `AIza…` `ya29.…`, npm, Hugging Face, Groq, Replicate, Linear, Notion, Supabase, Sentry, Figma, PostHog, Shopify, SendGrid, Resend, Tavily, xAI, Perplexity, DigitalOcean, 1Password service accounts | yes |
 | Private key | `-----BEGIN … PRIVATE KEY-----` to its end | yes |
-| Bearer token, basic credentials | `Authorization: Bearer …`, `Authorization: Basic …` | yes |
+| Bearer token, basic credentials | `Authorization: Bearer …`, `Authorization: Basic …`, in any case | yes, for sixteen characters or more with a digit |
 | JSON Web Token | `eyJ….eyJ….…` | yes |
 | Token in a link | `?signature=…`, `&access_token=…`, and a service's own name such as `?exampleApiKey=…` | yes |
 | Webhook address | Slack and Discord incoming webhooks | yes |
@@ -54,6 +54,8 @@ What you type in your own prompt is left as it is: a key you write there is one 
 The last three go by a name, so they also ask that the value look made by a machine (twelve characters or more, with a letter and a digit; eight for a connection string). `POSTGRES_PASSWORD=postgres` stays readable. For a variable, the value also has to be made of the characters a key takes, up to the end of the assignment: code such as `PASSWORD=hashlib.sha256(seed)` is read as it is.
 
 A token that only says where a listing continues (`nextPageToken`, `continuation_token`, `?pageToken=…`) is left alone, so Claude can ask an API for the next page.
+
+An `Authorization` credential is read in any case (`bearer`, `BASIC`), with a tab or spaces around the scheme; a full stop that ends the sentence stays readable. Only a credential of sixteen characters or more with a digit refuses a command. A shorter `Basic` credential (the base64 of `user:pass`) and a token of letters alone are masked in output, and a command that spells them out runs. In a link, `%2B` is part of a value (a signature may begin with it) and `%s` is a placeholder.
 
 ## Install
 
