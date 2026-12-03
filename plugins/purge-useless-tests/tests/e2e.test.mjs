@@ -2386,15 +2386,16 @@ const GUARD_COMMAND = JSON.parse(readFileSync(join(PLUGIN_ROOT, "hooks", "hooks.
  * Runs the guard entry of `hooks.json` through a shell, as Claude Code does, and returns what it ended with.
  * `path` is the PATH the shell sees, `input` replaces the event on stdin, and `env` adds to the environment.
  */
-function runGuardEntry(world, event, { path = pathWith({ node: process.execPath }), env = {}, input = null } = {}) {
+function runGuardEntry(world, event, { path = pathWith({ node: process.execPath }), env = {}, input = null, timeout = undefined } = {}) {
   const stdin = input ?? JSON.stringify({ session_id: "s1", cwd: world.root, ...event });
   const result = spawnSync("/bin/sh", ["-c", GUARD_COMMAND], {
     env: { PATH: path, HOME: world.data, CLAUDE_PLUGIN_ROOT: PLUGIN_ROOT, CLAUDE_PLUGIN_DATA: world.data, CLAUDE_PROJECT_DIR: world.root, ...env },
     cwd: world.root,
     input: stdin,
     encoding: "utf8",
+    timeout,
   });
-  return { code: result.status, stdout: result.stdout, stderr: result.stderr };
+  return { code: result.status, stdout: result.stdout, stderr: result.stderr, timedOut: result.error?.code === "ETIMEDOUT" };
 }
 
 /**
@@ -2450,6 +2451,26 @@ test("a node that is there but fails to start makes the guard entry fail with it
 
   // Assert: neither 0 (allow) nor 2 (the guard's own refusal)
   assert.equal(result.code, 1);
+});
+
+// Value: protects=a guard that hangs is ended by Claude Code's own limit (the entry holds the process, nothing in the entry ends it early or lets the call through), and output that fails the hook schema reaches Claude Code untouched, so that onFailure block can refuse it;
+//   fails_when=the entry runs node in the background or with its own fallback that exits 0, or rewrites what node printed;
+//   why_new=issue 43: a timeout and invalid output are the two failures that only Claude Code decides, measured on 2.1.295 and 2.1.335 (see the README);
+//   seam=none;
+//   no_claim=what Claude Code does with them
+test("a guard that hangs stays running until Claude Code ends it, and output that is not the hook schema is passed on as it was printed", () => {
+  // Arrange: a node that never ends, and one that prints a decision no schema knows
+  const world = setup();
+  const hanging = pathWithNodeScript("exec sleep 30");
+  const invalid = pathWithNodeScript(`printf '%s\\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"maybe"}}'`);
+
+  // Act
+  const hung = runGuardEntry(world, HARMLESS_CALL, { path: hanging, timeout: 1500 });
+  const printed = runGuardEntry(world, HARMLESS_CALL, { path: invalid });
+
+  // Assert
+  assert.equal(hung.timedOut, true);
+  assert.deepEqual(printed, { code: 0, stdout: '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"maybe"}}\n', stderr: "", timedOut: false });
 });
 
 // Value: protects=a guard that crashes refuses the call with exit code 2 and one reason on stderr, and prints nothing on stdout, so Claude Code never reads half an answer;
