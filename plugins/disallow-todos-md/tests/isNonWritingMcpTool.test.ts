@@ -74,6 +74,25 @@ describe('isNonWritingMcpTool', () => {
     expect(results).toEqual([false, false, false, false, false, false, false, false, false, false])
   })
 
+  test('does not find a tool that writes even when a word of its name reads', () => {
+    // Arrange
+    const toolNames = [
+      'mcp__x__search_and_replace',
+      'mcp__x__find_and_replace',
+      'mcp__x__get_or_create_file',
+      'mcp__x__write_readme',
+      'mcp__x__searchReplace',
+      'mcp__x__list_and_update',
+      'mcp__x__delete_and_create',
+    ]
+
+    // Act
+    const results = toolNames.map(toolName => isNonWritingMcpTool(toolName))
+
+    // Assert
+    expect(results).toEqual([false, false, false, false, false, false, false])
+  })
+
   test('does not read the name of the server as a word of the tool', () => {
     // Arrange
     const toolNames = ['mcp__search__write_file', 'mcp__get_things__save', 'mcp__list__create_file']

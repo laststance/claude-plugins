@@ -36,6 +36,30 @@ export const MCP_NON_WRITING_VERBS: readonly string[] = [
 ]
 
 /**
+ * The words that start a segment of an MCP tool's own name when the tool writes. One of them settles it
+ * whatever the other words say: `search_and_replace` and `get_or_create_file` write.
+ */
+export const MCP_WRITING_VERBS: readonly string[] = [
+  'write',
+  'create',
+  'update',
+  'put',
+  'append',
+  'patch',
+  'replace',
+  'edit',
+  'insert',
+  'save',
+  'push',
+  'upload',
+  'modify',
+  'overwrite',
+  'rename',
+  'move',
+  'copy',
+]
+
+/**
  * The fields of an MCP tool's input that hold a path, compared in lower case without `_` and `-`
  * (`filePath`, `file_path` and `filepath` are one). A list under a plural name holds paths too.
  */
@@ -70,6 +94,7 @@ export type ShellDialect = 'posix' | 'powershell'
 export const SHELL_TOOLS: ReadonlyMap<string, ShellDialect> = new Map<string, ShellDialect>([
   ['Bash', 'posix'],
   ['PowerShell', 'powershell'],
+  ['Monitor', 'posix'],
 ])
 
 /** How many shells deep a command is read (`bash -c "bash -c '…'"`); a command nested deeper is passed on unread. */
@@ -88,8 +113,27 @@ export const MAX_SCANNED_CHARS = 2_000_000
  */
 export const MAX_PATTERN_SPAN_CHARS = 300
 
+/**
+ * How many characters a word may grow to when the variables in it are replaced by their values. A word that would
+ * grow past it keeps the rest of its variables as written, so `A=$A$A` repeated cannot double a value without end.
+ */
+export const MAX_EXPANDED_WORD_CHARS = 10_000
+
+/** How many variables that hold a path a script is followed through; the patterns that name them stay small. */
+export const MAX_PATH_VARIABLES = 50
+
 /** A word that assigns a variable in front of a command: `FILE=TODOS.md`, `PATH+=:/bin`. */
 export const ASSIGNMENT_WORD = /^[A-Za-z_][A-Za-z0-9_]*\+?=/
+
+/** Builtins whose `NAME=value` words assign shell variables that last: `export FILE=TODOS.md`. */
+export const ASSIGNMENT_BUILTINS: ReadonlySet<string> = new Set(['export', 'declare', 'local', 'readonly', 'typeset'])
+
+/**
+ * What stands for a `$` that is text, not the start of a variable: one in single quotes, or after a backslash.
+ * A private-use character, so that no word can hold it by chance. It is turned back into `$` wherever a word is
+ * read again as code (a `-c` line, `eval`, a script) and in the path a refusal names.
+ */
+export const LITERAL_DOLLAR = '\uE000'
 
 /** The redirection operators that open their target for writing. A file descriptor in front is not part of the operator. */
 export const WRITING_OPERATORS: ReadonlySet<string> = new Set(['>', '>>', '>|', '&>', '&>>', '>&', '<>'])
@@ -166,7 +210,11 @@ export const COMMAND_WRAPPERS: ReadonlyMap<string, ReadonlySet<string>> = new Ma
   ['stdbuf', new Set(['-i', '-o', '-e'])],
   ['xargs', new Set(['-n', '-I', '-P', '-d', '-L', '-s', '-E', '-a'])],
   ['setsid', new Set<string>()],
+  ['flock', new Set(['-w', '-E', '--timeout', '--conflict-exit-code'])],
 ])
+
+/** How many operands a wrapper takes before the program it runs: `flock FILE program`. */
+export const WRAPPER_OPERANDS: ReadonlyMap<string, number> = new Map([['flock', 1]])
 
 /** Shell keywords that lead up to a command without running anything themselves. */
 export const RESERVED_WORDS: ReadonlySet<string> = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', '!', '{', '}'])
@@ -186,6 +234,19 @@ export const IN_PLACE_EDITORS: ReadonlyMap<string, string> = new Map([
   ['ruby', 'eEfFIrKxCdDV'],
 ])
 
+/**
+ * The flags of an in-place editor that take the next word as their value (a script, a program file, a variable),
+ * which is not a file that the editor rewrites.
+ */
+export const IN_PLACE_FLAGS_WITH_VALUE: ReadonlyMap<string, ReadonlySet<string>> = new Map<string, ReadonlySet<string>>([
+  ['sed', new Set(['-e', '-f', '-l', '--expression', '--file', '--line-length'])],
+  ['gsed', new Set(['-e', '-f', '-l', '--expression', '--file', '--line-length'])],
+  ['perl', new Set(['-e', '-E', '-I'])],
+  ['ruby', new Set(['-e', '-I', '-r'])],
+  ['awk', new Set(['-f', '-v', '-F', '--file', '--assign', '--field-separator'])],
+  ['gawk', new Set(['-f', '-v', '-F', '--file', '--assign', '--field-separator'])],
+])
+
 /** The `awk` programs that rewrite files in place with `-i inplace`. */
 export const AWK_COMMANDS: ReadonlySet<string> = new Set(['awk', 'gawk'])
 
@@ -199,10 +260,30 @@ export const DOWNLOAD_OUTPUT_FLAGS: ReadonlyMap<string, { shortFlagPattern: RegE
 ])
 
 /** Shells that run the text after `-c`, and the commands a heredoc or here-string feeds them. */
-export const SHELL_INTERPRETERS: ReadonlySet<string> = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'ash', 'fish', 'csh', 'tcsh'])
+export const SHELL_INTERPRETERS: ReadonlySet<string> = new Set([
+  'sh',
+  'bash',
+  'zsh',
+  'dash',
+  'ksh',
+  'ash',
+  'fish',
+  'csh',
+  'tcsh',
+  'su',
+])
 
 /** The PowerShell programs, which run the text after `-Command`. */
 export const POWERSHELL_INTERPRETERS: ReadonlySet<string> = new Set(['pwsh', 'powershell'])
+
+/** The flags of a shell that take the next word as their value (an option name, a start-up file), which is not a script file. */
+export const SHELL_FLAGS_WITH_VALUE: ReadonlySet<string> = new Set(['-o', '+o', '-O', '+O', '--rcfile', '--init-file'])
+
+/** The flags of `watch` that take the next word as their value; the words after them are the command it runs. */
+export const WATCH_FLAGS_WITH_VALUE: ReadonlySet<string> = new Set(['-n', '--interval', '-w', '--differences'])
+
+/** The fields of an MCP tool's input that hold a shell command line, compared like {@link MCP_PATH_FIELDS}. */
+export const MCP_COMMAND_FIELDS: ReadonlySet<string> = new Set(['command', 'cmd', 'script', 'shellcommand'])
 
 /** A flag of a shell that gives the command line in the next word: `-c`, or a cluster holding it such as `-lc`. */
 export const SHELL_COMMAND_FLAG = /^-[A-Za-z]*c[A-Za-z]*$/
@@ -215,6 +296,12 @@ export const POWERSHELL_COMMAND_FLAG = /^-c(?:ommand)?$/i
  * input. Their code is read for a write to a protected file.
  */
 export const SCRIPT_INTERPRETERS = /^(?:python[\d.]*|pypy[\d.]*|node(?:js)?|deno|bun|tsx|ts-node|ruby|perl|php|lua(?:jit)?|[gmn]?awk|rscript|osascript)$/
+
+/**
+ * The flag at the start of a word that carries its code with it (`-eFile.write(…)`, `-pe'…'`, `-cprint(1)`,
+ * `--eval=…`): the code starts after the first of `c`, `e`, `E` or `r`, which are the flags that take code.
+ */
+export const INLINE_CODE_FLAG_PREFIX = /^(?:-[A-Za-z]*?[ceEr]|--(?:eval|print|command)=)/
 
 /** The PowerShell cmdlets (and aliases) that write the file their path parameter, or first positional word, names. */
 export const POWERSHELL_WRITERS: ReadonlySet<string> = new Set([
@@ -273,4 +360,20 @@ export const POWERSHELL_VALUE_PARAMETERS: ReadonlySet<string> = new Set([
   'useragent',
   'timeoutsec',
   'outvariable',
+  'erroraction',
+  'errorvariable',
+  'warningaction',
+  'warningvariable',
+  'informationaction',
+  'outbuffer',
+  'pipelinevariable',
 ])
+
+/** curl's flags that save a download under the name the URL ends in: `-O`, `-sSLO`, `--remote-name`, `--remote-name-all`. */
+export const CURL_REMOTE_NAME_FLAG = /^(?:-[A-Za-z]*O[A-Za-z]*|--remote-name(?:-all)?)$/
+
+/** The start of a URL: its scheme and host, which the name of the saved file does not include. */
+export const URL_ORIGIN = /^[a-z][a-z0-9+.-]*:\/\/[^/]*/i
+
+/** What starts a URL operand of curl and wget. */
+export const URL_OPERAND = /^[a-z][a-z0-9+.-]*:\/\//i

@@ -23,9 +23,9 @@ A tool call is read before it runs. Nothing else of a call is touched.
 | --- | --- |
 | `Write`, `Edit`, `MultiEdit`, `NotebookEdit` | a path whose last component is `TODOS.md` or `TODO.md` |
 | MCP tools (`mcp__*`) | a path in the input whose last component is `TODOS.md` or `TODO.md`, unless the tool only reads or deletes (below) |
-| `Bash`, `PowerShell` | a command that creates or changes such a file, in any of the forms below |
+| `Bash`, `PowerShell`, `Monitor` | a command that creates or changes such a file, in any of the forms below |
 
-An MCP tool is read by its input, not by what its server does: a path field (`path`, `file_path`, `filePath`, `relative_path`, `filepath`, `filename`, `target`, `destination`, …), or a path inside a list or object of the input (`files: [{ path, content }]`). The tool is let through when a word of its own name, the server's name left out, starts with `read`, `get`, `list`, `search`, `find`, `view`, `show`, `describe` or `query` (it reads), or with `delete` or `remove`. So Serena's `create_text_file`, `replace_content` and `replace_in_files`, GitHub's `create_or_update_file` and `push_files`, and Obsidian's `obsidian_put_content`, `obsidian_append_content` and `obsidian_patch_content` are refused on `TODOS.md`, and `get_file_contents` and `obsidian_delete_file` are not.
+An MCP tool is read by its input, not by what its server does: a path field (`path`, `file_path`, `filePath`, `relative_path`, `filepath`, `filename`, `target`, `destination`, …), or a path inside a list or object of the input (`files: [{ path, content }]`). The tool is let through when a word of its own name, the server's name left out, starts with `read`, `get`, `list`, `search`, `find`, `view`, `show`, `describe` or `query` (it reads), or with `delete` or `remove`, and no word starts with a writing verb (`write`, `create`, `update`, `put`, `append`, `patch`, `replace`, `edit`, `insert`, `save`, `push`, `upload`, `modify`, `overwrite`, `rename`, `move`, `copy`): `search_and_replace` and `get_or_create_file` write. A field that holds a shell command line (`command`, `cmd`, `script`), as the tools that run one for Claude have, is read as a shell command. So Serena's `create_text_file`, `replace_content` and `replace_in_files`, GitHub's `create_or_update_file` and `push_files`, and Obsidian's `obsidian_put_content`, `obsidian_append_content` and `obsidian_patch_content` are refused on `TODOS.md`, and `get_file_contents` and `obsidian_delete_file` are not.
 
 | Form of a shell command | Examples |
 | --- | --- |
@@ -35,9 +35,9 @@ An MCP tool is read by its input, not by what its server does: a path field (`pa
 | `cp`, `mv`, `ln`, `install`, `git mv` onto the name | `cp notes.md TODOS.md`, `mv notes.md TODOS.md`, `ln -s notes.md TODOS.md`, `git mv notes.md TODOS.md` |
 | The same into a directory, which keeps the name | `cp /tmp/TODOS.md .`, `cp -t docs /tmp/TODOS.md`, `mv TODOS.md docs/` |
 | In-place editors | `sed -i`, `sed -i ''`, `sed --in-place`, `perl -pi -e`, `perl -i.bak`, `ruby -i`, `awk -i inplace` |
-| Downloads and `dd` | `curl -o TODOS.md`, `wget -O TODOS.md`, `dd of=TODOS.md` |
+| Downloads and `dd` | `curl -o TODOS.md`, `wget -O TODOS.md`, `dd of=TODOS.md`; also `curl -O URL/TODOS.md` and a plain `wget URL/TODOS.md`, which save the download under the name the URL ends in |
 | An interpreter one-liner, or a script it reads from a heredoc | `python3 -c "open('TODOS.md', 'a')…"`, `python3 - <<'PY' … Path('TODOS.md').write_text(…) … PY`, `node -e "fs.appendFileSync('TODOS.md', …)"`, `ruby -e`, `perl -e`, `php -r`, `deno eval`, `bun -e`, `awk 'BEGIN { print > "TODOS.md" }'` |
-| Behind another command or shell | `sudo tee …`, `env`, `time`, `timeout 5`, `nohup`, `xargs`, `bash -c '…'`, `eval '…'`, `bash <<EOF … EOF`, `$( … )`, backticks, `( … )`, `FILE=TODOS.md; echo x >> "$FILE"` |
+| Behind another command or shell | `sudo tee …`, `env`, `env -S '…'`, `time`, `timeout 5`, `nohup`, `flock FILE …`, `xargs`, `bash -c '…'`, `su -c '…'`, `watch '…'`, `eval '…'`, `bash <<EOF … EOF`, `$( … )` (also in an unquoted heredoc), backticks, `( … )`, `FILE=TODOS.md; echo x >> "$FILE"`, `export FILE=TODOS.md`, `for f in TODOS.md; do … >> "$f"` |
 | PowerShell | `> TODOS.md`, `Out-File`, `Set-Content`, `Add-Content`, `Clear-Content`, `New-Item`, `Tee-Object`, `Copy-Item`, `Move-Item`, `Rename-Item` onto the name, `Invoke-WebRequest -OutFile`, `[IO.File]::WriteAllText('TODOS.md', …)` |
 
 ## What it allows
@@ -54,8 +54,8 @@ An MCP tool is read by its input, not by what its server does: a path field (`pa
 
 - **A name inside another word is another file.** Only the last component of a path counts, and it has to be the whole name: `docs/Todos.MD` is refused, `MY_TODOS.md.bak` is not.
 - **A path is read as the shell reads it.** Quotes, `./`, `$PWD/`, `~/` and a name split by quotes or escapes (`TO''DOS.md`) all spell the same file, so all are refused.
-- **The name the file ends up with decides.** `mv TODOS.md BACKLOG.md` is allowed, `mv notes.md TODOS.md` and `mv TODOS.md docs/` are not (the name is kept). `touch -r TODOS.md other.md` only reads it for its time, so it runs.
-- **A variable the command line assigned is followed**, one set anywhere else is not known.
+- **The name the file ends up with decides.** `mv TODOS.md BACKLOG.md` is allowed, `mv notes.md TODOS.md` and `mv TODOS.md docs/` are not (the name is kept). A plain word with no extension (`mv TODOS.md archive`) may be a directory that only the file system knows, so it is refused too; give the new name an extension. `touch -r TODOS.md other.md` only reads it for its time, so it runs.
+- **A variable the command line assigned is followed**, one set anywhere else is not known. `FILE=a cmd` sets it for `cmd` alone, as the shell does, and a `$` in single quotes or after a backslash is text, not a variable.
 - **A script is judged by its writes.** One that reads `TODOS.md` and writes another file, or copies or moves it to another name, runs. One in which the name is the argument of a write (`open(…, 'w')`, `writeFileSync`, `Path(…).write_text`, `file_put_contents`, a copy onto it, a `>` in front of it, also in a shell command inside a string) does not.
 - **A repository that already has a `TODOS.md` can still be cleaned up.** Read it, file each open item as an issue, then `git rm` it.
 
@@ -93,9 +93,10 @@ This is a guardrail against a habit, not a security boundary.
 
 - It goes by name. `TODO.txt`, `TODO`, `docs/backlog.md` and any other file that holds follow-up work are not refused.
 - Only the tools above are read. A write by an editor you start, or through a tool that is neither a file tool, a shell tool nor an `mcp__*` tool, is not seen.
-- An MCP tool is read by names. One that writes under a name that starts a word with a reading verb (`get_or_create_file`), or that takes the path in a field not named like a path, is not seen. A text field that only mentions the file (`content`, `message`) is not read.
-- A shell command is read as text and never run, so a path that is only known at run time is not known: a variable set elsewhere, `"$(…)"`, a glob such as `TODO*.md`, or a script file (`python3 migrate.py`) are not looked into. Code piped into an interpreter (`cat script.py | python3`) is not read, nor a wrapper beyond the usual ones (`uv run`, `npx`, `docker exec`, `ssh`).
-- A shell command spelled inside a script's string is read only for a `>` or `>>` in front of the name.
+- An MCP tool is read by names. One that takes the path in a field not named like a path (`path`, `file_path`, `filePath`, `relative_path`, `filename`, `target`, `destination`, …) is not seen, nor is one whose name says nothing about writing but whose words start with a reading verb and no writing verb. A text field that only mentions the file (`content`, `message`) is not read.
+- A shell command is read as text and never run, so a path that is only known at run time is not known: a variable set elsewhere, `"$(…)"`, a glob such as `TODO*.md`, or a script file (`python3 migrate.py`) are not looked into. Code piped into an interpreter (`cat script.py | python3`) is not read, nor a wrapper beyond the usual ones (`uv run`, `npx`, `parallel`, `docker exec`, `ssh`).
+- A script is read as text too. A path built by joining or dividing (`os.path.join(root, 'TODOS.md')`, `Path('docs') / 'TODOS.md'`, `path.join(dir, 'TODOS.md')`) is known; one built by adding strings (`'docs/' + name`) is not. A shell command spelled inside a script's string is read only for a `>` or `>>` in front of the name, and a markdown quote written like one (`print('see > TODOS.md')`) is read as a redirection too.
+- A `cp` or `mv` of a protected file to a plain word that has an extension (`docs.d`) is taken for a file, though it may be a directory.
 - Bringing a committed copy back (`git checkout -- TODOS.md`, `git restore`, `git stash pop`) is not looked at: it restores content the repository already has. Nor is a patch that changes the file (`git apply`, `patch`), whose text is not read.
 - A command of more than 2,000,000 characters, or inside more than five shells (`bash -c "bash -c '…'"`), is passed on unread.
 - A hook that fails is passed by, as Claude Code does for any hook: a guard that breaks does not stop your commands and edits. Run `claude --debug` to see whether one did.

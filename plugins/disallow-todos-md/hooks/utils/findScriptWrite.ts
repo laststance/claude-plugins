@@ -1,4 +1,4 @@
-import { MAX_PATTERN_SPAN_CHARS } from '../constants'
+import { MAX_PATH_VARIABLES, MAX_PATTERN_SPAN_CHARS } from '../constants'
 import { escapeRegExp } from './escapeRegExp'
 
 /** A repetition count for the spans of a pattern that are not fixed: bounded, so that no pattern backtracks over a whole script. */
@@ -53,25 +53,45 @@ const WRITER_FUNCTIONS = [
 /** The functions whose second argument is the file they create by copying, moving or linking. */
 const DESTINATION_FUNCTIONS = String.raw`(?:copy(?:file|2|File)?(?:Sync)?|cp(?:Sync)?|rename(?:Sync)?|move(?:Sync)?|mv|link(?:Sync)?|symlink(?:Sync)?|ln_s|os\.replace)`
 
+/** The directories in front of a name in a path that a redirection writes. */
+const DIRECTORIES = String.raw`(?:[^\s"'\x60<>|&;()]${SPAN}[/\\])?`
+
 /**
- * A redirection written inside a script's text (awk's `print > "TODOS.md"`, Perl's `open(F, ">>TODOS.md")`,
- * a shell command in `os.system('echo x >> TODOS.md')`). A `>` of `=>` or `->` is not one.
+ * A redirection written inside a script's text: in a shell command in a string (`os.system('echo x >> TODOS.md')`) or
+ * in awk (`print > "TODOS.md"`), where the `>` does not follow a quote; or a string that is only a redirection, as in
+ * Perl's `open(F, ">>TODOS.md")`. A `>` of `=>` or `->`, one that opens a quote (`'> TODOS.md is gone'`, markdown) and
+ * one that closes a tag (`<b>TODOS.md</b>`) are not redirections. Its blanks are `[ \t]`, a run of which it reads once.
  */
 const REDIRECT_TO_NAME = new RegExp(
-  String.raw`(?:^|[^=>-])>{1,2}\s*["']?\s*(?:[^\s"'<>|&;()]${SPAN}[/\\])?${NAME}(?![\w.-])`,
+  [
+    String.raw`(?:^|[^=>"'\x60<-])>{1,2}[ \t]*(?:["'\x60][ \t]*)?${DIRECTORIES}${NAME}(?![\w.\/\\<-])`,
+    String.raw`["'\x60]\+?>{1,2}[ \t]*${DIRECTORIES}${NAME}["'\x60]`,
+  ].join('|'),
 )
+
+/** The start of a call that holds a path as its last argument: `path.join(dir, `, `os.path.join(`. */
+const CALL_PREFIX = String.raw`[\w.$]+\s*\(\s*(?:[^()]${SPAN},\s*)?`
+
+/** The start of a path that is divided from a directory: `Path('docs') / `, `Path.cwd() / `. */
+const DIVISION_PREFIX = String.raw`[\w.$]+\s*\([^()]${SPAN}\)\s*/\s*`
+
+/** A path built by a call (`os.path.join(root, "TODOS.md")`) or by a division (`Path.cwd() / "TODOS.md"`). */
+const BUILT_PATH = [
+  String.raw`(?<![\w$.])${CALL_PREFIX}${QUOTED_PATH}\s*\)`,
+  String.raw`(?<![\w$.])${DIVISION_PREFIX}${QUOTED_PATH}`,
+].join('|')
 
 /**
  * A variable that is given the path and nothing else: `path = 'TODOS.md'`, `const file = path.join(dir, 'TODOS.md')`, `$f = "TODOS.md";`.
  * The name must start where a name starts, so that a long run of letters is read once and not from each of its characters.
  */
 const PATH_ASSIGNMENT = new RegExp(
-  String.raw`(?<![\w$])([A-Za-z_$][\w$]*)\s*(?::=|=)(?!=)\s*(?:[\w.$]+\s*\(\s*(?:[^()]${SPAN},\s*)?)?${QUOTED_PATH}\s*\)?\s*(?:[;\n]|$)`,
+  String.raw`(?<![\w$])([A-Za-z_$][\w$]*)\s*(?::=|=)(?!=)\s*(?:${CALL_PREFIX}|${DIVISION_PREFIX})?${QUOTED_PATH}\s*(?:\)\s*)?(?:[;\n]|$)`,
   'g',
 )
 
 /** The first protected path spelled in a script, with its directory, for the message that names it. */
-const FIRST_PROTECTED_PATH = new RegExp(String.raw`(?:^|[^\w.-])((?:[^\s"'\x60<>|&;()=,]${SPAN}[/\\])?${NAME})(?![\w.-])`)
+const FIRST_PROTECTED_PATH = new RegExp(String.raw`(?:^|[^\w.-])((?:[^\s"'\x60<>|&;()=,]${SPAN}[/\\])?${NAME})(?![\w.\/\\-])`)
 
 /** The name used in a message when the pattern that found the write cannot say which spelling it was. */
 const FALLBACK_PATH = 'TODOS.md'
@@ -93,9 +113,9 @@ function buildWritePatterns(reference: string): RegExp[] {
     // writeFile(path, …), file_put_contents($path, …), touch(path), WriteAllText(path, …)
     new RegExp(String.raw`\b(?:${WRITER_FUNCTIONS})\s*\(\s*${KEYWORD}${path}`),
     // The receiver of a write: Path('TODOS.md').write_text(…), path.write(…)
-    new RegExp(String.raw`${path}\s*\)*\s*\.\s*(?:write\w*|append\w*|touch|truncate)\s*\(`),
+    new RegExp(String.raw`${path}\s*(?:\)\s*)*\.\s*(?:write\w*|append\w*|touch|truncate)\s*\(`),
     // Path('TODOS.md').open('a')
-    new RegExp(String.raw`${path}\s*\)*\s*\.\s*open\s*\(\s*${KEYWORD}${WRITE_MODE}`),
+    new RegExp(String.raw`${path}\s*(?:\)\s*)*\.\s*open\s*\(\s*${KEYWORD}${WRITE_MODE}`),
     // Copied, moved or linked onto the file: shutil.copy(source, path), fs.renameSync(source, path)
     new RegExp(String.raw`\b${DESTINATION_FUNCTIONS}\s*\(\s*[^,()]${SPAN},\s*${KEYWORD}${path}`),
   ]
@@ -130,13 +150,19 @@ export function findScriptWrite(code: string, isReadingRedirects = true): string
   if (!MENTIONS_NAME.test(code)) return undefined
 
   // A variable that was given the path stands for it: `open(path, 'a')` reads like `open('TODOS.md', 'a')`
-  const pathVariables = Array.from(code.matchAll(PATH_ASSIGNMENT), match => match[1] ?? '')
+  const assignedNames = new Set(Array.from(code.matchAll(PATH_ASSIGNMENT), match => match[1] ?? ''))
+  const pathVariables = [...assignedNames].slice(0, MAX_PATH_VARIABLES)
   const variableReferences = pathVariables.map(variable => String.raw`(?<![\w$.])${escapeRegExp(variable)}(?![\w$])`)
-  const reference = [QUOTED_PATH, ...variableReferences].join('|')
+  const reference = [QUOTED_PATH, BUILT_PATH, ...variableReferences].join('|')
 
-  const isWriting =
-    (isReadingRedirects && REDIRECT_TO_NAME.test(code)) || buildWritePatterns(reference).some(pattern => pattern.test(code))
-  if (!isWriting) return undefined
+  const patterns = [...(isReadingRedirects ? [REDIRECT_TO_NAME] : []), ...buildWritePatterns(reference)]
+  for (const pattern of patterns) {
+    const match = pattern.exec(code)
+    if (match === null) continue
 
-  return FIRST_PROTECTED_PATH.exec(code)?.[1] ?? FALLBACK_PATH
+    // The path is named where the write is, not where the script first mentions a protected name (it may only read it)
+    return FIRST_PROTECTED_PATH.exec(match[0])?.[1] ?? FIRST_PROTECTED_PATH.exec(code)?.[1] ?? FALLBACK_PATH
+  }
+
+  return undefined
 }

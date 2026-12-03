@@ -1,4 +1,5 @@
-import { MAX_MCP_INPUT_DEPTH, MCP_PATH_FIELDS } from '../constants'
+import { MAX_MCP_INPUT_DEPTH, MCP_COMMAND_FIELDS, MCP_PATH_FIELDS } from '../constants'
+import { findShellWrite } from './findShellWrite'
 import { isNonWritingMcpTool } from './isNonWritingMcpTool'
 import { isProtectedPath } from './isProtectedPath'
 
@@ -10,8 +11,9 @@ import { isProtectedPath } from './isProtectedPath'
  * they are the tools an agent reaches for when it has them. The call is read by its input, not by the
  * server: a path field (`path`, `file_path`, `filePath`, `relative_path`, `filename`, `target`, …), or a
  * path inside an object or list in the input (`files: [{ path, content }]`), whose last component
- * is protected, in a tool whose own name does not say it only reads or deletes. Called by {@link findTodosWrite}
- * for every tool named `mcp__*`.
+ * is protected, in a tool whose own name does not say it only reads or deletes. A field that holds a shell command
+ * line (`command`, `cmd`, `script`), as the tools that run one for Claude have, is read as a shell command. Called by
+ * {@link findTodosWrite} for every tool named `mcp__*`.
  *
  * @param toolName - The full name of the MCP tool: `mcp__<server>__<tool>`.
  * @param input - The call's input, with `tool` and the other arguments beside it.
@@ -46,7 +48,15 @@ function findProtectedPathIn(value: unknown, isPathField: boolean, depth: number
   if (typeof value === 'object' && value !== null) {
     for (const [field, fieldValue] of Object.entries(value)) {
       // `filePath`, `file_path` and `file-path` are the same field
-      const isPath = MCP_PATH_FIELDS.has(field.toLowerCase().replace(/[_-]/g, ''))
+      const normalizedField = field.toLowerCase().replace(/[_-]/g, '')
+
+      // A shell command line in the input (a tool that runs one for Claude) is read as a shell reads it
+      if (MCP_COMMAND_FIELDS.has(normalizedField) && typeof fieldValue === 'string') {
+        const written = findShellWrite(fieldValue, 'posix')
+        if (written !== undefined) return written
+      }
+
+      const isPath = MCP_PATH_FIELDS.has(normalizedField)
       const found = findProtectedPathIn(fieldValue, isPath, depth + 1)
       if (found !== undefined) return found
     }

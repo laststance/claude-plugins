@@ -12,7 +12,8 @@ import { isProtectedPath } from './isProtectedPath'
  *
  * Why it exists: `Set-Content TODOS.md 'x'` and `'x' | Out-File -FilePath TODOS.md` write the file without
  * a redirection. The text a cmdlet writes (`-Value`, the second positional word) is not a file, so
- * `Add-Content notes.txt TODOS.md` is left alone. Called by {@link findShellWrite}.
+ * `Add-Content notes.txt TODOS.md` is left alone. A path parameter takes a list: `-Path notes.md,TODOS.md` writes both.
+ * Called by {@link findShellWrite}.
  *
  * @param commandName - The cmdlet or alias, lower case.
  * @param argumentWords - The words after the cmdlet's name, quotes already removed.
@@ -42,14 +43,21 @@ export function findPowershellTarget(commandName: string, argumentWords: readonl
         value = argumentWords[index + 1]
         index += 1
       }
-      if (isPathParameter && value !== undefined && isProtectedPath(value)) return value
+      const protectedInList = isPathParameter && value !== undefined ? findProtectedInList(value) : undefined
+      if (protectedInList !== undefined) return protectedInList
       continue
     }
 
     // A writer's first positional word is its path; the ones after it are what it writes
-    if (isWriter && positionalCount === 0 && isProtectedPath(word)) return word
+    const protectedFirstWord = isWriter && positionalCount === 0 ? findProtectedInList(word) : undefined
+    if (protectedFirstWord !== undefined) return protectedFirstWord
     positionalCount += 1
   }
 
   return undefined
+}
+
+/** PowerShell takes a list of paths written with commas (`notes.md,TODO.md`): each one is a path of its own. */
+function findProtectedInList(paths: string): string | undefined {
+  return paths.split(',').find(isProtectedPath)
 }

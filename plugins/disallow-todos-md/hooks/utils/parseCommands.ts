@@ -1,5 +1,6 @@
-import { MAX_SUBSTITUTION_DEPTH } from '../constants'
+import { LITERAL_DOLLAR, MAX_SUBSTITUTION_DEPTH } from '../constants'
 import type { ShellDialect } from '../constants'
+import { substitutionTextsOf } from './substitutionTextsOf'
 
 /** One redirection of a simple command: `> file`, `2>> file`, `<< EOF`, `<<< text`. */
 export type Redirect = {
@@ -22,6 +23,8 @@ type PendingHeredoc = {
   redirect: Redirect
   /** `<<-` ignores the tabs in front of the delimiter line. */
   isStrippingTabs: boolean
+  /** A delimiter written without quotes or a backslash lets the shell run the `$( )` and backticks of the body. */
+  isExpanding: boolean
 }
 
 /** The characters that end an unquoted word. */
@@ -55,13 +58,16 @@ const SUBSTITUTION_PLACEHOLDER = '$(…)'
  * `git commit -m "mention > TODOS.md"` the `>` is text, in `echo x >TODOS.md` it is a redirection, and a heredoc
  * body is data for `cat` but code for `python3 -`. Called by {@link findShellWrite}.
  *
- * The reader follows quotes, escapes, comments, separators (`;`, `&&`, `|`, newlines), subshells,
- * `$( )` and backtick lists (their commands are returned too, even inside double quotes), heredocs (also inside
- * `$( )`) and here-strings. It never throws and reads each character once: a quote or heredoc that
- * is not closed runs to the end of the text.
+ * The reader follows quotes, escapes, comments, separators (`;`, `&&`, `|`, newlines), subshells, arithmetic
+ * commands (`(( … ))`, which it skips whole), `$( )` and backtick lists (their commands are returned too, even
+ * inside double quotes and inside the body of a heredoc whose delimiter is not quoted), heredocs (also inside
+ * `$( )`) and here-strings. It never throws and reads each character once: a quote or heredoc that is not
+ * closed runs to the end of the text. A `$` that is text (in single quotes, or after a backslash) comes back as
+ * {@link LITERAL_DOLLAR}, so that it is not read as the start of a variable.
  *
  * @param source - The command line, as the tool call spelled it.
  * @param dialect - The shell it is written for: `posix` (Bash, zsh, sh) or `powershell`.
+ * @param nesting - How deep this text sits inside the substitutions of a heredoc body; the caller leaves it out.
  * @returns The simple commands in the order they end, those inside a `$( )` before the command that holds them.
  * @example
  * parseCommands('cat >> "TODOS.md" <<EOF\nx\nEOF', 'posix')
@@ -69,8 +75,10 @@ const SUBSTITUTION_PLACEHOLDER = '$(…)'
  * parseCommands("git commit -m 'a > TODOS.md'", 'posix')
  * // => [{ words: ['git', 'commit', '-m', 'a > TODOS.md'], redirects: [] }]
  */
-export function parseCommands(source: string, dialect: ShellDialect): SimpleCommand[] {
+export function parseCommands(source: string, dialect: ShellDialect, nesting = 0): SimpleCommand[] {
   const isPosix = dialect === 'posix'
+  // Where the last line break is, so that a here-string opener on the last line is not searched for more lines
+  const lastLineBreakIndex = source.lastIndexOf('\n')
   const escapeCharacter = isPosix ? '\\' : '`'
   const wordEndCharacters = WORD_END_CHARACTERS[dialect]
   const redirectOperator = REDIRECT_OPERATOR[dialect]
@@ -90,13 +98,37 @@ export function parseCommands(source: string, dialect: ShellDialect): SimpleComm
     return lineBreakIndex === -1 ? source.length : lineBreakIndex
   }
 
+  /** The index just after the `))` that closes the arithmetic command that starts at `from`, or the end of the text. */
+  function endOfArithmeticCommand(from: number): number {
+    let openParentheses = 0
+    let index = from
+    while (index < source.length) {
+      const character = source.charAt(index)
+      if (character === '(') openParentheses += 1
+      if (character === ')') openParentheses -= 1
+      index += 1
+      if (openParentheses === 0) return index
+    }
+    return source.length
+  }
+
+  /** Skips blanks, and a line break that the escape character joins to the next line. */
   function skipBlanks(): void {
-    while (position < source.length && ' \t\r'.includes(source.charAt(position))) position += 1
+    while (position < source.length) {
+      const character = source.charAt(position)
+      if (' \t\r'.includes(character)) {
+        position += 1
+      } else if (character === escapeCharacter && source.charAt(position + 1) === '\n') {
+        position += 2
+      } else {
+        break
+      }
+    }
   }
 
   /** Reads the bodies of the heredocs a line opened: each runs up to a line that is its delimiter by itself. */
   function readHeredocBodies(pendingHeredocs: PendingHeredoc[]): void {
-    for (const { redirect, isStrippingTabs } of pendingHeredocs.splice(0)) {
+    for (const { redirect, isStrippingTabs, isExpanding } of pendingHeredocs.splice(0)) {
       const bodyLines: string[] = []
 
       while (position < source.length) {
@@ -110,6 +142,13 @@ export function parseCommands(source: string, dialect: ShellDialect): SimpleComm
       }
 
       redirect.body = bodyLines.join('\n')
+
+      // The shell runs what `$( )` and backticks hold in a body that its delimiter leaves open to expansion
+      if (isExpanding && nesting < MAX_SUBSTITUTION_DEPTH) {
+        for (const substitution of substitutionTextsOf(redirect.body)) {
+          commands.push(...parseCommands(substitution, dialect, nesting + 1))
+        }
+      }
     }
   }
 
@@ -136,7 +175,7 @@ export function parseCommands(source: string, dialect: ShellDialect): SimpleComm
         position += 1
         return text
       }
-      text += character
+      text += character === '$' ? LITERAL_DOLLAR : character
       position += 1
     }
 
@@ -165,13 +204,13 @@ export function parseCommands(source: string, dialect: ShellDialect): SimpleComm
         const escaped = source.charAt(position + 1)
         if (!isPosix) {
           // The backtick makes any character text
-          text += escaped
+          text += escaped === '$' ? LITERAL_DOLLAR : escaped
           position += 2
         } else if (escaped === '\n') {
           // A backslash before a line break joins the lines
           position += 2
         } else if (escaped !== '' && POSIX_DOUBLE_QUOTE_ESCAPES.includes(escaped)) {
-          text += escaped
+          text += escaped === '$' ? LITERAL_DOLLAR : escaped
           position += 2
         } else {
           // A backslash that escapes nothing is text
@@ -214,7 +253,7 @@ export function parseCommands(source: string, dialect: ShellDialect): SimpleComm
         position += 2
         continue
       }
-      text += character
+      text += character === '$' ? LITERAL_DOLLAR : character
       position += 1
     }
 
@@ -224,8 +263,8 @@ export function parseCommands(source: string, dialect: ShellDialect): SimpleComm
   /** Reads a PowerShell here-string (`@'` or `@"` at the end of a line, up to a line that starts with the closing `'@` or `"@`). */
   function readHereString(): string | undefined {
     const quote = source.charAt(position + 1)
+    if (position > lastLineBreakIndex) return undefined
     const firstLineBreakIndex = source.indexOf('\n', position)
-    if (firstLineBreakIndex === -1) return undefined
 
     const terminatorIndex = source.indexOf(`\n${quote}@`, firstLineBreakIndex)
     const contentEnd = terminatorIndex === -1 ? source.length : terminatorIndex
@@ -258,7 +297,7 @@ export function parseCommands(source: string, dialect: ShellDialect): SimpleComm
       if (character === escapeCharacter) {
         const escaped = source.charAt(position + 1)
         position += 2
-        if (escaped !== '\n') word += escaped
+        if (escaped !== '\n') word += escaped === '$' ? LITERAL_DOLLAR : escaped
         continue
       }
 
@@ -356,6 +395,24 @@ export function parseCommands(source: string, dialect: ShellDialect): SimpleComm
         return
       }
 
+      // An arithmetic command `(( … ))` is not a list of commands: its `<<` is a shift, never a heredoc
+      if (isPosix && character === '(' && source.charAt(position + 1) === '(' && words.length === 0 && redirects.length === 0) {
+        position = endOfArithmeticCommand(position)
+        continue
+      }
+
+      // A PowerShell expression in parentheses, in the place of an argument, stands for its last word
+      if (!isPosix && character === '(' && words.length > 0) {
+        position += 1
+        const commandsBefore = commands.length
+        if (depth < MAX_SUBSTITUTION_DEPTH) readList(')', depth + 1)
+        const lastCommand = commands.length > commandsBefore ? commands[commands.length - 1] : undefined
+        // A property of the result (`(Get-Item x).FullName`) is no longer the last word of the group
+        const isWholeArgument = position >= source.length || ' \t\r\n;|&)'.includes(source.charAt(position))
+        words.push((isWholeArgument ? lastCommand?.words[lastCommand.words.length - 1] : undefined) ?? SUBSTITUTION_PLACEHOLDER)
+        continue
+      }
+
       // The parentheses of a subshell, a function or a case pattern split commands like a separator does
       if (character === '(' || character === ')') {
         position += 1
@@ -379,10 +436,13 @@ export function parseCommands(source: string, dialect: ShellDialect): SimpleComm
         }
 
         skipBlanks()
+        const targetStart = position
         const redirect: Redirect = { operator, target: readWord(depth, closer), body: undefined }
         redirects.push(redirect)
         if (operator === '<<' || operator === '<<-') {
-          pendingHeredocs.push({ redirect, isStrippingTabs: operator === '<<-' })
+          // A quote or a backslash in the delimiter keeps the shell from expanding the body
+          const isExpanding = !/['"\\]/.test(source.slice(targetStart, position))
+          pendingHeredocs.push({ redirect, isStrippingTabs: operator === '<<-', isExpanding })
         }
         continue
       }

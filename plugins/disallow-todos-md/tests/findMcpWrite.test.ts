@@ -63,6 +63,35 @@ describe('an MCP tool that writes a file', () => {
     expect(written).toEqual(['TODOS.md', 'notes/TODOS.md', 'TODOS.md'])
   })
 
+  test('reads the shell command line of a tool that runs one for Claude', () => {
+    // Arrange
+    const calls: [string, Record<string, unknown>][] = [
+      ['mcp__cua__space_bash', { command: 'echo x >> TODOS.md' }],
+      ['mcp__shellwright__shell_send', { cmd: 'tee -a docs/todo.md' }],
+      ['mcp__runner__execute', { script: "python3 -c \"open('TODO.md', 'a')\"" }],
+    ]
+
+    // Act
+    const written = calls.map(([toolName, input]) => findMcpWrite(toolName, input))
+
+    // Assert
+    expect(written).toEqual(['TODOS.md', 'docs/todo.md', 'TODO.md'])
+  })
+
+  test('lets a tool that runs a shell command line through when the line does not write the file', () => {
+    // Arrange
+    const calls: [string, Record<string, unknown>][] = [
+      ['mcp__cua__space_bash', { command: 'cat TODOS.md' }],
+      ['mcp__runner__execute', { script: 'git rm TODOS.md' }],
+    ]
+
+    // Act
+    const refusedCalls = calls.filter(([toolName, input]) => findMcpWrite(toolName, input) !== undefined)
+
+    // Assert
+    expect(refusedCalls).toEqual([])
+  })
+
   test('refuses TODO.md as well as TODOS.md, in any letter case', () => {
     // Arrange
     const calls: [string, Record<string, unknown>][] = [

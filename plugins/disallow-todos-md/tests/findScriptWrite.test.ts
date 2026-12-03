@@ -264,3 +264,90 @@ describe('findScriptWrite: a script that does not write a protected file', () =>
     expect(writtenWhenNotReadingRedirects).toBeUndefined()
   })
 })
+
+describe('findScriptWrite: a path built by a call or a division', () => {
+  test('refuses a write whose path is joined from the directory and the name', () => {
+    // Arrange
+    const scripts = [
+      'open(os.path.join(root, "TODOS.md"), "a")',
+      "fs.writeFileSync(path.join('docs', 'TODO.md'), 'x')",
+      "fs.appendFileSync(path.resolve(__dirname, 'TODOS.md'), 'x')",
+    ]
+
+    // Act
+    const written = scripts.map(script => findScriptWrite(script))
+
+    // Assert
+    expect(written).toEqual(['TODOS.md', 'TODO.md', 'TODOS.md'])
+  })
+
+  test('refuses a write through a variable that holds a path divided from a directory', () => {
+    // Arrange
+    const scripts = [
+      "p = Path('docs') / 'TODOS.md'\np.write_text('x')",
+      "p = Path.cwd() / 'TODO.md'; p.write_text('x')",
+      "p = pathlib.Path(root) / \"TODOS.md\"\nwith p.open('a') as handle: pass",
+    ]
+
+    // Act
+    const written = scripts.map(script => findScriptWrite(script))
+
+    // Assert
+    expect(written).toEqual(['TODOS.md', 'TODO.md', 'TODOS.md'])
+  })
+
+  test('lets a script read a path that is joined from the directory and the name', () => {
+    // Arrange
+    const scripts = [
+      'print(open(os.path.join(root, "TODOS.md")).read())',
+      "fs.readFileSync(path.join('docs', 'TODO.md'), 'utf8')",
+      "p = Path('docs') / 'TODOS.md'\nprint(p.read_text())",
+    ]
+
+    // Act
+    const writtenScripts = scripts.filter(script => findScriptWrite(script) !== undefined)
+
+    // Assert
+    expect(writtenScripts).toEqual([])
+  })
+})
+
+describe('findScriptWrite: what it names and what it takes for a redirection', () => {
+  test('names the path that is written, not the one that is read first', () => {
+    // Arrange
+    const script = "text = open('archive/TODO.md').read()\nopen('release/TODOS.md', 'w').write(text)"
+
+    // Act
+    const written = findScriptWrite(script)
+
+    // Assert
+    expect(written).toBe('release/TODOS.md')
+  })
+
+  test('lets a > in front of a directory that is named TODOS.md, or of markup, through', () => {
+    // Arrange
+    const scripts = [
+      '{ print > "docs/TODO.md/notes.txt" }',
+      "print('<code>TODOS.md</code>')",
+      "console.log('<li>TODO.md</li>')",
+      '{ print > "TODOS.md/notes.txt" }',
+    ]
+
+    // Act
+    const writtenScripts = scripts.filter(script => findScriptWrite(script) !== undefined)
+
+    // Assert
+    expect(writtenScripts).toEqual([])
+  })
+
+  test('still reads a > in front of the name as a redirection when a quote follows it', () => {
+    // Arrange
+    const scripts = ['{ print > "TODOS.md" }', "{ print >> 'docs/TODO.md' }", '{ print > TODOS.md }']
+
+    // Act
+    const written = scripts.map(script => findScriptWrite(script))
+
+    // Assert
+    expect(written).toEqual(['TODOS.md', 'docs/TODO.md', 'TODOS.md'])
+  })
+})

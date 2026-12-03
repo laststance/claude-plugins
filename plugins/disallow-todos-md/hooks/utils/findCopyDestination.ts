@@ -1,4 +1,5 @@
 import { COPY_FLAGS_WITH_VALUE, POWERSHELL_DESTINATION_PARAMETERS } from '../constants'
+import { baseName } from './baseName'
 import { isDirectoryLike } from './isDirectoryLike'
 import { isProtectedPath } from './isProtectedPath'
 
@@ -10,7 +11,9 @@ const TARGET_DIRECTORY_PREFIX = '--target-directory='
  * Why it exists: the rule is about the name the file ends up with. `cp notes.md TODOS.md` creates
  * it, while `mv TODOS.md old.md` moves it away from the name and is allowed. A destination spelled as a
  * directory (`docs/`, `.`, `-t docs`) or several sources give each source's own name, so
- * `cp /tmp/TODOS.md .` creates it too. Called by {@link findShellWrite}.
+ * `cp /tmp/TODOS.md .` creates it too. A plain word with no extension (`docs`) may be a directory that only the file
+ * system knows, so a protected source copied or moved to one is refused as well: `mv TODOS.md BACKLOG.md` runs and
+ * `mv TODOS.md archive` does not. Called by {@link findShellWrite}.
  *
  * @param commandName - The program, lower case. `ln` with one operand links it into the working directory under its own name; `install -d` makes directories and writes no file.
  * @param argumentWords - The words after the program's name, quotes already removed.
@@ -84,6 +87,9 @@ export function findCopyDestination(commandName: string, argumentWords: readonly
 
   // Into a directory, each file keeps its source's name; onto a plain word, the destination's name is the file's
   const isIntoDirectory = targetDirectory !== undefined || sources.length > 1 || isDirectoryLike(destination)
-  const writtenPaths = isIntoDirectory ? sources : [destination]
-  return writtenPaths.find(isProtectedPath)
+  if (isIntoDirectory) return sources.find(isProtectedPath)
+
+  // A plain word that has no extension may be a directory that only the file system knows, and then the file keeps its name in it
+  const mayBeDirectory = !baseName(destination).includes('.')
+  return (mayBeDirectory ? [destination, ...sources] : [destination]).find(isProtectedPath)
 }

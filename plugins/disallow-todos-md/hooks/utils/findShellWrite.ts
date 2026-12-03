@@ -1,5 +1,7 @@
 import {
   COPY_COMMANDS,
+  IN_PLACE_FLAGS_WITH_VALUE,
+  INLINE_CODE_FLAG_PREFIX,
   MAX_SCANNED_CHARS,
   MAX_SHELL_DEPTH,
   OPERAND_WRITERS,
@@ -8,7 +10,9 @@ import {
   POWERSHELL_INTERPRETERS,
   SCRIPT_INTERPRETERS,
   SHELL_COMMAND_FLAG,
+  SHELL_FLAGS_WITH_VALUE,
   SHELL_INTERPRETERS,
+  WATCH_FLAGS_WITH_VALUE,
   WRITING_OPERATORS,
 } from '../constants'
 import type { ShellDialect } from '../constants'
@@ -26,6 +30,8 @@ import { isProtectedPath } from './isProtectedPath'
 import { operandsOf } from './operandsOf'
 import { parseCommands } from './parseCommands'
 import type { SimpleCommand } from './parseCommands'
+import { restoreDollars } from './restoreDollars'
+import { splitEnvStrings } from './splitEnvStrings'
 import { takeAssignments } from './takeAssignments'
 
 /**
@@ -33,12 +39,12 @@ import { takeAssignments } from './takeAssignments'
  *
  * Why it exists: the file tools are not the only way to write TODOS.md; `cat >> TODOS.md <<EOF`,
  * `tee -a TODOS.md`, `sed -i … TODOS.md` or `python3 -c "open('TODOS.md', 'a')…"` do it too. Called by
- * {@link findTodosWrite} for the `command` of a Bash or PowerShell call, and by itself for the line a
- * shell is given with `-c`, `eval` or a heredoc.
+ * {@link findTodosWrite} for the `command` of a Bash, PowerShell or Monitor call, and by itself for the line a
+ * shell is given with `-c`, `eval`, `watch` or a heredoc.
  *
  * It refuses what writes the file: a redirection onto it (`>`, `>>`, `>|`, `&>`, `2>`, `<>`; a heredoc
  * or here-string comes with one), `tee`, `sponge`, `touch`, `truncate`, a `cp`/`mv`/`ln`/`install`/`git mv`
- * that leaves a file under the name, `dd of=`, `curl -o`, `wget -O`, an in-place `sed`/`perl`/`ruby`/`awk`,
+ * that leaves a file under the name, `dd of=`, `curl -o` and `-O`, `wget`, an in-place `sed`/`perl`/`ruby`/`awk`,
  * an interpreter's script that opens it for writing, the PowerShell cmdlets that write a file, and any of
  * these inside `sh -c`, `eval`, `$( )`, `sudo`, `env`, `xargs` and the like. It lets through what only
  * reads, searches, deletes or moves the file away: `cat`, `grep`, `rm`, `git rm`, `git mv TODOS.md BACKLOG.md`.
@@ -55,6 +61,13 @@ import { takeAssignments } from './takeAssignments'
  * findShellWrite('git rm TODOS.md && git commit -m "Move TODOS.md to issues"', 'posix') // => undefined
  */
 export function findShellWrite(source: string, dialect: ShellDialect, depth = 0): string | undefined {
+  const written = readShellWrite(source, dialect, depth)
+  // A `$` that was text comes out as the `$` it was spelled with
+  return written === undefined ? undefined : restoreDollars(written)
+}
+
+/** Reads a command line command by command, then (in PowerShell) the .NET calls its text may hold. */
+function readShellWrite(source: string, dialect: ShellDialect, depth: number): string | undefined {
   // A command nested too deep, or too long to be something a person wrote, is passed on unread
   if (depth >= MAX_SHELL_DEPTH || source.length > MAX_SCANNED_CHARS) return undefined
 
@@ -65,8 +78,10 @@ export function findShellWrite(source: string, dialect: ShellDialect, depth = 0)
   }
 
   // PowerShell reaches .NET (`[IO.File]::WriteAllText('TODOS.md', …)`), which is script text like any other.
-  // Its redirections were read with the commands above, so a `>` inside a quoted string is not looked at again.
-  return dialect === 'powershell' ? findScriptWrite(source, false) : undefined
+  // Its redirections were read with the commands above, so a `>` inside a quoted string is not looked at again,
+  // and only text that has a static call or a new object in it can hold such a call.
+  const mayCallDotNet = source.includes('::') || /new-object/i.test(source)
+  return dialect === 'powershell' && mayCallDotNet ? findScriptWrite(source, false) : undefined
 }
 
 /** Reads one simple command: its redirections first, which write wherever they are, then the program. */
@@ -84,7 +99,9 @@ function findCommandWrite(
     if (WRITING_OPERATORS.has(redirect.operator) && isProtectedPath(target)) return target
   }
 
-  const words = wordsAfterAssignments.map(word => expandVariables(word, knownVariables, dialect))
+  const expandedWords = wordsAfterAssignments.map(word => expandVariables(word, knownVariables, dialect))
+  // `env -S 'tee TODOS.md'` runs the words its string holds
+  const words = splitEnvStrings(expandedWords)
   const programIndex = commandIndexOf(words)
   if (programIndex === -1) return undefined
 
@@ -125,35 +142,50 @@ function findProgramWrite(
     if (powershellTarget !== undefined) return powershellTarget
   }
 
-  // `sed -i`, `perl -pi`, `ruby -i`, `awk -i inplace` rewrite their file operands
+  // `sed -i`, `perl -pi`, `ruby -i`, `awk -i inplace` rewrite their file operands, but not the script file `-f` reads
   if (hasInPlaceFlag(programName, argumentWords)) {
-    const rewrittenPath = operandsOf(argumentWords).find(isProtectedPath)
+    const rewrittenPath = operandsOf(argumentWords, IN_PLACE_FLAGS_WITH_VALUE.get(programName)).find(isProtectedPath)
     if (rewrittenPath !== undefined) return rewrittenPath
   }
 
-  // `eval` runs its words as a command line
-  if (programName === 'eval') return findShellWrite(argumentWords.join(' '), dialect, depth + 1)
+  // `eval` runs its words as a command line, and so does `watch`
+  if (programName === 'eval') return findShellWrite(restoreDollars(argumentWords.join(' ')), dialect, depth + 1)
+  if (programName === 'watch') {
+    const watchedWords = operandsOf(argumentWords, WATCH_FLAGS_WITH_VALUE)
+    return findShellWrite(restoreDollars(watchedWords.join(' ')), dialect, depth + 1)
+  }
 
-  // A shell runs the line after `-c`, and the commands a heredoc or here-string feeds it
+  // A shell runs the line after `-c`; its standard input is the script only when no `-c` and no script file gives one
   if (SHELL_INTERPRETERS.has(programName)) {
     const commandLines = argumentWords.flatMap((word, index) =>
       SHELL_COMMAND_FLAG.test(word) && index + 1 < argumentWords.length ? [argumentWords[index + 1] ?? ''] : [],
     )
-    return findWriteInLines([...commandLines, ...inputTextsOf(command)], 'posix', depth)
+    const hasCommandFlag = argumentWords.some(word => SHELL_COMMAND_FLAG.test(word))
+    const hasScriptFile = operandsOf(argumentWords, SHELL_FLAGS_WITH_VALUE).length > 0
+    const readsScriptFromStdin = !hasCommandFlag && (!hasScriptFile || argumentWords.includes('-s'))
+    const lines = [...commandLines, ...(readsScriptFromStdin ? inputTextsOf(command) : [])]
+    return findWriteInLines(lines, 'posix', depth)
   }
 
   // PowerShell runs the words after `-Command` as a command line
   if (POWERSHELL_INTERPRETERS.has(programName)) {
     const commandFlagIndex = argumentWords.findIndex(word => POWERSHELL_COMMAND_FLAG.test(word))
     const commandLines = commandFlagIndex === -1 ? [] : [argumentWords.slice(commandFlagIndex + 1).join(' ')]
-    return findWriteInLines([...commandLines, ...inputTextsOf(command)], 'powershell', depth)
+    const readsScriptFromStdin = commandFlagIndex === -1
+    return findWriteInLines([...commandLines, ...(readsScriptFromStdin ? inputTextsOf(command) : [])], 'powershell', depth)
   }
 
-  // An interpreter's program text is a word that is no flag, or a heredoc or here-string on standard input
+  // An interpreter's program text is in its words (also one written right after its flag, `-e'code'`), or on its
+  // standard input when it is given no program and no script file
   if (SCRIPT_INTERPRETERS.test(programName)) {
-    const codeTexts = [...argumentWords.filter(word => !word.startsWith('-')), ...inputTextsOf(command)]
+    const operands = argumentWords.filter(word => !word.startsWith('-'))
+    const readsProgramFromStdin = operands.length === 0 || operands.includes('-')
+    const codeTexts = [
+      ...argumentWords.map(word => word.replace(INLINE_CODE_FLAG_PREFIX, '')),
+      ...(readsProgramFromStdin ? inputTextsOf(command) : []),
+    ]
     for (const code of codeTexts) {
-      const written = findScriptWrite(code)
+      const written = findScriptWrite(restoreDollars(code))
       if (written !== undefined) return written
     }
   }
@@ -164,7 +196,7 @@ function findProgramWrite(
 /** Reads each command line a shell was given, one level deeper than the shell that was given them. */
 function findWriteInLines(commandLines: readonly string[], dialect: ShellDialect, depth: number): string | undefined {
   for (const commandLine of commandLines) {
-    const written = findShellWrite(commandLine, dialect, depth + 1)
+    const written = findShellWrite(restoreDollars(commandLine), dialect, depth + 1)
     if (written !== undefined) return written
   }
   return undefined

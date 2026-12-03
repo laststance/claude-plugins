@@ -253,6 +253,39 @@ describe('the shell tools', () => {
     expect(written).toBe('C:\\repo\\TODOS.md')
   })
 
+  test('reads the command of a Monitor call as a POSIX shell command', () => {
+    // Arrange
+    const call = { tool: 'Monitor', command: 'tail -f build.log | tee -a TODOS.md', description: 'watch the build' }
+
+    // Act
+    const written = findTodosWrite(call)
+
+    // Assert
+    expect(written).toBe('TODOS.md')
+  })
+
+  test('refuses a Write that only gives its path in the path field', () => {
+    // Arrange
+    const call = { tool: 'Write', path: '/repo/TODO.md', content: 'x' }
+
+    // Act
+    const written = findTodosWrite(call)
+
+    // Assert
+    expect(written).toBe('/repo/TODO.md')
+  })
+
+  test('shows a dollar sign in the path that a command wrote as the $ it was spelled with', () => {
+    // Arrange
+    const call = { tool: 'Bash', command: 'echo x > "$HOME/TODOS.md"' }
+
+    // Act
+    const written = findTodosWrite(call)
+
+    // Assert
+    expect(written).toBe('$HOME/TODOS.md')
+  })
+
   test('lets a Bash command that reads TODOS.md through', () => {
     // Arrange
     const call = { tool: 'Bash', command: 'cat TODOS.md' }

@@ -1,4 +1,4 @@
-import { ASSIGNMENT_WORD, COMMAND_WRAPPERS, DURATION_WORD, RESERVED_WORDS } from '../constants'
+import { ASSIGNMENT_WORD, COMMAND_WRAPPERS, DURATION_WORD, RESERVED_WORDS, WRAPPER_OPERANDS } from '../constants'
 import { commandNameOf } from './commandNameOf'
 
 /**
@@ -61,6 +61,8 @@ export function commandIndexOf(words: readonly string[]): number {
       }
       break
     }
+    // A wrapper like `flock FILE program` takes operands of its own before the program
+    index += WRAPPER_OPERANDS.get(wrapperName) ?? 0
   }
 
   return -1

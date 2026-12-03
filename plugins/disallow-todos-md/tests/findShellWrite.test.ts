@@ -292,7 +292,7 @@ describe('tee, sponge, touch, truncate, dd, curl and wget', () => {
 
   test('lets curl download a URL that is named TODOS.md into another file', () => {
     // Arrange
-    const commands = ['curl -sS https://example.test/TODOS.md -o notes.md', 'curl -O https://example.test/TODOS.md']
+    const commands = ['curl -sS https://example.test/TODOS.md -o notes.md', 'curl -sS https://example.test/TODOS.md']
 
     // Act
     const written = commands.map(command => findShellWrite(command, 'posix'))
