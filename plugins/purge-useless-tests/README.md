@@ -31,7 +31,7 @@ It stores no file contents and no key on disk. Under the plugin's data directory
 
 ## Try it
 
-You need Node.js 20.3 or later, Claude Code, and a Vercel AI Gateway key. Allow about five minutes.
+You need Node.js 20.3 or later, Claude Code 2.1.333 or later, and a Vercel AI Gateway key. Allow about five minutes.
 
 1. Install the plugin and give it a key:
 
@@ -167,7 +167,7 @@ Read these before relying on the plugin.
 - **Only file tools.** Files Claude creates through a shell command are not seen. `MultiEdit` and notebook edits make a file ineligible, because their output cannot be verified.
 - **Already committed files.** If Claude committed before the turn ended, the deletion needs a new commit; the message tells Claude so. The plugin checks that the file is gone from the working tree and from git's index, not that the deletion was committed.
 - **Claude Code only.** There is no Codex CLI version yet.
-- It needs the `UserPromptExpansion` event and the `prompt_id` field Claude Code puts in hook events (both present in 2.1.333). Where the event does not reach the plugin, the on command says that the hook did not run, and nothing is sent. Verified on Claude Code 2.1.333, macOS, Node.js 24.
+- It needs the `UserPromptExpansion` event and the `prompt_id` field Claude Code puts in hook events (both present in 2.1.333, the minimum: `plugin.json` says `"engines": { "claude-code": ">=2.1.333" }`). Where the event does not reach the plugin, the on command says that the hook did not run, and nothing is sent. Verified on Claude Code 2.1.333, macOS, Node.js 24; `claude plugin validate` on 2.1.335 accepts the manifest. `plugin.json` also declares the one host the plugin reaches, `ai-gateway.vercel.sh` (`network.hosts`); Claude Code lists it and does not allow or block anything by it.
 
 ## Benchmark
 
