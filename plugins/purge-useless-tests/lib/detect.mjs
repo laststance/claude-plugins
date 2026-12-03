@@ -290,10 +290,12 @@ function endOfRegex(text, from) {
  *
  * @param text - File contents.
  * @param extension - The file's extension, in lowercase.
+ * @param texts - Optional map that receives, for each quoted text, what stood between its quotes,
+ *   by the index in the returned code of its opening quote.
  * @returns The code, with the quotes left in place and nothing between them; an empty string
  *   for a language whose comments are not known here.
  */
-function codeOnly(text, extension) {
+function codeOnly(text, extension, texts = null) {
   const hasSlash = SLASH_COMMENTS.has(extension);
   const hasHash = HASH_COMMENTS.has(extension);
   const hasDash = extension === ".lua";
@@ -358,12 +360,16 @@ function codeOnly(text, extension) {
       out += character;
       return index + (one === undefined ? 1 : one.length);
     }
+    const quoteAt = out.length;
     out += character + character;
+    let end;
     if (character === "`") {
       // A template in JavaScript, plain text in Go and shell
-      return isScript ? endOfTemplate(text, index + 1) : endOfQuoted(text, index + 1, "`", true, hasHash);
-    }
-    return endOfQuoted(text, index + 1, character, isLong, true);
+      end = isScript ? endOfTemplate(text, index + 1) : endOfQuoted(text, index + 1, "`", true, hasHash);
+    } else end = endOfQuoted(text, index + 1, character, isLong, true);
+    // What stood between the quotes is kept on the side, for the one reader that needs it: the name in an import
+    texts?.set(quoteAt, text.slice(index + 1, end - 1));
+    return end;
   }
 }
 
@@ -495,20 +501,30 @@ function readRegularFile(real) {
 /**
  * Collects the module paths a test file imports.
  *
+ * Reads the code only: an import written in a comment or inside a text is not one, and must not
+ * decide which file is sent as the code under test. A language whose comments are not known here
+ * has no imports.
+ *
  * @param text - Test file contents.
+ * @param extension - The file's extension, as in its name.
  * @returns `relative` specifiers (start with `.`) and `absolute` ones (package or module names).
  */
-function importsOf(text) {
+function importsOf(text, extension) {
   const relativeSpecifiers = [];
   const absoluteSpecifiers = [];
+  // Every text in the code is empty; what stood in each is kept by the place of its opening quote
+  const quoted = new Map();
+  const code = codeOnly(text, extension.toLowerCase(), quoted);
   // JavaScript, TypeScript, Ruby: a quoted specifier after from / import / require / require_relative
-  for (const match of text.matchAll(/\b(from|import|require|require_relative)\s*\(?\s*["']([^"']+)["']/g)) {
-    const specifier = match[1] === "require_relative" && !match[2].startsWith(".") ? `./${match[2]}` : match[2];
+  for (const match of code.matchAll(/\b(from|import|require|require_relative)\s*\(?\s*(["'`])\2/g)) {
+    const written = quoted.get(match.index + match[0].length - 2);
+    if (written === undefined || written === "") continue;
+    const specifier = match[1] === "require_relative" && !written.startsWith(".") ? `./${written}` : written;
     (specifier.startsWith(".") ? relativeSpecifiers : absoluteSpecifiers).push(specifier);
   }
   // Python, Java, Kotlin: dotted module names, with leading dots for a relative import. Only spaces
   // and tabs may stand before the word: a pattern that also takes line breaks is slow on blank lines
-  for (const match of text.matchAll(/^[ \t]{0,200}(?:from|import)[ \t]{1,20}(\.{0,20})([A-Za-z_][\w.]{0,300})?(?:[ \t]{1,20}import[ \t]{1,20}(?:\(([^)]{0,2000})|([\w, \t]{1,500})))?/gm)) {
+  for (const match of code.matchAll(/^[ \t]{0,200}(?:from|import)[ \t]{1,20}(\.{0,20})([A-Za-z_][\w.]{0,300})?(?:[ \t]{1,20}import[ \t]{1,20}(?:\(([^)]{0,2000})|([\w, \t]{1,500})))?/gm)) {
     const [, dots, moduleName = "", listed, inline = ""] = match;
     // `import a as b, c`: the name before `as` is the module's own
     const names = (listed ?? inline).split(",").map((name) => name.trim().split(/\s+/)[0]).filter(Boolean);
@@ -561,7 +577,7 @@ export function findSubject(root, testPath, testText, sessionPaths) {
   if (!base) return { status: "none" };
   const testDirectory = join(root, dirname(testPath));
   const extension = extname(testPath);
-  const imports = importsOf(testText);
+  const imports = importsOf(testText, extension);
   const testFile = join(root, testPath);
   let found = [];
 

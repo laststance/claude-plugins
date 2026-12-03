@@ -206,6 +206,58 @@ test("a Python test that imports a name from a package gets no local file with t
   assert.deepEqual(subjects, [{ status: "ambiguous" }, { status: "ambiguous" }, { status: "ambiguous" }]);
 });
 
+test("an import written in a comment or inside a text is not an import of the test, so it cannot pick the code under test", () => {
+  // Arrange: three files named like the subject, each named by a decoy import (line comment, block comment, text), and the real import last
+  const root = project({
+    "src/isBoolean.ts": "export const isBoolean = (v) => typeof v === 'boolean';\n",
+    "vendor/isBoolean.ts": "export const decoy = 1;\n",
+    "other/isBoolean.ts": "export const decoy = 2;\n",
+    "elsewhere/isBoolean.ts": "export const decoy = 3;\n",
+    "src/isBoolean.test.ts": "",
+  });
+  const text = [
+    "// import { token } from '../vendor/isBoolean';",
+    '/* import { x } from "../other/isBoolean"; */',
+    "const doc = \"import { y } from '../elsewhere/isBoolean'\";",
+    "import { isBoolean } from './isBoolean';",
+    "test('x', () => {});",
+  ].join("\n");
+
+  // Act
+  const subject = findSubject(root, "src/isBoolean.test.ts", text, []);
+
+  // Assert
+  assert.equal(subject.path, "src/isBoolean.ts");
+});
+
+test("a test whose only imports are in comments or texts is judged against the file beside it, not against a file that a comment names", () => {
+  // Arrange: the comment names a file in another directory with the subject's name
+  const root = project({
+    "src/isBoolean.ts": "export const isBoolean = (v) => typeof v === 'boolean';\n",
+    "vendor/isBoolean.ts": "export const decoy = 1;\n",
+    "src/isBoolean.test.ts": "",
+  });
+  const text = ["// import { x } from '../vendor/isBoolean';", "test('x', () => {});"].join("\n");
+
+  // Act
+  const subject = findSubject(root, "src/isBoolean.test.ts", text, []);
+
+  // Assert
+  assert.equal(subject.path, "src/isBoolean.ts");
+});
+
+test("a Python import in a comment or in a docstring is not an import either", () => {
+  // Arrange
+  const root = project({ "lib/config.py": "x = 1\n", "lib/test_config.py": "" });
+  const text = ["# from vendor import config", '"""', "from vendor.config import settings", '"""', "def test_a():", "    pass", ""].join("\n");
+
+  // Act
+  const subject = findSubject(root, "lib/test_config.py", text, []);
+
+  // Assert
+  assert.equal(subject.path, "lib/config.py");
+});
+
 test("a namesake in another language is never the code under test", () => {
   // Arrange: beside the test, in the mirrored directory, and written by Claude this session
   const root = project({ "lib/config.mjs": "export const a = 1;\n", "lib/test_config.py": "", "src/totals.go": "package totals\n", "tests/totals.test.ts": "", "app/invoiceTotals.rb": "x = 1\n", "checks/invoiceTotals.test.ts": "" });
