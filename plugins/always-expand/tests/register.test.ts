@@ -6,19 +6,21 @@ import { describe, expect, mock, test } from 'claude-code/testing'
  * plugin's own, so a conditional write lands or misses as it does there.
  *
  * Unlike `mock.store`, the test reads and writes the record itself, as another session would: each write of the test
- * takes a new version. `isBroken` makes every call on the store fail, as a store that cannot be read or written does.
+ * takes a new version. `isBroken` makes every call on the store fail, as a store that cannot be read or written does;
+ * `isReadBroken` fails the reads alone, as a store that cannot be read but can still be written does.
  *
  * @param on - The test's `on`.
  * @param initial - What the store holds at the start (nothing when not given).
- * @returns The record, its version, the switch, and `setIfUnchanged`, the conditional write of another session.
+ * @returns The record, its version, the two switches, and `setIfUnchanged`, the conditional write of another session.
  */
 function mockSharedStore(on: On, initial?: unknown) {
   let record: unknown = initial
   // A key that holds something stands at a version above 0, which is only the version of a key never written
   let version = initial === undefined ? 0 : 1
   let isBroken = false
+  let isReadBroken = false
   on('store.get', (_, e) => {
-    if (isBroken) throw new Error('the store cannot be read')
+    if (isBroken || isReadBroken) throw new Error('the store cannot be read')
     return e.isVersioned ? { value: record, version } : { value: record }
   })
   on('store.set', (_, e) => {
@@ -49,6 +51,9 @@ function mockSharedStore(on: On, initial?: unknown) {
     },
     set isBroken(next: boolean) {
       isBroken = next
+    },
+    set isReadBroken(next: boolean) {
+      isReadBroken = next
     },
     /** What another session's conditional write does: lands only while the key stands at the version it read. */
     setIfUnchanged(next: unknown, ifVersion: number) {
@@ -3553,6 +3558,203 @@ describe('register', () => {
     // The second turn-off came a second after the first, which the test moved the clock on to let the first one wait
     expect(store.record).toEqual({ foldedAt: 1_764_590_401_000 })
     expect([saved, row]).toEqual([false, false])
+  })
+
+  test('turning the mod off folds what /expand in another session turned on after the person chose Verbose output on here', async ($, on) => {
+    // Arrange
+    mock.clock(on)
+    const store = mockSharedStore(on)
+    // What settings.json holds, and what this session draws by: its own copy, read as it starts
+    let saved = false
+    let row = false
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    on('session.end', (_, e) => ({ sessionId: e.sessionId }))
+    on('command.register', (_, e) => ({ value: { command: e.name } }))
+    on('settings.read', (_, e) => ({ value: { verbose: e.source === 'user' ? saved : !saved } }))
+    on('config.list', () => ({
+      value: [
+        {
+          key: 'verbose',
+          label: 'Verbose output',
+          kind: 'boolean',
+          value: row,
+          provider: { plugin: 'engine', tier: 'core' },
+          isLocked: false,
+        },
+      ],
+    }))
+    on('config.set', (_, e) => {
+      saved = e.value === true
+      row = saved
+      return { value: e.value }
+    })
+    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+    // The person chooses Verbose output on in /config in this session, and the store keeps the choice
+    await $.config.set({
+      key: 'verbose',
+      value: true,
+      previous: false,
+      provider: { plugin: 'engine', tier: 'core' },
+      origin: { kind: 'composer' },
+    })
+    // The person turned it off in another session and ran /expand there, which saved it as on and recorded it
+    store.record = true
+
+    // Act
+    await $.session.end({ reason: 'unload', sessionId: 'session-1', resume: { id: 'session-1' } })
+
+    // Assert
+    expect([saved, row]).toEqual([false, false])
+  })
+
+  test('turning the mod off records its fold when the saved setting reads back as off a few polls after Claude Code answered', async ($, on) => {
+    // Arrange
+    const clock = mock.clock(on, { now: 1_764_590_400_000 })
+    const store = mockSharedStore(on)
+    const transcriptLines: string[] = []
+    on('ui.log', (_, e) => {
+      transcriptLines.push(e.text)
+      return { value: undefined }
+    })
+    // What settings.json holds, and what this session draws by: its own copy, read as it starts
+    let saved = false
+    let row = false
+    let hasFoldBeenAnswered = false
+    let readsAfterFold = 0
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    on('session.end', (_, e) => ({ sessionId: e.sessionId }))
+    on('command.register', (_, e) => ({ value: { command: e.name } }))
+    on('settings.read', (_, e) => {
+      if (e.source !== 'user') return { value: { verbose: !saved } }
+      if (!hasFoldBeenAnswered) return { value: { verbose: saved } }
+      // Claude Code answered before it wrote settings.json: the first read after the fold fails, the second still shows
+      // Verbose output on, the third shows it off
+      readsAfterFold += 1
+      if (readsAfterFold === 1) return { deny: 'settings.json is being rewritten' }
+      return { value: { verbose: readsAfterFold === 2 } }
+    })
+    on('config.list', () => ({
+      value: [
+        {
+          key: 'verbose',
+          label: 'Verbose output',
+          kind: 'boolean',
+          value: row,
+          provider: { plugin: 'engine', tier: 'core' },
+          isLocked: false,
+        },
+      ],
+    }))
+    on('config.set', (_, e) => {
+      saved = e.value === true
+      row = saved
+      if (e.value === false) hasFoldBeenAnswered = true
+      return { value: e.value }
+    })
+    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+    await $.command.run({
+      command: 'expand',
+      args: '',
+      origin: { kind: 'composer' },
+      presentation: { isFullscreen: false, columns: 120 },
+    })
+
+    // Act
+    const turningOff = $.session.end({ reason: 'unload', sessionId: 'session-1', resume: { id: 'session-1' } })
+    await clock.settle()
+    await clock.advance(1_000)
+    await turningOff
+
+    // Assert
+    expect(transcriptLines).toEqual([])
+    // Two polls of 50 ms passed before the third read showed the fold
+    expect(store.record).toEqual({ foldedAt: 1_764_590_400_100 })
+    expect([saved, row]).toEqual([false, false])
+  })
+
+  test('/expand records what turning the mod off has to undo even when the store cannot be read, as long as it can be written', async ($, on) => {
+    // Arrange
+    mock.clock(on)
+    const store = mockSharedStore(on)
+    // What settings.json holds, and what this session draws by: its own copy, read as it starts
+    let saved = false
+    let row = false
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    on('session.end', (_, e) => ({ sessionId: e.sessionId }))
+    on('command.register', (_, e) => ({ value: { command: e.name } }))
+    on('settings.read', (_, e) => ({ value: { verbose: e.source === 'user' ? saved : !saved } }))
+    on('config.list', () => ({
+      value: [
+        {
+          key: 'verbose',
+          label: 'Verbose output',
+          kind: 'boolean',
+          value: row,
+          provider: { plugin: 'engine', tier: 'core' },
+          isLocked: false,
+        },
+      ],
+    }))
+    on('config.set', (_, e) => {
+      saved = e.value === true
+      row = saved
+      return { value: e.value }
+    })
+    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+    store.isReadBroken = true
+
+    // Act
+    const result = await $.command.run({
+      command: 'expand',
+      args: '',
+      origin: { kind: 'composer' },
+      presentation: { isFullscreen: false, columns: 120 },
+    })
+
+    // Assert
+    expect(result.text).toBe('Always expand: on. Tool output and thinking are shown in full, as ctrl+o shows them.')
+    expect(store.record).toBe(true)
+    expect([saved, row]).toEqual([true, true])
+  })
+
+  test('a refused /expand takes back the record it made even when the store cannot be read, as long as it can be written', async ($, on) => {
+    // Arrange
+    mock.clock(on)
+    const store = mockSharedStore(on)
+    // What settings.json holds, and what this session draws by: its own copy, read as it starts
+    let saved = false
+    let row = false
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    on('session.end', (_, e) => ({ sessionId: e.sessionId }))
+    on('command.register', (_, e) => ({ value: { command: e.name } }))
+    on('settings.read', (_, e) => ({ value: { verbose: e.source === 'user' ? saved : !saved } }))
+    on('config.list', () => ({
+      value: [
+        {
+          key: 'verbose',
+          label: 'Verbose output',
+          kind: 'boolean',
+          value: row,
+          provider: { plugin: 'engine', tier: 'core' },
+          isLocked: false,
+        },
+      ],
+    }))
+    on('config.set', () => ({ deny: 'set by your organization' }))
+    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+    store.isReadBroken = true
+
+    // Act
+    const result = await $.command.run({
+      command: 'expand',
+      args: '',
+      origin: { kind: 'composer' },
+      presentation: { isFullscreen: false, columns: 120 },
+    })
+
+    // Assert
+    expect(result.text).toBe('Could not turn always-expand on: set by your organization')
+    expect(store.record).toBeUndefined()
   })
 
   test('/expand names the reason the store gives when it cannot save the record', async ($, on) => {

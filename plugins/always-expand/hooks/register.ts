@@ -20,10 +20,12 @@ import {
 let isUnfoldedHere = false
 
 /**
- * Whether the person chose Verbose output on in `/config` in this session and `/expand` has not changed it since.
+ * Whether the person chose Verbose output on in `/config` in this session, the store could not keep the choice, and
+ * `/expand` has not changed it since.
  *
- * Kept per session as well as in the store: when the store cannot be written as the person chooses, it still says `/expand`
- * turned the setting on, and turning the mod off would fold the person's choice.
+ * Kept per session for that case alone: the store then still says `/expand` turned the setting on, and turning the mod off
+ * would fold the person's choice. Once the store holds the choice, what another session saves after it counts, and the
+ * flag is down.
  */
 let isOnChosenHere = false
 
@@ -320,8 +322,9 @@ async function recordPersonsOn($: EngineInterface, version: number | undefined):
  * Keeps the person's choice of Verbose output in `/config`, where every session reads it at once, instead of the late
  * copy of the settings; called by the `config.set` hook of {@link register}.
  *
- * The session notes the choice first, so turning the mod off honours it even when the store cannot be written and still
- * says `/expand` turned the setting on.
+ * The session notes the choice first, and keeps the note only if the store cannot be written: turning the mod off then
+ * honours the choice although the store still says `/expand` turned the setting on. Once the store holds the choice, a
+ * record that another session saves after it (an `/expand` there) is read as it stands.
  *
  * @param $ - The engine interface, for `$.clock.now` and `$.store.set`.
  * @param isOn - What the person chose.
@@ -336,6 +339,8 @@ async function rememberChoice($: EngineInterface, isOn: boolean): Promise<void> 
   const savedAt = await $.clock.now()
   // Replaces whatever `/expand` recorded: the person's choice is the latest write, whatever was read before it
   await $.store.set(EXPANDED_BY_MOD_KEY, isOn ? { personsOnAt: savedAt } : { foldedAt: savedAt })
+  // The store carries the choice now, so the session's own note is not needed any more
+  isOnChosenHere = false
 }
 
 /**
@@ -519,7 +524,7 @@ async function confirmFoldSaved($: EngineInterface): Promise<boolean> {
  * // => /config shows Verbose output: false
  */
 async function undoExpand($: EngineInterface): Promise<void> {
-  // The person chose Verbose output on in this session: theirs, whatever the store still says
+  // The person chose Verbose output on in this session and the store could not keep it: theirs, whatever the store says
   if (isOnChosenHere) return
   const held = await readHeldRecord($)
   const isRecorded = held.record === true
