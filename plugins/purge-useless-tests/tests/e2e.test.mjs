@@ -807,22 +807,44 @@ test("a stored score with an answer missing is not trusted: the gateway is asked
   assert.equal(gateway.requests.length, 2);
 });
 
-test("code under test saved in an older text encoding still counts as unchanged", async (t) => {
-  // Arrange: a person's source file holding one Latin-1 byte, which is not valid UTF-8
+test("a code file or a test file that is not plain UTF-8 text is kept and never sent, and UTF-8 with a byte order mark and accents is sent", async (t) => {
+  // Arrange: code under test as UTF-16 and as Latin-1, a test file with a NUL character and one with a replacement sign, and a UTF-8 control
   const gateway = await startGateway();
   t.after(gateway.close);
-  const world = setup();
   const env = { PURGE_USELESS_TESTS_GATEWAY_URL: gateway.url };
-  mkdirSync(join(world.root, "src"));
-  writeFileSync(join(world.root, "src/isBoolean.ts"), Buffer.concat([Buffer.from("// caf"), Buffer.from([0xe9]), Buffer.from(`\n${IS_BOOLEAN}`)]));
-  await agentWrites(world, "src/isBoolean.test.ts", IS_BOOLEAN_TEST);
+  const cases = [
+    { name: "code under test in UTF-16", subject: Buffer.from(`﻿${IS_BOOLEAN}`, "utf16le"), test: IS_BOOLEAN_TEST },
+    { name: "code under test in Latin-1", subject: Buffer.concat([Buffer.from("// caf"), Buffer.from([0xe9]), Buffer.from(`\n${IS_BOOLEAN}`)]), test: IS_BOOLEAN_TEST },
+    { name: "a test file with a NUL character", subject: Buffer.from(IS_BOOLEAN), test: `${IS_BOOLEAN_TEST}// a\u0000b\n` },
+    { name: "a test file with a replacement sign", subject: Buffer.from(IS_BOOLEAN), test: `${IS_BOOLEAN_TEST}// a � b\n` },
+    { name: "control: UTF-8 with a byte order mark and accents", subject: Buffer.from(`﻿// café ガード\n${IS_BOOLEAN}`), test: IS_BOOLEAN_TEST },
+  ];
+  const projects = [];
+  for (const { name, subject, test: text } of cases) {
+    const world = setup();
+    mkdirSync(join(world.root, "src"));
+    writeFileSync(join(world.root, "src/isBoolean.ts"), subject);
+    await agentWrites(world, "src/isBoolean.test.ts", text);
+    projects.push({ name, world });
+  }
 
   // Act
-  const result = await turnEnds(world, env);
+  const observed = [];
+  for (const { name, world } of projects) {
+    const before = gateway.requests.length;
+    const { output } = await turnEnds(world, env);
+    observed.push({ name, requests: gateway.requests.length - before, decision: output?.decision ?? null, note: output?.systemMessage?.replace(/ https:\/\/\S+$/, "") ?? null });
+  }
 
-  // Assert: listed, not kept forever as "code under test changed while being checked"
-  assert.equal(gateway.requests.length, 1);
-  assert.equal(result.output.decision, "block");
+  // Assert
+  const kept = "purge-useless-tests (PUT-SKIPPED): 1 new test file kept without checking (1 not plain UTF-8 text).";
+  assert.deepEqual(observed, [
+    { name: "code under test in UTF-16", requests: 0, decision: null, note: kept },
+    { name: "code under test in Latin-1", requests: 0, decision: null, note: kept },
+    { name: "a test file with a NUL character", requests: 0, decision: null, note: kept },
+    { name: "a test file with a replacement sign", requests: 0, decision: null, note: kept },
+    { name: "control: UTF-8 with a byte order mark and accents", requests: 1, decision: "block", note: null },
+  ]);
 });
 
 test("typing the on command turns the project on and stops there, so Claude is asked nothing", () => {

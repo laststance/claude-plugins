@@ -2,7 +2,7 @@ import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 import { GATEWAY_URL_ENV, PROJECT_FILE, readOptions, readProjectFile, resolveGateway } from "./config.mjs";
 import { consentDir, readConsent, turnOff, turnOn } from "./consent.mjs";
-import { INPUT_BUDGET_CHARS, MAX_FILE_BYTES, findSubject, findUserOf, hasTestCase, isShellSafePath, isTestPath, matchesGlob } from "./detect.mjs";
+import { INPUT_BUDGET_CHARS, MAX_FILE_BYTES, findSubject, findUserOf, hasTestCase, isPlainText, isShellSafePath, isTestPath, matchesGlob } from "./detect.mjs";
 import { gitIgnored, gitTracks } from "./git.mjs";
 import { isForgery } from "./guard.mjs";
 import { QUESTIONS, QUESTION_CHARS, QUESTION_SET_HASH, buildInput, judge, validScores } from "./judge.mjs";
@@ -44,6 +44,7 @@ const LASTING_SKIPS = new Set([
   "no test case found in it",
   "no single file under test found",
   "too large to send",
+  "not plain UTF-8 text",
   "looks as if it holds a credential",
   "ignored by git",
   "an earlier write did not finish",
@@ -536,6 +537,11 @@ async function checkTurn(event, env, canRequest, { root, dir, sessionId, logFile
       continue;
     }
     const text = now.bytes.toString("utf8");
+    // Text in another encoding cannot be scanned reliably: kept, never sent
+    if (!isPlainText(now.bytes, text)) {
+      skip(file, "not plain UTF-8 text");
+      continue;
+    }
     // Before any pattern runs over the text, so that a huge file cannot hold the turn up
     if (text.length + QUESTION_CHARS > INPUT_BUDGET_CHARS) {
       skip(file, "too large to send");
@@ -547,7 +553,8 @@ async function checkTurn(event, env, canRequest, { root, dir, sessionId, logFile
     }
     const subject = findSubject(root, file.path, text, sessionPaths);
     if (subject.status !== "found") {
-      skip(file, subject.status === "too-large" ? "too large to send" : "no single file under test found");
+      const reasons = { "too-large": "too large to send", "not-text": "not plain UTF-8 text" };
+      skip(file, reasons[subject.status] ?? "no single file under test found");
       continue;
     }
     // The same boundary for the code under test: a test may import it from a nested repository

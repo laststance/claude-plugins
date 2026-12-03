@@ -467,13 +467,35 @@ function subjectsIn(directory, base, preferredExtension, importedName = "") {
 }
 
 /**
+ * Says whether the bytes of a file are plain text in UTF-8: no NUL byte, and nothing that decoding
+ * had to replace.
+ *
+ * Exists because the scans that run before a request read UTF-8 text. A file in another encoding
+ * (UTF-16, Latin-1) cannot be scanned reliably, so it is kept and never sent. Called by
+ * {@link readRegularFile} for the code under test and by `onStop` for the test file.
+ *
+ * @param bytes - The file's bytes.
+ * @param text - The same bytes decoded as UTF-8.
+ * @returns True for a file that is UTF-8 text throughout.
+ *
+ * @example
+ * ```js
+ * isPlainText(Buffer.from("café"), "café"); // true
+ * isPlainText(Buffer.from("ab", "utf16le"), Buffer.from("ab", "utf16le").toString("utf8")); // false
+ * ```
+ */
+export function isPlainText(bytes, text) {
+  return !bytes.includes(0) && !text.includes("�");
+}
+
+/**
  * Reads a file through one open handle, so the bytes are those of the file that was checked.
  *
  * Exists because checking a path and then reading it by name leaves a gap in which a link
  * could be put in its place, and its target sent. Called by {@link findSubject}.
  *
  * @param real - Absolute path with every link already resolved.
- * @returns `{status: "found", text}`, `{status: "too-large"}` or `{status: "none"}`.
+ * @returns `{status: "found", text}`, `{status: "too-large"}`, `{status: "not-text"}` or `{status: "none"}`.
  */
 function readRegularFile(real) {
   let descriptor;
@@ -490,7 +512,10 @@ function readRegularFile(real) {
     const now = lstatSync(real);
     // The path must still lead, through no link, to the very file that was read
     if (realpathSync(real) !== real || now.ino !== opened.ino || now.dev !== opened.dev) return { status: "none" };
-    return { status: "found", text: bytes.toString("utf8") };
+    const text = bytes.toString("utf8");
+    // Text in another encoding is not read, and not sent
+    if (!isPlainText(bytes, text)) return { status: "not-text" };
+    return { status: "found", text };
   } catch {
     return { status: "none" };
   } finally {
@@ -564,7 +589,7 @@ function lastSegment(specifier) {
  * @param testPath - Project-relative test file path.
  * @param testText - Test file contents.
  * @param sessionPaths - Project-relative paths the agent wrote in this session.
- * @returns `{status: "found", path, text}` or `{status: "none" | "ambiguous" | "too-large"}`.
+ * @returns `{status: "found", path, text}` or `{status: "none" | "ambiguous" | "too-large" | "not-text"}`.
  *
  * @example
  * ```js

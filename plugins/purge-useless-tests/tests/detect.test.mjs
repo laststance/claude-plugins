@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { declaredNames, findSubject, findUserOf, hasTestCase, isShellSafePath, isTestPath, matchesGlob, subjectBaseName } from "../lib/detect.mjs";
+import { declaredNames, findSubject, findUserOf, hasTestCase, isPlainText, isShellSafePath, isTestPath, matchesGlob, subjectBaseName } from "../lib/detect.mjs";
 
 /** Creates a throwaway project with the given files (path to contents). */
 function project(files) {
@@ -324,6 +324,39 @@ test("when more files were written than can be read, no answer is given and the 
 
   // Assert
   assert.deepEqual(result, { status: "unchecked" });
+});
+
+test("bytes are plain text only when they are UTF-8 throughout: a byte order mark and accents are, a NUL byte, UTF-16 and Latin-1 are not", () => {
+  // Arrange
+  const bytes = [
+    Buffer.from("export const a = 1;\n"),
+    Buffer.from("﻿// café ガード\n"),
+    Buffer.from([0x61, 0x00, 0x62]),
+    Buffer.from("﻿export const a = 1;", "utf16le"),
+    Buffer.from("export const a = 1;", "utf16le"),
+    Buffer.concat([Buffer.from("// caf"), Buffer.from([0xe9]), Buffer.from("\n")]),
+    Buffer.from("// a replacement sign � in the text\n"),
+  ];
+
+  // Act
+  const results = bytes.map((value) => isPlainText(value, value.toString("utf8")));
+
+  // Assert
+  assert.deepEqual(results, [true, true, false, false, false, false, false]);
+});
+
+test("code under test that is not plain UTF-8 text is never read as the code under test", () => {
+  // Arrange: the same subject saved as UTF-16 with a byte order mark, and as Latin-1 with one accent
+  const utf16 = project({ "src/isBoolean.test.ts": "" });
+  writeFileSync(join(utf16, "src/isBoolean.ts"), Buffer.from("﻿export const isBoolean = (v) => typeof v === 'boolean';\n", "utf16le"));
+  const latin1 = project({ "src/isBoolean.test.ts": "" });
+  writeFileSync(join(latin1, "src/isBoolean.ts"), Buffer.concat([Buffer.from("// caf"), Buffer.from([0xe9]), Buffer.from("\nexport const isBoolean = 1;\n")]));
+
+  // Act
+  const results = [utf16, latin1].map((root) => findSubject(root, "src/isBoolean.test.ts", "test('x', () => {});", []));
+
+  // Assert
+  assert.deepEqual(results, [{ status: "not-text" }, { status: "not-text" }]);
 });
 
 test("a namesake in another language is never the code under test", () => {
