@@ -49,6 +49,33 @@ const SINGLE_QUOTED_TEXT = new Set([...LANGUAGES[0], ...HASH_COMMENTS, ".groovy"
 /** Languages in which a quoted text may run over several lines. */
 const LONG_TEXT = new Set([...HASH_COMMENTS, ".php"]);
 const GENERIC_NAMES = new Set(["index", "main", "utils", "util", "helpers", "common", "types", "mod", "lib", "init"]);
+/**
+ * What a path may be made of to be shown to Claude inside a command: letters, combining marks and
+ * digits of any script (macOS stores `ガ` as `カ` and a mark), and the signs `_@%+=:,./ ()[]~$-`.
+ */
+const SHELL_SAFE_PATH = /^[\p{L}\p{M}\p{N}_@%+=:,.\/ ()\[\]~$-]+$/u;
+
+/**
+ * Says whether a path can be shown to Claude inside a command without a shell or a reader misreading it.
+ *
+ * Exists because the send-back puts the path in a command (`shasum -a 256 '<path>'`) and in a list,
+ * so a quote, a line break, a control character or a command substitution in it could change what
+ * runs or what is read. A `$` is let through (`users.$id.test.tsx`) because inside the single quotes
+ * of the command it is literal; `$(` is not, whatever the quotes. Called by `onStop` for every test
+ * file, and by the message that names the project directory.
+ *
+ * @param path - A project-relative path with forward slashes, or an absolute directory.
+ * @returns True when every character is on the list above and no `$(` starts a substitution.
+ *
+ * @example
+ * ```js
+ * isShellSafePath("src/users.$id.test.tsx"); // true
+ * isShellSafePath("src/$(id)/a.test.ts"); // false
+ * ```
+ */
+export function isShellSafePath(path) {
+  return SHELL_SAFE_PATH.test(path) && !path.includes("$(");
+}
 
 /**
  * Splits a file name into lowercase words at punctuation and camel-case boundaries.

@@ -84,7 +84,7 @@ To see what the plugin would do without Claude acting on it, set the option `mod
 
 - Claude created it in this session: the path did not exist at Claude's first write to it, git did not know it either (a test file you deleted from the working tree only is still yours), and after every write the bytes on disk were exactly what Claude's tool wrote.
 - It is program code and follows a test convention: `test`, `tests`, `spec` or `specs` as a separate word of the file name (`foo.test.ts`, `test_foo.py`, `foo_test.go`, `FooTest.java`, `foo_spec.rb`) or, in JavaScript, TypeScript and Rust, a `test`, `tests`, `__tests__`, `spec` or `specs` directory. `tests/conftest.py` and `foo.test.json` are not tests.
-- Its path is made of ASCII letters, digits and the signs `_@%+=:,./ ()[]~-`. The path is shown to Claude inside a command, so a file under any other name is kept (`PUT-SKIPPED`, unusual file name).
+- Its path is made of letters, combining marks and digits of any script (a Japanese directory name, composed or decomposed) and the signs `_@%+=:,./ ()[]~$-`, without a `$(`. The path is shown to Claude inside a command in single quotes, where a `$` stays literal (`users.$id.test.tsx`), so a file under any other name is kept (`PUT-SKIPPED`, unusual file name).
 - It is not in a repository nested inside the project (a submodule, a second checkout), and no directory above it became a link.
 - It contains at least one recognisable test case outside comments and quoted texts, so fixtures and helpers under `tests/` are left alone, a helper that passes a title on (`it(name, run)`) included.
 - It is not matched by a `keep` glob in `.purge-useless-tests.json`. Letter case makes no difference there.

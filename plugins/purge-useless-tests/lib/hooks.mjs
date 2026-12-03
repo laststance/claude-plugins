@@ -2,7 +2,7 @@ import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 import { GATEWAY_URL_ENV, PROJECT_FILE, readOptions, readProjectFile, resolveGateway } from "./config.mjs";
 import { consentDir, readConsent, turnOff, turnOn } from "./consent.mjs";
-import { INPUT_BUDGET_CHARS, MAX_FILE_BYTES, findSubject, hasTestCase, isTestPath, matchesGlob } from "./detect.mjs";
+import { INPUT_BUDGET_CHARS, MAX_FILE_BYTES, findSubject, hasTestCase, isShellSafePath, isTestPath, matchesGlob } from "./detect.mjs";
 import { gitIgnored, gitTracks } from "./git.mjs";
 import { isForgery } from "./guard.mjs";
 import { QUESTIONS, QUESTION_CHARS, QUESTION_SET_HASH, buildInput, judge, validScores } from "./judge.mjs";
@@ -415,7 +415,7 @@ export async function onStop(event, env, canRequest = true) {
       continue;
     }
     // A name that could be misread inside the message to the agent, or by a shell
-    if (!/^[\w@%+=:,.\/ ()\[\]~-]+$/.test(file.path)) {
+    if (!isShellSafePath(file.path)) {
       skip(file, "unusual file name");
       continue;
     }

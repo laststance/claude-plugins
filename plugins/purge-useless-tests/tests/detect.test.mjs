@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { findSubject, hasTestCase, isTestPath, matchesGlob, subjectBaseName } from "../lib/detect.mjs";
+import { findSubject, hasTestCase, isShellSafePath, isTestPath, matchesGlob, subjectBaseName } from "../lib/detect.mjs";
 
 /** Creates a throwaway project with the given files (path to contents). */
 function project(files) {
@@ -25,6 +25,28 @@ test("recognises test files of TypeScript, Python, Go, Java and Ruby by their pa
 
   // Assert
   assert.deepEqual(results, [true, true, true, true, true, true]);
+});
+
+test("a path of letters, marks and digits of any script, and a dollar sign, can be shown to Claude inside a command", () => {
+  // Arrange: a route file, Japanese names composed and decomposed (カ and a combining mark), accents, spaces and brackets
+  const paths = ["src/routes/users.$id.test.tsx", "src/ガード/テスト.test.ts", "src/ガード/isBoolean.test.ts", "src/café/menu.test.ts", "src/Привет мир/a.test.ts", "src/a (copy)/[id].test.ts", "src/v1.2+3/a_b-c.test.ts"];
+
+  // Act
+  const results = paths.map(isShellSafePath);
+
+  // Assert
+  assert.deepEqual(results, [true, true, true, true, true, true, true]);
+});
+
+test("a path with a quote, a command substitution, a line break or another sign a shell reads is refused", () => {
+  // Arrange
+  const paths = ["src/$(id)/a.test.ts", "src/a$(id).test.ts", "src/a$((1+1)).test.ts", "src/`id`/a.test.ts", "src/it's/a.test.ts", 'src/"a"/a.test.ts', "src/a\nb.test.ts", "src/a;b.test.ts", "src/a|b.test.ts", "src/a&b.test.ts", "src/a<b>.test.ts", "src/${HOME}/a.test.ts", "src/a\\b.test.ts", "src/a*.test.ts", "src/a?.test.ts", "src/a!.test.ts", "src/a#b.test.ts", "src/a\tb.test.ts", "src/a‍b.test.ts", "src/a‮b.test.ts", ""];
+
+  // Act
+  const results = paths.map(isShellSafePath);
+
+  // Assert
+  assert.deepEqual(results, Array.from({ length: 21 }, () => false));
 });
 
 test("does not take source files with test-like letters in their name for tests", () => {

@@ -40,6 +40,20 @@ test("the send-back tells the agent to check the hash before deleting and not to
   );
 });
 
+test("when a listed path has a dollar sign the send-back says to keep the single quotes around it", () => {
+  // Arrange
+  const items = [{ path: "src/routes/users.$id.test.tsx", sha: "3f9a1c0b7e2d".padEnd(64, "0"), question: "trivial_subject", score: 0.974 }];
+
+  // Act
+  const text = message("PUT-SENDBACK", { items, root: "/work/app" });
+
+  // Assert
+  assert.equal(
+    text.split("\n")[4],
+    "1. For each file, run `shasum -a 256 '<path>'` from that directory. Delete the file only if the result starts with the hash shown. If it differs, leave the file and say so. Keep the single quotes around a path: inside them a `$` stays literal.",
+  );
+});
+
 test("a kept file prints nothing", () => {
   // Arrange / Act
   const text = message("PUT-KEPT");
