@@ -133,7 +133,7 @@ async function readIsSavedOn($: EngineInterface): Promise<boolean> {
  * - `true` for an object whose `foldedAt` is a number
  * - `false` for anything else
  * @example
- * isFoldRecord({ foldedAt: 1764590400000 }) // => true
+ * isFoldRecord({ foldedAt: 1_764_590_400_000 }) // => true
  * isFoldRecord(true) // => false
  */
 function isFoldRecord(stored: unknown): stored is FoldRecord {
@@ -148,8 +148,8 @@ function isFoldRecord(stored: unknown): stored is FoldRecord {
  * - `true` for an object whose `personsOnAt` is a number
  * - `false` for anything else
  * @example
- * isPersonsOnRecord({ personsOnAt: 1764590400000 }) // => true
- * isPersonsOnRecord({ foldedAt: 1764590400000 }) // => false
+ * isPersonsOnRecord({ personsOnAt: 1_764_590_400_000 }) // => true
+ * isPersonsOnRecord({ foldedAt: 1_764_590_400_000 }) // => false
  */
 function isPersonsOnRecord(stored: unknown): stored is PersonsOnRecord {
   return typeof stored === 'object' && stored !== null && 'personsOnAt' in stored && typeof stored.personsOnAt === 'number'
@@ -176,8 +176,8 @@ function parseRecord(stored: unknown): ExpandRecord {
  * @param $ - The engine interface, for `$.store.get`.
  * @returns The {@link ExpandRecord} the store holds; rejects when the store cannot be read.
  * @example
- * await readRecord($) // the store holds expandedByMod: { foldedAt: 1764590400000 }
- * // => { foldedAt: 1764590400000 }
+ * await readRecord($) // the store holds expandedByMod: { foldedAt: 1_764_590_400_000 }
+ * // => { foldedAt: 1_764_590_400_000 }
  */
 async function readRecord($: EngineInterface): Promise<ExpandRecord> {
   return parseRecord(await $.store.get(EXPANDED_BY_MOD_KEY))
@@ -206,7 +206,7 @@ async function readHeldRecord($: EngineInterface): Promise<HeldRecord> {
  * - the time and the value of a {@link FoldRecord} (off) or a {@link PersonsOnRecord} (on)
  * - `undefined` for `true`, which carries no time, and for no record
  * @example
- * readKnownWrite({ foldedAt: 1764590400000 }) // => { at: 1764590400000, isOn: false }
+ * readKnownWrite({ foldedAt: 1_764_590_400_000 }) // => { at: 1_764_590_400_000, isOn: false }
  */
 function readKnownWrite(record: ExpandRecord): KnownWrite | undefined {
   if (isFoldRecord(record)) return { at: record.foldedAt, isOn: false }
@@ -227,7 +227,7 @@ function readKnownWrite(record: ExpandRecord): KnownWrite | undefined {
  * - the value of the write within {@link SAVE_TRUST_MS} of now: `false` after a fold, `true` after the person turned it on
  * - otherwise what {@link readIsSavedOn} reads
  * @example
- * await readIsSavedOnTrustingRecord($, { foldedAt: 1764590400000 }) // 800 ms later, this session's copy still says on
+ * await readIsSavedOnTrustingRecord($, { foldedAt: 1_764_590_400_000 }) // 800 ms later, this session's copy still says on
  * // => false
  */
 async function readIsSavedOnTrustingRecord($: EngineInterface, record: ExpandRecord): Promise<boolean> {
@@ -294,7 +294,7 @@ async function restoreRecord($: EngineInterface, record: ExpandRecord, version: 
  * @returns Nothing; rejects when the store cannot be written.
  * @example
  * await recordFold($, 4, false) // at 2025-12-01T12:00:00Z
- * // => the store holds expandedByMod: { foldedAt: 1764590400000 }
+ * // => the store holds expandedByMod: { foldedAt: 1_764_590_400_000 }
  */
 async function recordFold($: EngineInterface, version: number | undefined, isPersons: boolean): Promise<void> {
   const foldedAt = await $.clock.now()
@@ -310,7 +310,7 @@ async function recordFold($: EngineInterface, version: number | undefined, isPer
  * @returns Nothing; rejects when the store cannot be written.
  * @example
  * await recordPersonsOn($, 4) // at 2025-12-01T12:00:00Z
- * // => the store holds expandedByMod: { personsOnAt: 1764590400000 }
+ * // => the store holds expandedByMod: { personsOnAt: 1_764_590_400_000 }
  */
 async function recordPersonsOn($: EngineInterface, version: number | undefined): Promise<void> {
   await saveRecord($, { personsOnAt: await $.clock.now() }, version)
@@ -348,7 +348,7 @@ async function rememberChoice($: EngineInterface, isOn: boolean): Promise<void> 
  * - `true` while `/expand` has the setting saved as on, or when it was saved as off while this session still draws in full
  * - `false` for rows the person unfolded, or when the session draws its rows folded
  * @example
- * isUnfoldedByExpand({ foldedAt: 1764590400000 }, true) // another session folded the setting; these rows are still unfolded
+ * isUnfoldedByExpand({ foldedAt: 1_764_590_400_000 }, true) // another session folded the setting; these rows are still unfolded
  * // => true
  */
 function isUnfoldedByExpand(record: ExpandRecord, isRowOn: boolean): boolean {
