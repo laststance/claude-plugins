@@ -1,0 +1,15 @@
+{
+  "name": "purge-useless-tests",
+  "version": "0.1.2",
+  "description": "At the end of a turn, asks Codex once to delete the test files it just created with apply_patch that a decision model finds low-value as a whole (one-line type checks, tests that restate the implementation). Off until you run the on command for a project in your own terminal; sends the test file and the code it tests to the Vercel AI Gateway.",
+  "author": {
+    "name": "Laststance.io",
+    "url": "https://github.com/laststance"
+  },
+  "homepage": "https://github.com/laststance/claude-plugins/tree/main/plugins/purge-useless-tests",
+  "repository": "https://github.com/laststance/claude-plugins",
+  "license": "MIT",
+  "keywords": ["testing", "hooks", "coverage", "decision-model", "ai-gateway", "codex"],
+  "commands": [],
+  "hooks": "./codex/hooks.json"
+}
