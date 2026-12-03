@@ -1,4 +1,64 @@
+import type { On } from 'claude-code'
 import { describe, expect, mock, test } from 'claude-code/testing'
+
+/**
+ * Answers `$.store` from the one record that every session of the test shares, kept with a version as the engine keeps a
+ * plugin's own, so a conditional write lands or misses as it does there.
+ *
+ * Unlike `mock.store`, the test reads and writes the record itself, as another session would: each write of the test
+ * takes a new version. `isBroken` makes every call on the store fail, as a store that cannot be read or written does.
+ *
+ * @param on - The test's `on`.
+ * @param initial - What the store holds at the start (nothing when not given).
+ * @returns The record, its version, the switch, and `setIfUnchanged`, the conditional write of another session.
+ */
+function mockSharedStore(on: On, initial?: unknown) {
+  let record: unknown = initial
+  // A key that holds something stands at a version above 0, which is only the version of a key never written
+  let version = initial === undefined ? 0 : 1
+  let isBroken = false
+  on('store.get', (_, e) => {
+    if (isBroken) throw new Error('the store cannot be read')
+    return e.isVersioned ? { value: record, version } : { value: record }
+  })
+  on('store.set', (_, e) => {
+    if (isBroken) throw new Error('the store cannot be written')
+    // A conditional write lands only while the key stands at the version it was read at
+    if (e.ifVersion !== undefined && e.ifVersion !== version) return { value: { isSet: false, version } }
+    record = e.value
+    version += 1
+    return { value: e.ifVersion === undefined ? undefined : { isSet: true, version } }
+  })
+  on('store.delete', (_, e) => {
+    if (isBroken) throw new Error('the store cannot be written')
+    if (e.ifVersion !== undefined && e.ifVersion !== version) return { value: { isDeleted: false, version } }
+    record = undefined
+    version += 1
+    return { value: e.ifVersion === undefined ? undefined : { isDeleted: true, version } }
+  })
+  return {
+    get record() {
+      return record
+    },
+    set record(next: unknown) {
+      record = next
+      version += 1
+    },
+    get version() {
+      return version
+    },
+    set isBroken(next: boolean) {
+      isBroken = next
+    },
+    /** What another session's conditional write does: lands only while the key stands at the version it read. */
+    setIfUnchanged(next: unknown, ifVersion: number) {
+      if (ifVersion !== version) return false
+      record = next
+      version += 1
+      return true
+    },
+  }
+}
 
 describe('register', () => {
   test('/expand turns always-expanded rows on when Verbose output is off', async ($, on) => {
@@ -766,16 +826,7 @@ describe('register', () => {
     // Arrange
     mock.clock(on)
     // The record as every session sees it
-    let record: unknown
-    on('store.get', () => ({ value: record }))
-    on('store.set', (_, e) => {
-      record = e.value
-      return { value: undefined }
-    })
-    on('store.delete', () => {
-      record = undefined
-      return { value: undefined }
-    })
+    const store = mockSharedStore(on)
     // What settings.json holds, and what this session draws by: its own copy, read as it starts
     let saved = false
     let row = false
@@ -802,7 +853,7 @@ describe('register', () => {
     })
     await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
     // /expand runs in another session: this one was open before, and its own copy of the setting never changes
-    record = true
+    store.record = true
     saved = true
 
     // Act
@@ -816,16 +867,7 @@ describe('register', () => {
     // Arrange
     mock.clock(on)
     // The record as every session sees it
-    let record: unknown
-    on('store.get', () => ({ value: record }))
-    on('store.set', (_, e) => {
-      record = e.value
-      return { value: undefined }
-    })
-    on('store.delete', () => {
-      record = undefined
-      return { value: undefined }
-    })
+    const store = mockSharedStore(on)
     // What settings.json holds, and what this session draws by: its own copy, read as it starts
     let saved = false
     let row = false
@@ -851,12 +893,12 @@ describe('register', () => {
       return { value: e.value }
     })
     // /expand ran in an earlier session
-    record = true
+    store.record = true
     saved = true
     row = true
     await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
     // The mod is turned off in that session first: the setting is off and the record gone, these rows still unfolded
-    record = undefined
+    store.record = undefined
     saved = false
 
     // Act
@@ -870,16 +912,7 @@ describe('register', () => {
     // Arrange
     mock.clock(on)
     // The record as every session sees it
-    let record: unknown
-    on('store.get', () => ({ value: record }))
-    on('store.set', (_, e) => {
-      record = e.value
-      return { value: undefined }
-    })
-    on('store.delete', () => {
-      record = undefined
-      return { value: undefined }
-    })
+    const store = mockSharedStore(on)
     // What settings.json holds, and what this session draws by: its own copy, read as it starts
     let saved = false
     let row = false
@@ -911,7 +944,7 @@ describe('register', () => {
       origin: { kind: 'composer' },
       presentation: { isFullscreen: false, columns: 120 },
     })
-    record = undefined
+    store.record = undefined
     saved = false
 
     // Act
@@ -925,16 +958,7 @@ describe('register', () => {
     // Arrange
     mock.clock(on)
     // The record as every session sees it
-    let record: unknown
-    on('store.get', () => ({ value: record }))
-    on('store.set', (_, e) => {
-      record = e.value
-      return { value: undefined }
-    })
-    on('store.delete', () => {
-      record = undefined
-      return { value: undefined }
-    })
+    const store = mockSharedStore(on)
     // What settings.json holds, and what this session draws by: its own copy, read as it starts
     let saved = false
     let row = false
@@ -967,7 +991,7 @@ describe('register', () => {
       presentation: { isFullscreen: false, columns: 120 },
     })
     // /config in another session: the record is gone, and the setting is saved as on by the person
-    record = undefined
+    store.record = undefined
 
     // Act
     await $.session.end({ reason: 'unload', sessionId: 'session-1', resume: { id: 'session-1' } })
@@ -1074,7 +1098,7 @@ describe('register', () => {
   test('/expand leaves rows folded when it cannot record what turning the mod off has to undo', async ($, on) => {
     // Arrange
     mock.clock(on)
-    on('store.get', () => ({ value: undefined }))
+    on('store.get', () => ({ value: undefined, version: 0 }))
     on('store.set', () => {
       throw new Error('the store is locked')
     })
@@ -1221,16 +1245,7 @@ describe('register', () => {
     // Arrange
     mock.clock(on)
     // The record as every session sees it
-    let record: unknown
-    on('store.get', () => ({ value: record }))
-    on('store.set', (_, e) => {
-      record = e.value
-      return { value: undefined }
-    })
-    on('store.delete', () => {
-      record = undefined
-      return { value: undefined }
-    })
+    const store = mockSharedStore(on)
     // What settings.json holds, and what this session draws by: its own copy, read as it starts
     let saved = false
     let row = false
@@ -1273,16 +1288,7 @@ describe('register', () => {
     // Arrange
     mock.clock(on)
     // The record as every session sees it
-    let record: unknown
-    on('store.get', () => ({ value: record }))
-    on('store.set', (_, e) => {
-      record = e.value
-      return { value: undefined }
-    })
-    on('store.delete', () => {
-      record = undefined
-      return { value: undefined }
-    })
+    const store = mockSharedStore(on)
     // What settings.json holds, and what this session draws by: its own copy, read as it starts
     let saved = false
     let row = false
@@ -1335,16 +1341,7 @@ describe('register', () => {
     // Arrange
     mock.clock(on)
     // The record as every session sees it
-    let record: unknown
-    on('store.get', () => ({ value: record }))
-    on('store.set', (_, e) => {
-      record = e.value
-      return { value: undefined }
-    })
-    on('store.delete', () => {
-      record = undefined
-      return { value: undefined }
-    })
+    const store = mockSharedStore(on)
     // What settings.json holds, and what this session draws by: its own copy, read as it starts
     let saved = false
     let row = false
@@ -1373,7 +1370,7 @@ describe('register', () => {
     })
     await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
     // /expand ran in another session; this one was open before, and draws its rows folded
-    record = true
+    store.record = true
     saved = true
     await $.command.run({
       command: 'expand',
@@ -1394,16 +1391,7 @@ describe('register', () => {
     // Arrange
     mock.clock(on)
     // The record as every session sees it
-    let record: unknown
-    on('store.get', () => ({ value: record }))
-    on('store.set', (_, e) => {
-      record = e.value
-      return { value: undefined }
-    })
-    on('store.delete', () => {
-      record = undefined
-      return { value: undefined }
-    })
+    const store = mockSharedStore(on)
     // What settings.json holds, and what this session draws by: its own copy, read as it starts
     let saved = false
     let row = false
@@ -1661,22 +1649,7 @@ describe('register', () => {
     // Arrange
     mock.clock(on)
     // A store that works, until it breaks
-    let isBroken = false
-    let record: unknown
-    on('store.get', () => {
-      if (isBroken) throw new Error('the store cannot be read')
-      return { value: record }
-    })
-    on('store.set', (_, e) => {
-      if (isBroken) throw new Error('the store cannot be written')
-      record = e.value
-      return { value: undefined }
-    })
-    on('store.delete', () => {
-      if (isBroken) throw new Error('the store cannot be written')
-      record = undefined
-      return { value: undefined }
-    })
+    const store = mockSharedStore(on)
     // What settings.json holds, and what this session draws by: its own copy, read as it starts
     let saved = false
     let row = false
@@ -1710,10 +1683,10 @@ describe('register', () => {
     })
 
     // Act
-    isBroken = true
+    store.isBroken = true
     await $.session.end({ reason: 'unload', sessionId: 'session-1', resume: { id: 'session-1' } })
     const unreadable = [saved, row]
-    isBroken = false
+    store.isBroken = false
     await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
     await $.session.end({ reason: 'unload', sessionId: 'session-1', resume: { id: 'session-1' } })
 
@@ -1726,22 +1699,7 @@ describe('register', () => {
     // Arrange
     mock.clock(on)
     // A store that works, until it breaks
-    let isBroken = false
-    let record: unknown
-    on('store.get', () => {
-      if (isBroken) throw new Error('the store cannot be read')
-      return { value: record }
-    })
-    on('store.set', (_, e) => {
-      if (isBroken) throw new Error('the store cannot be written')
-      record = e.value
-      return { value: undefined }
-    })
-    on('store.delete', () => {
-      if (isBroken) throw new Error('the store cannot be written')
-      record = undefined
-      return { value: undefined }
-    })
+    const store = mockSharedStore(on)
     // What settings.json holds, and what this session draws by: its own copy, read as it starts
     let saved = false
     let row = false
@@ -1773,7 +1731,7 @@ describe('register', () => {
       origin: { kind: 'composer' },
       presentation: { isFullscreen: false, columns: 120 },
     })
-    isBroken = true
+    store.isBroken = true
 
     // Act
     const result = await $.command.run({
@@ -1788,26 +1746,11 @@ describe('register', () => {
     expect([saved, row]).toEqual([false, false])
   })
 
-  test('/expand says that it could not change anything when the store cannot be written', async ($, on) => {
+  test('/expand says it could not turn rows on, and changes nothing, when the store cannot be written', async ($, on) => {
     // Arrange
     mock.clock(on)
     // A store that works, until it breaks
-    let isBroken = false
-    let record: unknown
-    on('store.get', () => {
-      if (isBroken) throw new Error('the store cannot be read')
-      return { value: record }
-    })
-    on('store.set', (_, e) => {
-      if (isBroken) throw new Error('the store cannot be written')
-      record = e.value
-      return { value: undefined }
-    })
-    on('store.delete', () => {
-      if (isBroken) throw new Error('the store cannot be written')
-      record = undefined
-      return { value: undefined }
-    })
+    const store = mockSharedStore(on)
     // What settings.json holds, and what this session draws by: its own copy, read as it starts
     let saved = false
     let row = false
@@ -1833,7 +1776,7 @@ describe('register', () => {
       return { value: e.value }
     })
     await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
-    isBroken = true
+    store.isBroken = true
 
     // Act
     const result = await $.command.run({
@@ -1844,7 +1787,7 @@ describe('register', () => {
     })
 
     // Assert
-    expect(result.text).toBe("Could not turn always-expand on or off: Claude Code could not read or write its settings or the mod's store.")
+    expect(result.text).toMatch(/^Could not turn always-expand on: /)
     expect([saved, row]).toEqual([false, false])
   })
 
@@ -1914,16 +1857,7 @@ describe('register', () => {
       // Arrange
       mock.clock(on, { now: 1_764_590_400_000 })
       // The record as every session sees it
-      let record: unknown
-      on('store.get', () => ({ value: record }))
-      on('store.set', (_, e) => {
-        record = e.value
-        return { value: undefined }
-      })
-      on('store.delete', () => {
-        record = undefined
-        return { value: undefined }
-      })
+      const store = mockSharedStore(on)
       // What settings.json holds; this session's copy of it, which shows another session's write 1 to 1.5 s late; and what
       // this session draws by, read as it starts
       let saved = false
@@ -1952,13 +1886,13 @@ describe('register', () => {
         return { value: e.value }
       })
       // /expand ran in an earlier session
-      record = true
+      store.record = true
       saved = true
       cached = true
       row = true
       await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
       // Another session let the mod go just before and saved the setting as off, which this session's copy does not show yet
-      record = { foldedAt }
+      store.record = { foldedAt }
       saved = false
 
       // Act
@@ -1973,16 +1907,7 @@ describe('register', () => {
     // Arrange
     const clock = mock.clock(on, { now: 1_764_590_400_000 })
     // The record as every session sees it
-    let record: unknown
-    on('store.get', () => ({ value: record }))
-    on('store.set', (_, e) => {
-      record = e.value
-      return { value: undefined }
-    })
-    on('store.delete', () => {
-      record = undefined
-      return { value: undefined }
-    })
+    const store = mockSharedStore(on)
     // What settings.json holds; this session's copy of it, which shows another session's write 1 to 1.5 s late; and what
     // this session draws by, read as it starts
     let saved = false
@@ -2011,13 +1936,13 @@ describe('register', () => {
       return { value: e.value }
     })
     // /expand ran in an earlier session
-    record = true
+    store.record = true
     saved = true
     cached = true
     row = true
     await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
     // Another session let the mod go, and six seconds later the person turned Verbose output on in a session without it
-    record = { foldedAt: 1_764_590_400_000 }
+    store.record = { foldedAt: 1_764_590_400_000 }
     await clock.advance(6_000)
 
     // Act
@@ -2031,16 +1956,7 @@ describe('register', () => {
     // Arrange
     mock.clock(on, { now: 1_764_590_400_000 })
     // The record as every session sees it
-    let record: unknown
-    on('store.get', () => ({ value: record }))
-    on('store.set', (_, e) => {
-      record = e.value
-      return { value: undefined }
-    })
-    on('store.delete', () => {
-      record = undefined
-      return { value: undefined }
-    })
+    const store = mockSharedStore(on)
     // What settings.json holds; this session's copy of it, which shows another session's write 1 to 1.5 s late; and what
     // this session draws by, read as it starts
     let saved = false
@@ -2069,13 +1985,13 @@ describe('register', () => {
       return { value: e.value }
     })
     // /expand ran in an earlier session
-    record = true
+    store.record = true
     saved = true
     cached = true
     row = true
     await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
     // Another session let the mod go one minute ahead of this clock; the person has turned Verbose output on since
-    record = { foldedAt: 1_764_590_460_000 }
+    store.record = { foldedAt: 1_764_590_460_000 }
 
     // Act
     await $.session.end({ reason: 'unload', sessionId: 'session-1', resume: { id: 'session-1' } })
@@ -2088,16 +2004,7 @@ describe('register', () => {
     // Arrange
     const clock = mock.clock(on, { now: 1_764_590_400_000 })
     // The record as every session sees it
-    let record: unknown
-    on('store.get', () => ({ value: record }))
-    on('store.set', (_, e) => {
-      record = e.value
-      return { value: undefined }
-    })
-    on('store.delete', () => {
-      record = undefined
-      return { value: undefined }
-    })
+    const store = mockSharedStore(on)
     // What settings.json holds; this session's copy of it, which shows another session's write 1 to 1.5 s late; and what
     // this session draws by, read as it starts
     let saved = false
@@ -2128,7 +2035,7 @@ describe('register', () => {
     await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
     // /expand in another session turned Verbose output on long ago, and folded the rows again 500 ms ago: the setting is
     // saved as off, which this session's copy does not show yet
-    record = { foldedAt: 1_764_590_399_500 }
+    store.record = { foldedAt: 1_764_590_399_500 }
     cached = true
     await $.command.run({
       command: 'expand',
@@ -2262,16 +2169,7 @@ describe('register', () => {
     // Arrange
     mock.clock(on, { now: 1_764_590_400_000 })
     // The record as every session sees it
-    let record: unknown
-    on('store.get', () => ({ value: record }))
-    on('store.set', (_, e) => {
-      record = e.value
-      return { value: undefined }
-    })
-    on('store.delete', () => {
-      record = undefined
-      return { value: undefined }
-    })
+    const store = mockSharedStore(on)
     // What settings.json holds, and what this session draws by: its own copy, read as it starts
     let saved = false
     let row = false
@@ -2301,7 +2199,7 @@ describe('register', () => {
     row = true
     await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
     // /expand in another session folded it a minute ago; this session still draws its rows unfolded
-    record = { foldedAt: 1_764_590_340_000, isPersons: true }
+    store.record = { foldedAt: 1_764_590_340_000, isPersons: true }
     saved = false
     // /expand folds this session's rows
     await $.command.run({
@@ -2329,16 +2227,7 @@ describe('register', () => {
     // Arrange
     mock.clock(on)
     // The record as every session sees it
-    let record: unknown
-    on('store.get', () => ({ value: record }))
-    on('store.set', (_, e) => {
-      record = e.value
-      return { value: undefined }
-    })
-    on('store.delete', () => {
-      record = undefined
-      return { value: undefined }
-    })
+    const store = mockSharedStore(on)
     // What settings.json holds; this session's copy of it, which shows another session's write 1 to 1.5 s late; and what
     // this session draws by, read as it starts
     let saved = false
@@ -2370,7 +2259,7 @@ describe('register', () => {
     })
     await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
     // /expand in another session a moment ago: recorded and saved as on, which this session's copy does not show yet
-    record = true
+    store.record = true
     saved = true
     await $.command.run({
       command: 'expand',
@@ -2502,7 +2391,7 @@ describe('register', () => {
     mock.clock(on, { now: 1_764_590_400_000 })
     // /expand folded Verbose output the person had turned on in /config, a minute ago
     const record = { foldedAt: 1_764_590_340_000, isPersons: true }
-    on('store.get', () => ({ value: record }))
+    on('store.get', () => ({ value: record, version: 1 }))
     on('store.set', () => {
       throw new Error('the store cannot be written')
     })
@@ -2551,16 +2440,7 @@ describe('register', () => {
     // Arrange
     mock.clock(on, { now: 1_764_590_400_000 })
     // What another version of the mod left in the store, in a shape this one does not know
-    let record: unknown = { foldedAt: '2026-12-01T12:00:00.000Z', isPersons: true }
-    on('store.get', () => ({ value: record }))
-    on('store.set', (_, e) => {
-      record = e.value
-      return { value: undefined }
-    })
-    on('store.delete', () => {
-      record = undefined
-      return { value: undefined }
-    })
+    const store = mockSharedStore(on, { foldedAt: '2026-12-01T12:00:00.000Z', isPersons: true })
     // What settings.json holds, and what this session draws by: its own copy, read as it starts
     let saved = false
     let row = false
@@ -2604,16 +2484,7 @@ describe('register', () => {
     // Arrange
     const clock = mock.clock(on, { now: 1_764_590_400_000 })
     // The record as every session sees it
-    let record: unknown
-    on('store.get', () => ({ value: record }))
-    on('store.set', (_, e) => {
-      record = e.value
-      return { value: undefined }
-    })
-    on('store.delete', () => {
-      record = undefined
-      return { value: undefined }
-    })
+    const store = mockSharedStore(on)
     // What settings.json holds, and what this session draws by: its own copy, read as it starts
     let saved = false
     let row = false
@@ -2649,7 +2520,7 @@ describe('register', () => {
       presentation: { isFullscreen: false, columns: 120 },
     })
     // /expand in the other session folded the person's Verbose output, a minute before the mod is turned off here
-    record = { foldedAt: 1_764_590_400_000, isPersons: true }
+    store.record = { foldedAt: 1_764_590_400_000, isPersons: true }
     saved = false
     await clock.advance(60_000)
 
@@ -2657,7 +2528,7 @@ describe('register', () => {
     await $.session.end({ reason: 'unload', sessionId: 'session-1', resume: { id: 'session-1' } })
 
     // Assert
-    expect(record).toEqual({ foldedAt: 1_764_590_400_000, isPersons: true })
+    expect(store.record).toEqual({ foldedAt: 1_764_590_400_000, isPersons: true })
     expect([saved, row]).toEqual([false, false])
   })
 
@@ -2669,16 +2540,7 @@ describe('register', () => {
     // Arrange
     mock.clock(on, { now: 1_764_590_400_000 })
     // /expand folded the rows a minute ago, in an earlier session
-    let record: unknown = { foldedAt: 1_764_590_340_000 }
-    on('store.get', () => ({ value: record }))
-    on('store.set', (_, e) => {
-      record = e.value
-      return { value: undefined }
-    })
-    on('store.delete', () => {
-      record = undefined
-      return { value: undefined }
-    })
+    const store = mockSharedStore(on, { foldedAt: 1_764_590_340_000 })
     const transcriptLines: string[] = []
     on('ui.log', (_, e) => {
       transcriptLines.push(e.text)
@@ -2721,23 +2583,14 @@ describe('register', () => {
   })
 
   // Value: protects=/expand run just after the mod was turned off is still undone when it is turned off again;
-  // fails_when=the turn-off deletes its fold record or saves a wrong time, so a lagging copy passes the rows off as the person's;
-  // why_new=the lagging-copy tests write the fold record by hand, so a turn-off that saves none, or a wrong one, still passes;
+  // fails_when=the turn-off deletes its fold record, saves a wrong time or a wrong flag, so a lagging copy passes the rows off as the person's;
+  // why_new=the lagging-copy tests write the fold record by hand, so a turn-off that deletes it, dates it wrong or flags it as the person's still passes (one that saves no fold at all is caught by 'turning the mod off a second time leaves Verbose output alone');
   // seam=none; no_claim=one mod instance plays both sessions; the settings lag of 1 to 1.5 s is stood in by a stale copy
   test('/expand right after the mod was turned off is still undone when it is turned off again', async ($, on) => {
     // Arrange
     const clock = mock.clock(on, { now: 1_764_590_400_000 })
     // The record as every session sees it
-    let record: unknown
-    on('store.get', () => ({ value: record }))
-    on('store.set', (_, e) => {
-      record = e.value
-      return { value: undefined }
-    })
-    on('store.delete', () => {
-      record = undefined
-      return { value: undefined }
-    })
+    const store = mockSharedStore(on)
     // What settings.json holds; this session's copy of it, which shows another session's write 1 to 1.5 s late; and what
     // this session draws by, read as it starts
     let saved = false
@@ -2905,5 +2758,911 @@ describe('register', () => {
 
     // Assert
     expect(engineEvents).toEqual(['session.start', 'session.end session-1'])
+  })
+
+  // Sessions acting within milliseconds of each other: a record is saved only while no other session has saved one since it
+  // was read, and a record another session saved stays.
+
+  test('a refused /expand keeps the record that another session saved while it was refused', async ($, on) => {
+    // Arrange
+    mock.clock(on)
+    const store = mockSharedStore(on)
+    // What settings.json holds, and what this session draws by: its own copy, read as it starts
+    let saved = false
+    let row = false
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    on('session.end', (_, e) => ({ sessionId: e.sessionId }))
+    on('command.register', (_, e) => ({ value: { command: e.name } }))
+    on('settings.read', (_, e) => ({ value: { verbose: e.source === 'user' ? saved : !saved } }))
+    on('config.list', () => ({
+      value: [
+        {
+          key: 'verbose',
+          label: 'Verbose output',
+          kind: 'boolean',
+          value: row,
+          provider: { plugin: 'engine', tier: 'core' },
+          isLocked: false,
+        },
+      ],
+    }))
+    on('config.set', () => {
+      // /expand in another session records that it turned Verbose output on, while this change is being refused
+      store.record = true
+      return { deny: 'set by your organization' }
+    })
+    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+
+    // Act
+    const result = await $.command.run({
+      command: 'expand',
+      args: '',
+      origin: { kind: 'composer' },
+      presentation: { isFullscreen: false, columns: 120 },
+    })
+
+    // Assert
+    expect(result.text).toBe('Could not turn always-expand on: set by your organization')
+    expect(store.record).toBe(true)
+  })
+
+  test('an /expand that folds the rows keeps the record of an /expand another session ran meanwhile, so turning the mod off still undoes it', async ($, on) => {
+    // Arrange
+    mock.clock(on, { now: 1_764_590_400_000 })
+    // /expand ran in an earlier session; this one started with its rows unfolded
+    const store = mockSharedStore(on, true)
+    // What settings.json holds, and what this session draws by: its own copy, read as it starts
+    let saved = true
+    let row = true
+    let isOtherSessionPending = true
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    on('session.end', (_, e) => ({ sessionId: e.sessionId }))
+    on('command.register', (_, e) => ({ value: { command: e.name } }))
+    on('settings.read', (_, e) => ({ value: { verbose: e.source === 'user' ? saved : !saved } }))
+    on('config.list', () => ({
+      value: [
+        {
+          key: 'verbose',
+          label: 'Verbose output',
+          kind: 'boolean',
+          value: row,
+          provider: { plugin: 'engine', tier: 'core' },
+          isLocked: false,
+        },
+      ],
+    }))
+    on('config.set', (_, e) => {
+      saved = e.value === true
+      row = saved
+      // /expand in another session turns Verbose output on right after this fold, and records it
+      if (isOtherSessionPending && !saved) {
+        isOtherSessionPending = false
+        store.record = true
+        saved = true
+      }
+      return { value: e.value }
+    })
+    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+    // /expand folds this session's rows
+    await $.command.run({
+      command: 'expand',
+      args: '',
+      origin: { kind: 'composer' },
+      presentation: { isFullscreen: false, columns: 120 },
+    })
+    const recordAfterFold = store.record
+
+    // Act
+    await $.session.end({ reason: 'unload', sessionId: 'session-1', resume: { id: 'session-1' } })
+
+    // Assert
+    expect(recordAfterFold).toBe(true)
+    expect(saved).toBe(false)
+  })
+
+  test('an /expand that turns rows on over the record of another /expand saves it again, so a fold that read it before cannot replace it', async ($, on) => {
+    // Arrange
+    mock.clock(on, { now: 1_764_590_400_000 })
+    // /expand ran in another session, which saved Verbose output as on and recorded it
+    const store = mockSharedStore(on, true)
+    // What settings.json holds, and what this session draws by: its own copy, read as it starts
+    let saved = true
+    let row = false
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    on('session.end', (_, e) => ({ sessionId: e.sessionId }))
+    on('command.register', (_, e) => ({ value: { command: e.name } }))
+    on('settings.read', (_, e) => ({ value: { verbose: e.source === 'user' ? saved : !saved } }))
+    on('config.list', () => ({
+      value: [
+        {
+          key: 'verbose',
+          label: 'Verbose output',
+          kind: 'boolean',
+          value: row,
+          provider: { plugin: 'engine', tier: 'core' },
+          isLocked: false,
+        },
+      ],
+    }))
+    on('config.set', (_, e) => {
+      saved = e.value === true
+      row = saved
+      return { value: e.value }
+    })
+    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+    // A fold in another session reads the record before this session's /expand runs
+    const versionTheFoldRead = store.version
+
+    // Act
+    await $.command.run({
+      command: 'expand',
+      args: '',
+      origin: { kind: 'composer' },
+      presentation: { isFullscreen: false, columns: 120 },
+    })
+    const isFoldSaved = store.setIfUnchanged({ foldedAt: 1_764_590_400_000 }, versionTheFoldRead)
+
+    // Assert
+    expect(isFoldSaved).toBe(false)
+    expect(store.record).toBe(true)
+  })
+
+  test('a session that lets the mod go keeps the fold record that another session saved first', async ($, on) => {
+    // Arrange
+    mock.clock(on, { now: 1_764_590_400_000 })
+    // /expand ran in this session, which recorded it
+    const store = mockSharedStore(on)
+    // What settings.json holds, and what this session draws by: its own copy, read as it starts
+    let saved = false
+    let row = false
+    let isOtherSessionPending = false
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    on('session.end', (_, e) => ({ sessionId: e.sessionId }))
+    on('command.register', (_, e) => ({ value: { command: e.name } }))
+    on('settings.read', (_, e) => ({ value: { verbose: e.source === 'user' ? saved : !saved } }))
+    on('config.list', () => ({
+      value: [
+        {
+          key: 'verbose',
+          label: 'Verbose output',
+          kind: 'boolean',
+          value: row,
+          provider: { plugin: 'engine', tier: 'core' },
+          isLocked: false,
+        },
+      ],
+    }))
+    on('config.set', (_, e) => {
+      saved = e.value === true
+      row = saved
+      // Another session lets the mod go at the same moment: it saves Verbose output as off, and its fold record, first
+      if (isOtherSessionPending) {
+        isOtherSessionPending = false
+        store.record = { foldedAt: 1_764_590_399_900 }
+      }
+      return { value: e.value }
+    })
+    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+    await $.command.run({
+      command: 'expand',
+      args: '',
+      origin: { kind: 'composer' },
+      presentation: { isFullscreen: false, columns: 120 },
+    })
+    isOtherSessionPending = true
+
+    // Act
+    await $.session.end({ reason: 'unload', sessionId: 'session-1', resume: { id: 'session-1' } })
+
+    // Assert
+    expect(store.record).toEqual({ foldedAt: 1_764_590_399_900 })
+    expect([saved, row]).toEqual([false, false])
+  })
+
+  test('/expand records again, and goes on, when another session saved the record while it was reading', async ($, on) => {
+    // Arrange
+    mock.clock(on)
+    const store = mockSharedStore(on)
+    // What settings.json holds, and what this session draws by: its own copy, read as it starts
+    let saved = false
+    let row = false
+    let hasOtherSessionSaved = false
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    on('session.end', (_, e) => ({ sessionId: e.sessionId }))
+    on('command.register', (_, e) => ({ value: { command: e.name } }))
+    on('settings.read', (_, e) => {
+      // /expand in another session saves its record while this one is still deciding
+      if (!hasOtherSessionSaved) {
+        hasOtherSessionSaved = true
+        store.record = true
+      }
+      return { value: { verbose: e.source === 'user' ? saved : !saved } }
+    })
+    on('config.list', () => ({
+      value: [
+        {
+          key: 'verbose',
+          label: 'Verbose output',
+          kind: 'boolean',
+          value: row,
+          provider: { plugin: 'engine', tier: 'core' },
+          isLocked: false,
+        },
+      ],
+    }))
+    on('config.set', (_, e) => {
+      saved = e.value === true
+      row = saved
+      return { value: e.value }
+    })
+    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+
+    // Act
+    const result = await $.command.run({
+      command: 'expand',
+      args: '',
+      origin: { kind: 'composer' },
+      presentation: { isFullscreen: false, columns: 120 },
+    })
+
+    // Assert
+    expect(result.text).toBe('Always expand: on. Tool output and thinking are shown in full, as ctrl+o shows them.')
+    expect(store.record).toBe(true)
+    expect([saved, row]).toEqual([true, true])
+  })
+
+  test('/expand says so, and changes nothing, when other sessions keep saving the record before it can', async ($, on) => {
+    // Arrange
+    mock.clock(on)
+    const store = mockSharedStore(on)
+    // What settings.json holds, and what this session draws by: its own copy, read as it starts
+    let saved = false
+    let row = false
+    const configWrites: unknown[] = []
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    on('session.end', (_, e) => ({ sessionId: e.sessionId }))
+    on('command.register', (_, e) => ({ value: { command: e.name } }))
+    on('settings.read', (_, e) => {
+      // Another session saves its record each time this one is about to
+      store.record = true
+      return { value: { verbose: e.source === 'user' ? saved : !saved } }
+    })
+    on('config.list', () => ({
+      value: [
+        {
+          key: 'verbose',
+          label: 'Verbose output',
+          kind: 'boolean',
+          value: row,
+          provider: { plugin: 'engine', tier: 'core' },
+          isLocked: false,
+        },
+      ],
+    }))
+    on('config.set', (_, e) => {
+      configWrites.push(e.value)
+      saved = e.value === true
+      row = saved
+      return { value: e.value }
+    })
+    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+
+    // Act
+    const result = await $.command.run({
+      command: 'expand',
+      args: '',
+      origin: { kind: 'composer' },
+      presentation: { isFullscreen: false, columns: 120 },
+    })
+
+    // Assert
+    expect(result.text).toBe('Could not turn always-expand on: another session keeps changing what the mod saved. Run /expand again.')
+    expect(configWrites).toEqual([])
+  })
+
+  test('/expand turns rows on over the record of another /expand even when the store cannot be written', async ($, on) => {
+    // Arrange
+    mock.clock(on)
+    // /expand ran in another session, which recorded it; this session can read the store but not write it
+    on('store.get', () => ({ value: true, version: 1 }))
+    on('store.set', () => {
+      throw new Error('the store cannot be written')
+    })
+    // What settings.json holds, and what this session draws by: its own copy, read as it starts
+    let saved = true
+    let row = false
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    on('session.end', (_, e) => ({ sessionId: e.sessionId }))
+    on('command.register', (_, e) => ({ value: { command: e.name } }))
+    on('settings.read', (_, e) => ({ value: { verbose: e.source === 'user' ? saved : !saved } }))
+    on('config.list', () => ({
+      value: [
+        {
+          key: 'verbose',
+          label: 'Verbose output',
+          kind: 'boolean',
+          value: row,
+          provider: { plugin: 'engine', tier: 'core' },
+          isLocked: false,
+        },
+      ],
+    }))
+    on('config.set', (_, e) => {
+      saved = e.value === true
+      row = saved
+      return { value: e.value }
+    })
+    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+
+    // Act
+    const result = await $.command.run({
+      command: 'expand',
+      args: '',
+      origin: { kind: 'composer' },
+      presentation: { isFullscreen: false, columns: 120 },
+    })
+
+    // Assert
+    expect(result.text).toBe('Always expand: on. Tool output and thinking are shown in full, as ctrl+o shows them.')
+    expect([saved, row]).toEqual([true, true])
+  })
+
+  // A choice the person makes in /config is saved in the store, where every session reads it at once, instead of read from
+  // the copy of the settings that shows another session's write 1 to 1.5 s late.
+
+  for (const { isOn, savedRecord } of [
+    { isOn: true, savedRecord: { personsOnAt: 1_764_590_400_000 } },
+    { isOn: false, savedRecord: { foldedAt: 1_764_590_400_000 } },
+  ] as const) {
+    test(`a choice of Verbose output ${isOn ? 'on' : 'off'} in /config is saved in the store for the other sessions to read`, async ($, on) => {
+      // Arrange
+      mock.clock(on, { now: 1_764_590_400_000 })
+      // /expand ran earlier and recorded that it turned Verbose output on
+      const store = mockSharedStore(on, true)
+      // What settings.json holds, and what this session draws by: its own copy, read as it starts
+      let saved = true
+      let row = true
+      on('session.start', (_, e) => ({ cwd: e.cwd }))
+      on('session.end', (_, e) => ({ sessionId: e.sessionId }))
+      on('command.register', (_, e) => ({ value: { command: e.name } }))
+      on('settings.read', (_, e) => ({ value: { verbose: e.source === 'user' ? saved : !saved } }))
+      on('config.list', () => ({
+        value: [
+          {
+            key: 'verbose',
+            label: 'Verbose output',
+            kind: 'boolean',
+            value: row,
+            provider: { plugin: 'engine', tier: 'core' },
+            isLocked: false,
+          },
+        ],
+      }))
+      on('config.set', (_, e) => {
+        saved = e.value === true
+        row = saved
+        return { value: e.value }
+      })
+      await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+
+      // Act
+      await $.config.set({
+        key: 'verbose',
+        value: isOn,
+        previous: !isOn,
+        provider: { plugin: 'engine', tier: 'core' },
+        origin: { kind: 'composer' },
+      })
+
+      // Assert
+      expect(store.record).toEqual(savedRecord)
+    })
+  }
+
+  test('/expand does not claim Verbose output that the person turned on in another session a moment ago', async ($, on) => {
+    // Arrange
+    const clock = mock.clock(on, { now: 1_764_590_400_000 })
+    // The person turned Verbose output on in /config in another session 500 ms ago, which that session recorded
+    const store = mockSharedStore(on, { personsOnAt: 1_764_590_399_500 })
+    // What settings.json holds; this session's copy of it, which shows another session's write 1 to 1.5 s late; and what
+    // this session draws by, read as it starts
+    let saved = true
+    let cached = false
+    let row = false
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    on('session.end', (_, e) => ({ sessionId: e.sessionId }))
+    on('command.register', (_, e) => ({ value: { command: e.name } }))
+    on('settings.read', (_, e) => ({ value: { verbose: e.source === 'user' ? cached : !cached } }))
+    on('config.list', () => ({
+      value: [
+        {
+          key: 'verbose',
+          label: 'Verbose output',
+          kind: 'boolean',
+          value: row,
+          provider: { plugin: 'engine', tier: 'core' },
+          isLocked: false,
+        },
+      ],
+    }))
+    on('config.set', (_, e) => {
+      saved = e.value === true
+      cached = saved
+      row = saved
+      return { value: e.value }
+    })
+    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+    // /expand unfolds this session's rows
+    await $.command.run({
+      command: 'expand',
+      args: '',
+      origin: { kind: 'composer' },
+      presentation: { isFullscreen: false, columns: 120 },
+    })
+    // The mod is turned off a while later
+    await clock.advance(60_000)
+
+    // Act
+    await $.session.end({ reason: 'unload', sessionId: 'session-1', resume: { id: 'session-1' } })
+
+    // Assert
+    expect([saved, row]).toEqual([true, true])
+    expect(store.record).toEqual({ personsOnAt: 1_764_590_399_500 })
+  })
+
+  test('turning the mod off a moment after /expand gave the person\'s Verbose output back leaves it on, though the settings copy is late', async ($, on) => {
+    // Arrange
+    const clock = mock.clock(on, { now: 1_764_590_400_000 })
+    const store = mockSharedStore(on)
+    // What settings.json holds; this session's copy of it, which shows another session's write 1 to 1.5 s late; and what
+    // this session draws by, read as it starts
+    let saved = false
+    let cached = false
+    let row = false
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    on('session.end', (_, e) => ({ sessionId: e.sessionId }))
+    on('command.register', (_, e) => ({ value: { command: e.name } }))
+    on('settings.read', (_, e) => ({ value: { verbose: e.source === 'user' ? cached : !cached } }))
+    on('config.list', () => ({
+      value: [
+        {
+          key: 'verbose',
+          label: 'Verbose output',
+          kind: 'boolean',
+          value: row,
+          provider: { plugin: 'engine', tier: 'core' },
+          isLocked: false,
+        },
+      ],
+    }))
+    on('config.set', (_, e) => {
+      saved = e.value === true
+      cached = saved
+      row = saved
+      return { value: e.value }
+    })
+    // The person turned Verbose output on in /config
+    saved = true
+    cached = true
+    row = true
+    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+    // /expand folds the rows
+    await $.command.run({
+      command: 'expand',
+      args: '',
+      origin: { kind: 'composer' },
+      presentation: { isFullscreen: false, columns: 120 },
+    })
+    // /expand gives them back
+    await $.command.run({
+      command: 'expand',
+      args: '',
+      origin: { kind: 'composer' },
+      presentation: { isFullscreen: false, columns: 120 },
+    })
+    // Another session's copy of the settings still shows the fold, 300 ms on
+    cached = false
+    await clock.advance(300)
+
+    // Act
+    await $.session.end({ reason: 'unload', sessionId: 'session-1', resume: { id: 'session-1' } })
+
+    // Assert
+    expect([saved, row]).toEqual([true, true])
+    expect(store.record).toEqual({ personsOnAt: 1_764_590_400_000 })
+  })
+
+  test('turning the mod off leaves Verbose output on when the person chose it in /config while the store could not be written', async ($, on) => {
+    // Arrange
+    mock.clock(on)
+    const store = mockSharedStore(on)
+    // What settings.json holds, and what this session draws by: its own copy, read as it starts
+    let saved = false
+    let row = false
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    on('session.end', (_, e) => ({ sessionId: e.sessionId }))
+    on('command.register', (_, e) => ({ value: { command: e.name } }))
+    on('settings.read', (_, e) => ({ value: { verbose: e.source === 'user' ? saved : !saved } }))
+    on('config.list', () => ({
+      value: [
+        {
+          key: 'verbose',
+          label: 'Verbose output',
+          kind: 'boolean',
+          value: row,
+          provider: { plugin: 'engine', tier: 'core' },
+          isLocked: false,
+        },
+      ],
+    }))
+    on('config.set', (_, e) => {
+      saved = e.value === true
+      row = saved
+      return { value: e.value }
+    })
+    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+    // /expand turns the rows on and records it
+    await $.command.run({
+      command: 'expand',
+      args: '',
+      origin: { kind: 'composer' },
+      presentation: { isFullscreen: false, columns: 120 },
+    })
+    // The person chooses Verbose output in /config, and the store cannot keep the choice
+    store.isBroken = true
+    await $.config.set({
+      key: 'verbose',
+      value: true,
+      previous: true,
+      provider: { plugin: 'engine', tier: 'core' },
+      origin: { kind: 'composer' },
+    })
+    store.isBroken = false
+
+    // Act
+    await $.session.end({ reason: 'unload', sessionId: 'session-1', resume: { id: 'session-1' } })
+
+    // Assert
+    expect(store.record).toBe(true)
+    expect([saved, row]).toEqual([true, true])
+  })
+
+  test('turning the mod off folds the rows /expand unfolded after the person chose Verbose output on, and then off, in /config', async ($, on) => {
+    // Arrange
+    mock.clock(on)
+    mock.store(on)
+    // What settings.json holds, and what this session draws by: its own copy, read as it starts
+    let saved = false
+    let row = false
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    on('session.end', (_, e) => ({ sessionId: e.sessionId }))
+    on('command.register', (_, e) => ({ value: { command: e.name } }))
+    on('settings.read', (_, e) => ({ value: { verbose: e.source === 'user' ? saved : !saved } }))
+    on('config.list', () => ({
+      value: [
+        {
+          key: 'verbose',
+          label: 'Verbose output',
+          kind: 'boolean',
+          value: row,
+          provider: { plugin: 'engine', tier: 'core' },
+          isLocked: false,
+        },
+      ],
+    }))
+    on('config.set', (_, e) => {
+      saved = e.value === true
+      row = saved
+      return { value: e.value }
+    })
+    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+    // The person chooses Verbose output on, then off, in /config
+    await $.config.set({
+      key: 'verbose',
+      value: true,
+      previous: false,
+      provider: { plugin: 'engine', tier: 'core' },
+      origin: { kind: 'composer' },
+    })
+    await $.config.set({
+      key: 'verbose',
+      value: false,
+      previous: true,
+      provider: { plugin: 'engine', tier: 'core' },
+      origin: { kind: 'composer' },
+    })
+    // /expand turns the rows on
+    await $.command.run({
+      command: 'expand',
+      args: '',
+      origin: { kind: 'composer' },
+      presentation: { isFullscreen: false, columns: 120 },
+    })
+
+    // Act
+    await $.session.end({ reason: 'unload', sessionId: 'session-1', resume: { id: 'session-1' } })
+
+    // Assert
+    expect([saved, row]).toEqual([false, false])
+  })
+
+  // A reload of the mod runs session.start again, in a session whose rows are as they were: the mark that they were unfolded by
+  // /expand is set from the record and from the row the session draws, not from the record alone.
+
+  test('turning the mod off folds the rows of a session that reloaded the mod after another session had folded the setting', async ($, on) => {
+    // Arrange
+    mock.clock(on, { now: 1_764_590_400_000 })
+    // /expand folded the setting in another session a minute ago
+    const store = mockSharedStore(on, { foldedAt: 1_764_590_340_000 })
+    // What settings.json holds, and what this session draws by: its own copy, which still has the rows unfolded
+    let saved = false
+    let row = true
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    on('session.end', (_, e) => ({ sessionId: e.sessionId }))
+    on('command.register', (_, e) => ({ value: { command: e.name } }))
+    on('settings.read', (_, e) => ({ value: { verbose: e.source === 'user' ? saved : !saved } }))
+    on('config.list', () => ({
+      value: [
+        {
+          key: 'verbose',
+          label: 'Verbose output',
+          kind: 'boolean',
+          value: row,
+          provider: { plugin: 'engine', tier: 'core' },
+          isLocked: false,
+        },
+      ],
+    }))
+    on('config.set', (_, e) => {
+      saved = e.value === true
+      row = saved
+      return { value: e.value }
+    })
+    // The mod is reloaded in this session
+    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+
+    // Act
+    await $.session.end({ reason: 'unload', sessionId: 'session-1', resume: { id: 'session-1' } })
+
+    // Assert
+    expect([saved, row]).toEqual([false, false])
+    expect(store.record).toEqual({ foldedAt: 1_764_590_340_000 })
+  })
+
+  test('a session that reloaded the mod keeps the rows the person unfolded, though another session folded the setting', async ($, on) => {
+    // Arrange
+    mock.clock(on, { now: 1_764_590_400_000 })
+    // /expand folded the person's own Verbose output in another session a minute ago
+    mockSharedStore(on, { foldedAt: 1_764_590_340_000, isPersons: true })
+    // What settings.json holds, and what this session draws by: its own copy, which still has the rows unfolded
+    let saved = false
+    let row = true
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    on('session.end', (_, e) => ({ sessionId: e.sessionId }))
+    on('command.register', (_, e) => ({ value: { command: e.name } }))
+    on('settings.read', (_, e) => ({ value: { verbose: e.source === 'user' ? saved : !saved } }))
+    on('config.list', () => ({
+      value: [
+        {
+          key: 'verbose',
+          label: 'Verbose output',
+          kind: 'boolean',
+          value: row,
+          provider: { plugin: 'engine', tier: 'core' },
+          isLocked: false,
+        },
+      ],
+    }))
+    on('config.set', (_, e) => {
+      saved = e.value === true
+      row = saved
+      return { value: e.value }
+    })
+    // The mod is reloaded in this session
+    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+
+    // Act
+    await $.session.end({ reason: 'unload', sessionId: 'session-1', resume: { id: 'session-1' } })
+
+    // Assert
+    expect([saved, row]).toEqual([false, true])
+  })
+
+  test('a session starts and registers /expand even when it cannot read its Verbose output row', async ($, on) => {
+    // Arrange
+    mock.clock(on)
+    mockSharedStore(on)
+    const registered: string[] = []
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    on('command.register', (_, e) => {
+      registered.push(e.name)
+      return { value: { command: e.name } }
+    })
+
+    // Act
+    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+
+    // Assert
+    expect(registered).toEqual(['expand'])
+  })
+
+  // Failures the mod cannot see: a save that Claude Code does not make, and a store or settings that fail.
+
+  test('turning the mod off says so, and keeps its record, when Claude Code does not save the fold, and folds the setting the next time', async ($, on) => {
+    // Arrange
+    const clock = mock.clock(on, { now: 1_764_590_400_000 })
+    const store = mockSharedStore(on)
+    const transcriptLines: string[] = []
+    on('ui.log', (_, e) => {
+      transcriptLines.push(e.text)
+      return { value: undefined }
+    })
+    // What settings.json holds, and what this session draws by: its own copy, read as it starts
+    let saved = false
+    let row = false
+    let canSave = true
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    on('session.end', (_, e) => ({ sessionId: e.sessionId }))
+    on('command.register', (_, e) => ({ value: { command: e.name } }))
+    on('settings.read', (_, e) => ({ value: { verbose: e.source === 'user' ? saved : !saved } }))
+    on('config.list', () => ({
+      value: [
+        {
+          key: 'verbose',
+          label: 'Verbose output',
+          kind: 'boolean',
+          value: row,
+          provider: { plugin: 'engine', tier: 'core' },
+          isLocked: false,
+        },
+      ],
+    }))
+    on('config.set', (_, e) => {
+      // Claude Code answers before it writes settings.json, and says nothing when the write fails
+      row = e.value === true
+      if (canSave) saved = row
+      return { value: e.value }
+    })
+    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+    await $.command.run({
+      command: 'expand',
+      args: '',
+      origin: { kind: 'composer' },
+      presentation: { isFullscreen: false, columns: 120 },
+    })
+    canSave = false
+
+    // Act
+    const turningOff = $.session.end({ reason: 'unload', sessionId: 'session-1', resume: { id: 'session-1' } })
+    await clock.settle()
+    await clock.advance(1_000)
+    await turningOff
+    const unsaved = { transcriptLines: [...transcriptLines], record: store.record, saved, row }
+    canSave = true
+    await $.session.end({ reason: 'unload', sessionId: 'session-2', resume: { id: 'session-2' } })
+
+    // Assert
+    expect(unsaved).toEqual({
+      transcriptLines: [
+        'always-expand could not fold the rows /expand unfolded (the saved setting did not read back as off). Turn Verbose output off in /config to fold them.',
+      ],
+      record: true,
+      saved: true,
+      row: false,
+    })
+    // The second turn-off came a second after the first, which the test moved the clock on to let the first one wait
+    expect(store.record).toEqual({ foldedAt: 1_764_590_401_000 })
+    expect([saved, row]).toEqual([false, false])
+  })
+
+  test('/expand names the reason the store gives when it cannot save the record', async ($, on) => {
+    // Arrange
+    mock.clock(on)
+    on('store.get', () => ({ value: undefined, version: 0 }))
+    on('store.set', () => ({ deny: 'the store file is malformed: unexpected token at position 12' }))
+    // What settings.json holds, and what this session draws by: its own copy, read as it starts
+    let saved = false
+    let row = false
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    on('session.end', (_, e) => ({ sessionId: e.sessionId }))
+    on('command.register', (_, e) => ({ value: { command: e.name } }))
+    on('settings.read', (_, e) => ({ value: { verbose: e.source === 'user' ? saved : !saved } }))
+    on('config.list', () => ({
+      value: [
+        {
+          key: 'verbose',
+          label: 'Verbose output',
+          kind: 'boolean',
+          value: row,
+          provider: { plugin: 'engine', tier: 'core' },
+          isLocked: false,
+        },
+      ],
+    }))
+    on('config.set', (_, e) => {
+      saved = e.value === true
+      row = saved
+      return { value: e.value }
+    })
+    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+
+    // Act
+    const result = await $.command.run({
+      command: 'expand',
+      args: '',
+      origin: { kind: 'composer' },
+      presentation: { isFullscreen: false, columns: 120 },
+    })
+
+    // Assert
+    expect(result.text).toMatch(/^Could not turn always-expand on: /)
+    expect(result.text).toContain('the store file is malformed: unexpected token at position 12')
+    expect([saved, row]).toEqual([false, false])
+  })
+
+  test('/expand names the reason when it cannot read the Verbose output row', async ($, on) => {
+    // Arrange
+    mock.clock(on)
+    mockSharedStore(on)
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    on('command.register', (_, e) => ({ value: { command: e.name } }))
+    on('config.list', () => ({ deny: 'the settings menu is not ready' }))
+    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+
+    // Act
+    const result = await $.command.run({
+      command: 'expand',
+      args: '',
+      origin: { kind: 'composer' },
+      presentation: { isFullscreen: false, columns: 120 },
+    })
+
+    // Assert
+    expect(result.text).toMatch(/^Could not turn always-expand on or off: /)
+    expect(result.text).toContain('the settings menu is not ready')
+  })
+
+  test('/expand goes on when the saved setting cannot be read, as it does when the store cannot be read', async ($, on) => {
+    // Arrange
+    mock.clock(on)
+    const store = mockSharedStore(on)
+    // What settings.json holds, and what this session draws by: its own copy, read as it starts
+    let saved = false
+    let row = false
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    on('session.end', (_, e) => ({ sessionId: e.sessionId }))
+    on('command.register', (_, e) => ({ value: { command: e.name } }))
+    on('settings.read', () => ({ deny: 'settings.json is malformed' }))
+    on('config.list', () => ({
+      value: [
+        {
+          key: 'verbose',
+          label: 'Verbose output',
+          kind: 'boolean',
+          value: row,
+          provider: { plugin: 'engine', tier: 'core' },
+          isLocked: false,
+        },
+      ],
+    }))
+    on('config.set', (_, e) => {
+      saved = e.value === true
+      row = saved
+      return { value: e.value }
+    })
+    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+
+    // Act
+    const result = await $.command.run({
+      command: 'expand',
+      args: '',
+      origin: { kind: 'composer' },
+      presentation: { isFullscreen: false, columns: 120 },
+    })
+
+    // Assert
+    expect(result.text).toBe('Always expand: on. Tool output and thinking are shown in full, as ctrl+o shows them.')
+    expect(store.record).toBe(true)
+    expect([saved, row]).toEqual([true, true])
   })
 })
