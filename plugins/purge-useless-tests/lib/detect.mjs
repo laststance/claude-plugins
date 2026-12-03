@@ -638,3 +638,130 @@ export function findSubject(root, testPath, testText, sessionPaths) {
   if (read.status !== "found") return read;
   return { status: "found", path: fromRoot.split(sep).join("/"), text: read.text };
 }
+
+/** Most files, and most bytes, read when looking for a file that uses what a test file defines. */
+const MAX_USER_FILES = 200;
+const MAX_USER_BYTES = 8 * 1024 * 1024;
+
+/** Names a test runner calls on its own: a test case is not something another file uses. */
+const TEST_ENTRY = /^(?:test_|Test[A-Z0-9_]|Benchmark[A-Z0-9_]|Example[A-Z0-9_]|Fuzz[A-Z0-9_])/;
+
+/** What a JavaScript or TypeScript file lets others use: `export function name`, `export const name`, `export class name` and the like. */
+const EXPORTED_DECLARATION =
+  /^export\s+(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(?:function\*?|class|interface|type|enum|const|let|var|namespace)\s+([A-Za-z_$][\w$]*)/gm;
+
+/**
+ * What a file in any other language declares at the start of a line: `func name`, `def name`,
+ * `class Name`, `type Name`, `var name`, `fun name` and the like. A Go method, whose name follows
+ * the receiver in brackets, is not one.
+ */
+const TOP_LEVEL_DECLARATION =
+  /^(?:(?:public|private|protected|internal|static|final|abstract|open|sealed|data|async|const|pub(?:\([\w:]+\))?|unsafe)\s+)*(?:func|fn|def|class|struct|trait|interface|enum|type|object|module|record|val|var|const|fun|let)\s+(?!\()([A-Za-z_]\w*)/gm;
+
+/**
+ * Lists the names a test file defines that another file could use: helpers, types, fixtures.
+ *
+ * Exists because a test file can hold a trivial test and also a helper that other test files call
+ * (a Go `_test.go` file whose function the package's other tests use); deleting it would break
+ * them. Reads declarations at the start of a line in the code, not in comments or texts. In
+ * JavaScript and TypeScript only what is exported counts. It is no parser: it names what it can
+ * see, and a name it misses is a user it cannot find. Called by {@link findUserOf}.
+ *
+ * @param text - Test file contents.
+ * @param extension - The file's extension, as in its name.
+ * @returns The names, without the names of test cases and without names of fewer than three letters.
+ *
+ * @example
+ * ```js
+ * declaredNames("func newFixture() int { return 1 }\nfunc TestA(t *testing.T) {}", ".go"); // ["newFixture"]
+ * ```
+ */
+export function declaredNames(text, extension) {
+  const lower = extension.toLowerCase();
+  const code = codeOnly(text, lower);
+  const isScript = LANGUAGES[0].includes(lower);
+  const names = new Set();
+  for (const match of code.matchAll(isScript ? EXPORTED_DECLARATION : TOP_LEVEL_DECLARATION)) names.add(match[1]);
+  if (isScript) {
+    // `export { a, b as c }` lets others use a and c
+    for (const match of code.matchAll(/^export\s*\{([^}]{0,2000})\}/gm)) {
+      for (const part of match[1].split(",")) {
+        const name = part.trim().split(/\s+as\s+/).at(-1) ?? "";
+        if (/^[A-Za-z_$][\w$]*$/.test(name)) names.add(name);
+      }
+    }
+  }
+  return [...names].filter((name) => name.length >= 3 && !TEST_ENTRY.test(name));
+}
+
+/**
+ * Says whether a file imports another by a relative path.
+ *
+ * @param userText - Contents of the file that may import.
+ * @param userPath - Its project-relative path.
+ * @param targetPath - Project-relative path of the file that may be imported.
+ * @param root - Absolute project root.
+ * @returns True when a relative import of the user names the target, with or without an extension
+ *   (`./a.test`, `./a.test.js` for `a.test.ts`).
+ */
+function importsFile(userText, userPath, targetPath, root) {
+  const target = join(root, targetPath);
+  const bare = (path) => path.slice(0, path.length - extname(path).length);
+  return importsOf(userText, extname(userPath)).relative.some((specifier) => {
+    const resolved = resolve(dirname(join(root, userPath)), specifier);
+    return resolved === target || resolved === bare(target) || bare(resolved) === bare(target);
+  });
+}
+
+/**
+ * Looks for another file, written in this session, that uses something a test file defines.
+ *
+ * Exists because the two questions put to the decision model judge the tests only. A file that
+ * holds a trivial test and a helper that another test calls must be left alone, however trivial
+ * its test is. A user is a file that imports the test file by a relative path, or whose text holds
+ * one of the names the test file declares (as a whole word: it is a guess that keeps a file, never
+ * one that deletes; for Go only in the same directory, which is the same package). Only files
+ * Claude wrote in this session are read, with a limit on how many.
+ * Runs at turn end for a file about to be listed; called by `onStop`.
+ *
+ * @param root - Absolute project root.
+ * @param testPath - Project-relative path of the test file about to be listed.
+ * @param testText - Its contents.
+ * @param otherPaths - Project-relative paths the agent wrote in this session.
+ * @returns `{status: "used", by}` with the path of a user; `{status: "unused"}`; or
+ *   `{status: "unchecked"}` when more files than the limit would have to be read.
+ */
+export function findUserOf(root, testPath, testText, otherPaths) {
+  const names = declaredNames(testText, extname(testPath));
+  const escaped = names.map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const uses = escaped.length === 0 ? null : new RegExp(`(?<![\\w$])(?:${escaped.join("|")})(?![\\w$])`);
+  // A Go helper is seen by the files of its own package, which is its own directory, and by no other
+  const isGo = extname(testPath).toLowerCase() === ".go";
+  let files = 0;
+  let bytes = 0;
+  for (const path of otherPaths) {
+    if (path === testPath || !isSourceName(basename(path))) continue;
+    let stats;
+    try {
+      stats = lstatSync(join(root, path));
+    } catch {
+      // Deleted since: nothing there to use anything
+      continue;
+    }
+    // A link, a directory or a file too large for the plugin to read is not looked into
+    if (!stats.isFile() || stats.size > MAX_FILE_BYTES) continue;
+    files += 1;
+    bytes += stats.size;
+    // More to read than a turn end can afford: no answer, and the file stays
+    if (files > MAX_USER_FILES || bytes > MAX_USER_BYTES) return { status: "unchecked" };
+    let text;
+    try {
+      text = readFileSync(join(root, path), "utf8");
+    } catch {
+      continue;
+    }
+    const isSeen = !isGo || dirname(path) === dirname(testPath);
+    if ((isSeen && uses?.test(text)) || importsFile(text, path, testPath, root)) return { status: "used", by: path };
+  }
+  return { status: "unused" };
+}

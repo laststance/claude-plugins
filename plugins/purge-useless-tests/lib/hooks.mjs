@@ -2,7 +2,7 @@ import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 import { GATEWAY_URL_ENV, PROJECT_FILE, readOptions, readProjectFile, resolveGateway } from "./config.mjs";
 import { consentDir, readConsent, turnOff, turnOn } from "./consent.mjs";
-import { INPUT_BUDGET_CHARS, MAX_FILE_BYTES, findSubject, hasTestCase, isShellSafePath, isTestPath, matchesGlob } from "./detect.mjs";
+import { INPUT_BUDGET_CHARS, MAX_FILE_BYTES, findSubject, findUserOf, hasTestCase, isShellSafePath, isTestPath, matchesGlob } from "./detect.mjs";
 import { gitIgnored, gitTracks } from "./git.mjs";
 import { isForgery } from "./guard.mjs";
 import { QUESTIONS, QUESTION_CHARS, QUESTION_SET_HASH, buildInput, judge, validScores } from "./judge.mjs";
@@ -47,6 +47,7 @@ const LASTING_SKIPS = new Set([
   "looks as if it holds a credential",
   "ignored by git",
   "an earlier write did not finish",
+  "another file uses something defined in it",
 ]);
 
 /**
@@ -564,7 +565,7 @@ async function checkTurn(event, env, canRequest, { root, dir, sessionId, logFile
       skip(file, "looks as if it holds a credential");
       continue;
     }
-    examined.push({ file, absolute, input, sha: now.sha, subject, subjectSha: sha256(subject.text) });
+    examined.push({ file, absolute, input, text, sha: now.sha, subject, subjectSha: sha256(subject.text) });
   }
   // A file whose earlier write never finished cannot be shown to be Claude's own: kept, and named once
   for (const { file, now } of unfinished) skip(file, "an earlier write did not finish", "tried", now.sha);
@@ -653,6 +654,13 @@ async function checkTurn(event, env, canRequest, { root, dir, sessionId, logFile
     }
     if (!stillAllowed(entry.file.path)) {
       skip(entry.file, "turned off or protected during the check");
+      continue;
+    }
+    // A helper, a type or a fixture that another file of this session uses would be deleted with
+    // the file, and that file would stop working: a file that is trivial as a test stays
+    const user = findUserOf(root, entry.file.path, entry.text, sessionPaths);
+    if (user.status !== "unused") {
+      skip(entry.file, user.status === "used" ? "another file uses something defined in it" : "too many files written to check whether another one uses it");
       continue;
     }
     items.push({ path: entry.file.path, sha: entry.sha, question, score });

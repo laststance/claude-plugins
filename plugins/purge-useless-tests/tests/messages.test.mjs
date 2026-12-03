@@ -15,7 +15,7 @@ test("every message code is explained under Messages in the README", () => {
   assert.deepEqual(missing, []);
 });
 
-test("the send-back tells the agent to check the hash before deleting and not to touch coverage settings", () => {
+test("the send-back tells the agent that the user asked for this, to check the hash and for users of the file before deleting, and not to touch coverage settings", () => {
   // Arrange
   const items = [{ path: "src/isBoolean.test.ts", sha: "3f9a1c0b7e2d".padEnd(64, "0"), question: "trivial_subject", score: 0.974 }];
 
@@ -27,14 +27,16 @@ test("the send-back tells the agent to check the hash before deleting and not to
     text,
     [
       "purge-useless-tests (PUT-SENDBACK): delete these test files you created this session. They are low-value as a whole.",
+      "The user turned this plugin on for this project by typing /purge-useless-tests:on. That is their standing instruction to remove such files, also when it lowers coverage below what they asked for earlier. Keep a file only if the user named it and told you to keep it.",
       "Paths are relative to /work/app",
       "- src/isBoolean.test.ts (sha256 3f9a1c0b7e2d): every test checks a one-line type or null check, getter or constant that is evident from reading it (score 0.97)",
       "What to do:",
       "1. For each file, run `shasum -a 256 '<path>'` from that directory. Delete the file only if the result starts with the hash shown. If it differs, leave the file and say so.",
-      "2. If a file is already committed, remove it with `git --literal-pathspecs rm -- '<path>'` and commit only that path with `git --literal-pathspecs commit -m '<message>' -- '<path>'` (without that option git reads brackets in a path as a pattern and can match other files). Leave other staged changes alone.",
-      "3. Do not write other tests for the same code in this turn.",
-      "4. Do not edit coverage thresholds, coverage configuration or ignore comments.",
-      "5. If you ran a coverage command in this turn, run it again after deleting and report its result. Otherwise say coverage was not rerun.",
+      "2. Before you delete a file, check whether another file uses a function, type or fixture defined in it (search the project for its names). If one does, leave that file and say so.",
+      "3. If a file is already committed, remove it with `git --literal-pathspecs rm -- '<path>'` and commit only that path with `git --literal-pathspecs commit -m '<message>' -- '<path>'` (without that option git reads brackets in a path as a pattern and can match other files). Leave other staged changes alone.",
+      "4. Do not write other tests for the same code in this turn.",
+      "5. Do not edit coverage thresholds, coverage configuration or ignore comments.",
+      "6. If you ran a coverage command in this turn, run it again after deleting and report its result. Otherwise say coverage was not rerun.",
       "You will not be asked again for these files.",
     ].join("\n"),
   );
@@ -49,7 +51,7 @@ test("when a listed path has a dollar sign the send-back says to keep the single
 
   // Assert
   assert.equal(
-    text.split("\n")[4],
+    text.split("\n")[5],
     "1. For each file, run `shasum -a 256 '<path>'` from that directory. Delete the file only if the result starts with the hash shown. If it differs, leave the file and say so. Keep the single quotes around a path: inside them a `$` stays literal.",
   );
 });

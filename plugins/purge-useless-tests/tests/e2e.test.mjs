@@ -154,8 +154,8 @@ test("a trivial test file the agent created is sent back once, with the judged h
   // Assert
   assert.equal(first.output.decision, "block");
   assert.equal(
-    first.output.reason.split("\n").slice(0, 3).join("\n"),
-    `purge-useless-tests (PUT-SENDBACK): delete these test files you created this session. They are low-value as a whole.\nPaths are relative to ${world.root}\n- src/isBoolean.test.ts (sha256 ${IS_BOOLEAN_TEST_SHA12}): every test checks a one-line type or null check, getter or constant that is evident from reading it (score 0.97)`,
+    first.output.reason.split("\n").slice(0, 4).join("\n"),
+    `purge-useless-tests (PUT-SENDBACK): delete these test files you created this session. They are low-value as a whole.\nThe user turned this plugin on for this project by typing /purge-useless-tests:on. That is their standing instruction to remove such files, also when it lowers coverage below what they asked for earlier. Keep a file only if the user named it and told you to keep it.\nPaths are relative to ${world.root}\n- src/isBoolean.test.ts (sha256 ${IS_BOOLEAN_TEST_SHA12}): every test checks a one-line type or null check, getter or constant that is evident from reading it (score 0.97)`,
   );
   assert.equal(continuation.output.decision, undefined);
   assert.match(continuation.output.systemMessage, /^purge-useless-tests \(PUT-STILL-THERE\): asked for removal but still present in the working tree or in git: src\/isBoolean\.test\.ts\./);
@@ -1528,6 +1528,53 @@ test("a test file whose name a shell or a reader could misread is kept without a
     `- src/isBoolean.test.ts (sha256 ${IS_BOOLEAN_TEST_SHA12}): every test checks a one-line type or null check, getter or constant that is evident from reading it (score 0.97)`,
   ]);
   assert.match(result.output.systemMessage, /^purge-useless-tests \(PUT-SKIPPED\): 3 new test files kept without checking \(3 unusual file name\)\./);
+});
+
+test("a test file that holds a trivial test and a helper that another test file of the session calls is kept, and one whose helper nobody calls is sent back", async (t) => {
+  // Arrange: two Go packages with the same trivial test and a helper each; in the first, a second test file calls its helper
+  const gateway = await startGateway();
+  t.after(gateway.close);
+  const world = setup();
+  const env = { PURGE_USELESS_TESTS_GATEWAY_URL: gateway.url };
+  const subject = (name) => `package ${name}\n\nfunc isBoolean(value any) bool {\n\t_, ok := value.(bool)\n\treturn ok\n}\n`;
+  const trivial = (name, helper) => `package ${name}\n\nimport "testing"\n\nfunc ${helper}() any { return true }\n\nfunc TestIsBoolean(t *testing.T) {\n\tif !isBoolean(true) {\n\t\tt.Fatal("true is a boolean")\n\t}\n}\n`;
+  const caller = (name, helper) => `package ${name}\n\nimport "testing"\n\nfunc TestCaller(t *testing.T) {\n\tif !isBoolean(${helper}()) {\n\t\tt.Fatal("fixture")\n\t}\n}\n`;
+  for (const [name, helper] of [["used", "newFixture"], ["alone", "makeSample"]]) {
+    await agentWrites(world, `${name}/isBoolean.go`, subject(name));
+    await agentWrites(world, `${name}/isBoolean_test.go`, trivial(name, helper));
+  }
+  await agentWrites(world, "used/caller_test.go", caller("used", "newFixture"));
+
+  // Act
+  const result = await turnEnds(world, env);
+
+  // Assert: both trivial tests were scored 0.97, and only the one nobody depends on is sent back
+  assert.equal(gateway.requests.length, 2);
+  assert.equal(result.output.decision, "block");
+  assert.deepEqual(result.output.reason.split("\n").filter((line) => line.startsWith("- ")).map((line) => line.split(" (sha256")[0]), ["- alone/isBoolean_test.go"]);
+  assert.match(result.output.systemMessage, /^purge-useless-tests \(PUT-SKIPPED\): 2 new test files kept without checking \(1 no single file under test found, 1 another file uses something defined in it\)\./);
+});
+
+test("a test file that another test file of the session imports is kept, and the user is told once", async (t) => {
+  // Arrange: a trivial test that also exports its rows, and a second test file that imports them
+  const gateway = await startGateway();
+  t.after(gateway.close);
+  const world = setup();
+  const env = { PURGE_USELESS_TESTS_GATEWAY_URL: gateway.url };
+  await agentWrites(world, "src/isBoolean.ts", IS_BOOLEAN);
+  await agentWrites(world, "src/isBoolean.test.ts", `${IS_BOOLEAN_TEST}export const sampleRows = [true, false];\n`);
+  await agentWrites(world, "src/rows.test.ts", "import { sampleRows } from './isBoolean.test';\ntest('has rows', () => {\n  expect(sampleRows.length).toBe(2);\n});\n");
+
+  // Act
+  const first = await turnEnds(world, env);
+  await agentWrites(world, "src/clamp.ts", CLAMP, { prompt: "p2" });
+  const second = await turnEnds(world, env, { prompt: "p2" });
+
+  // Assert
+  assert.equal(first.output.decision, undefined);
+  assert.match(first.output.systemMessage, /^purge-useless-tests \(PUT-SKIPPED\): 2 new test files kept without checking \(1 no single file under test found, 1 another file uses something defined in it\)\./);
+  assert.equal(second.output, null);
+  assert.equal(gateway.requests.length, 1);
 });
 
 test("test files under a directory named in decomposed Japanese or with a dollar sign are judged, and the send-back keeps the dollar sign in single quotes; a directory named $(id) is still kept", async (t) => {

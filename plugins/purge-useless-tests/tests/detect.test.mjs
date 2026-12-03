@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { findSubject, hasTestCase, isShellSafePath, isTestPath, matchesGlob, subjectBaseName } from "../lib/detect.mjs";
+import { declaredNames, findSubject, findUserOf, hasTestCase, isShellSafePath, isTestPath, matchesGlob, subjectBaseName } from "../lib/detect.mjs";
 
 /** Creates a throwaway project with the given files (path to contents). */
 function project(files) {
@@ -256,6 +256,74 @@ test("a Python import in a comment or in a docstring is not an import either", (
 
   // Assert
   assert.equal(subject.path, "lib/config.py");
+});
+
+test("lists what a test file defines that other files could use, and neither its test cases, nor what a comment says, nor what is not exported from a script", () => {
+  // Arrange: a Go file with a type, a function, a method, a variable, test cases and a commented function; a TypeScript file with exports and a local; a Python file
+  const go = ["package pkg", "", 'import "testing"', "", "type fixture struct{ id int }", "func newFixture() fixture { return fixture{} }", "func (f fixture) describe() string { return \"\" }", 'var defaultName = "x"', "func TestParse(t *testing.T) {}", "func BenchmarkParse(b *testing.B) {}", "// func commentedOut() {}"].join("\n");
+  const ts = ["export const helperUser = { id: 1 };", "export function makeUser() {}", "export type UserShape = { id: number };", "const hidden = 1;", "export { hidden as shownLater, other };", "test('x', () => {});"].join("\n");
+  const py = ["import pytest", "", "def make_client():", "    pass", "", "class Builder:", "    pass", "", "def test_it():", "    pass", "# def commented():"].join("\n");
+
+  // Act
+  const results = [declaredNames(go, ".go"), declaredNames(ts, ".ts"), declaredNames(py, ".py")];
+
+  // Assert
+  assert.deepEqual(results, [["fixture", "newFixture", "defaultName"], ["helperUser", "makeUser", "UserShape", "shownLater", "other"], ["make_client", "Builder"]]);
+});
+
+test("finds a file written this session that calls a helper the test file defines, or imports the test file", () => {
+  // Arrange: a Go package whose second test calls the first one's helper, and two TypeScript tests that import the first one by name and by path
+  const root = project({
+    "pkg/parser_test.go": "package pkg\nfunc newFixture() int { return 1 }\nfunc TestParse(t *testing.T) {}\n",
+    "pkg/lexer_test.go": "package pkg\nfunc TestLex(t *testing.T) { _ = newFixture() }\n",
+    "pkg/other_test.go": "package pkg\nfunc TestOther(t *testing.T) {}\n",
+    "src/a.test.ts": "export const sharedRows = [1];\ntest('x', () => {});\n",
+    "src/b.test.ts": "import { sharedRows } from './a.test';\ntest('y', () => {});\n",
+    "src/c.test.ts": "import './a.test.js';\ntest('z', () => {});\n",
+    "src/d.test.ts": "test('w', () => {});\n",
+  });
+  const text = (path) => readFileSync(join(root, path), "utf8");
+
+  // Act
+  const goUsed = findUserOf(root, "pkg/parser_test.go", text("pkg/parser_test.go"), ["pkg/parser_test.go", "pkg/other_test.go", "pkg/lexer_test.go"]);
+  const goUnused = findUserOf(root, "pkg/parser_test.go", text("pkg/parser_test.go"), ["pkg/parser_test.go", "pkg/other_test.go"]);
+  const byName = findUserOf(root, "src/a.test.ts", text("src/a.test.ts"), ["src/a.test.ts", "src/d.test.ts", "src/b.test.ts"]);
+  const byPath = findUserOf(root, "src/a.test.ts", text("src/a.test.ts"), ["src/a.test.ts", "src/d.test.ts", "src/c.test.ts"]);
+  const unused = findUserOf(root, "src/a.test.ts", text("src/a.test.ts"), ["src/a.test.ts", "src/d.test.ts"]);
+
+  // Assert
+  assert.deepEqual([goUsed, goUnused], [{ status: "used", by: "pkg/lexer_test.go" }, { status: "unused" }]);
+  assert.deepEqual([byName, byPath, unused], [{ status: "used", by: "src/b.test.ts" }, { status: "used", by: "src/c.test.ts" }, { status: "unused" }]);
+});
+
+test("a name that only appears inside a longer word, or in the Go package of another directory, is not a use", () => {
+  // Arrange
+  const root = project({
+    "pkg/parser_test.go": "package pkg\nfunc newFixture() int { return 1 }\n",
+    "pkg/lexer_test.go": "package pkg\nfunc TestLex(t *testing.T) { _ = newFixtureLater() }\n",
+    "elsewhere/lexer_test.go": "package elsewhere\nfunc TestLex(t *testing.T) { _ = newFixture() }\n",
+  });
+  const text = readFileSync(join(root, "pkg/parser_test.go"), "utf8");
+
+  // Act
+  const result = findUserOf(root, "pkg/parser_test.go", text, ["pkg/parser_test.go", "pkg/lexer_test.go", "elsewhere/lexer_test.go"]);
+
+  // Assert
+  assert.deepEqual(result, { status: "unused" });
+});
+
+test("when more files were written than can be read, no answer is given and the test file stays", () => {
+  // Arrange: 201 small files, none of which uses the helper
+  const files = { "pkg/parser_test.go": "package pkg\nfunc newFixture() int { return 1 }\n" };
+  for (let index = 0; index <= 200; index += 1) files[`gen/g${index}.go`] = "package gen\n";
+  const root = project(files);
+  const text = readFileSync(join(root, "pkg/parser_test.go"), "utf8");
+
+  // Act
+  const result = findUserOf(root, "pkg/parser_test.go", text, Object.keys(files));
+
+  // Assert
+  assert.deepEqual(result, { status: "unchecked" });
 });
 
 test("a namesake in another language is never the code under test", () => {
