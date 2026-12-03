@@ -210,6 +210,7 @@ export function replay(events) {
         preSha: null,
         preExisted: null,
         unfinished: false,
+        unsure: false,
         posted: false,
         skips: new Set(),
         sentBack: false,
@@ -225,6 +226,7 @@ export function replay(events) {
       // A start whose result never came still means the turn began a write
       startPrompts.add(event.prompt);
       const file = fileFor(event.path);
+      if (event.unsure === true) file.unsure = true;
       if (!file.seen) {
         // The first observed write decides ownership for the whole session
         file.seen = true;

@@ -1101,7 +1101,7 @@ test("a project file that refuses the plugin outweighs the user's word, and says
 
   // Assert
   assert.equal(gateway.requests.length, 0);
-  assert.match(first.output.systemMessage, /^purge-useless-tests \(PUT-CONFIG\): nothing was checked: \.purge-useless-tests\.json in this project does not say "enabled": true, which refuses the plugin for everyone\./);
+  assert.match(first.output.systemMessage, /^purge-useless-tests \(PUT-CONFIG\): nothing was checked: \.purge-useless-tests\.json in this project says "enabled": false, which refuses the plugin for everyone\./);
   assert.equal(second.output, null);
 });
 
@@ -1174,7 +1174,7 @@ test("a sent-back file that Claude removes with git rm counts as removed, though
   assert.equal(continuation.output, null);
 });
 
-test("when git cannot say whether a missing test file is the user's, it is treated as theirs", async (t) => {
+test("when git cannot say whether a missing test file is the user's, it is treated as theirs, and the user is told it was kept", async (t) => {
   // Arrange: a repository, and a git that fails without a word
   const gateway = await startGateway();
   t.after(gateway.close);
@@ -1191,7 +1191,7 @@ test("when git cannot say whether a missing test file is the user's, it is treat
 
   // Assert
   assert.equal(gateway.requests.length, 0);
-  assert.equal(result.output, null);
+  assert.match(result.output.systemMessage, /^purge-useless-tests \(PUT-SKIPPED\): 1 new test file kept without checking \(1 git could not say whether the file was the user's\)\./);
 });
 
 test("a test file or code under test that git ignores is never sent", async (t) => {
@@ -1459,7 +1459,7 @@ test("the status command says why a project is not checked", () => {
   assert.deepEqual(answers, [
     ["turned on by you: no (type /purge-useless-tests:on to turn it on)", "project file: none"],
     ["turned on by you: yes", "project file: 1 keep pattern"],
-    ["turned on by you: yes", 'project file: refuses the plugin (it does not say "enabled": true), so nothing is checked'],
+    ["turned on by you: yes", 'project file: refuses the plugin (it says "enabled": false), so nothing is checked'],
     ["turned on by you: yes", "project file: cannot be used (it is not valid JSON), so nothing is checked"],
   ]);
 });

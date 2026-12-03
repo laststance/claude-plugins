@@ -1,5 +1,8 @@
 /** The on and off command as the user types it. */
-const TYPES_THE_COMMAND = /purge-useless-tests:(?:o(?:n|ff)\b|o[?*[]|[$`{(*?[])/i;
+const TYPES_THE_COMMAND = /purge-useless-tests:(?:o(?:n|ff)\b|(?:o|of)[?*[$`{(]|[$`{(*?[])/i;
+
+/** A whole word that is the command, with or without its slash: what a keystroke tool or a renamed program is given. */
+const TYPED_WORD = /^\/?purge-useless-tests:o(?:n|ff)$/i;
 
 /** The folder of consent records, in any spelling a shell path can give it. */
 const NAMES_THE_RECORDS = /purge-useless-tests[\w@.-]{0,80}["']?[\\/]+["']?consent\b/i;
@@ -80,6 +83,9 @@ const INERT_OPTIONS = new Set(["-m", "-am", "--message", "-F", "--file", "-b", "
 
 /** The same options written with their value attached: `--message=text`, `--body=text`. */
 const INERT_OPTION_WITH_VALUE = /^--(?:message|file|body|title|trailer|grep|author|notes|subject)=/;
+
+/** Programs that search text; `--pre` and `--pager` make them run a program. */
+const SEARCHERS = new Set(["rg", "ag", "ack"]);
 
 /** The native installer's binary: `~/.local/share/claude/versions/2.1.300`, named by its version. */
 const CLAUDE_VERSIONED = /[\\/]claude[\\/]versions[\\/]/i;
@@ -566,9 +572,25 @@ function startsTheProgram(words, raw, mayHandOver = true) {
     const rest = later.filter((word, at) => !INERT_OPTIONS.has(word) && !INERT_OPTION_WITH_VALUE.test(word) && !(at > 0 && INERT_OPTIONS.has(later[at - 1])));
     return rest.some((word) => isTheProgram(word) || CLAUDE_IN_CODE.test(word));
   }
+  if (SEARCHERS.has(name)) return later.some((word) => /^--(?:pre|pager)(?:=|$)/.test(word)) && later.some((word) => isTheProgram(word) || CLAUDE_IN_CODE.test(word));
   if (TEXT_ONLY.has(name)) return false;
-  // Any other program may run a word it is given: a word that is the program, or a command line that starts it
-  return later.some((word) => isTheProgram(word) || CLAUDE_IN_CODE.test(word));
+  // Any other program may run a word it is given: a word that is the program, or a command line that starts it; and one that is given the command itself to type
+  return later.some((word) => isTheProgram(word) || CLAUDE_IN_CODE.test(word) || TYPED_WORD.test(word));
+}
+
+/**
+ * Takes out of a shell text what may expand to nothing, so that a name spliced with it reads as it will be run:
+ * `o${E}n`, `o$(true)n`, `` o`true`n `` and `o{n,}` are `on`.
+ *
+ * @param text - A shell command.
+ * @returns The text without `${...}`, `$(...)` and backtick substitutions, and with each brace list read as its first alternative.
+ */
+function collapsed(text) {
+  return text
+    .replace(/\$\{[^}]{0,200}\}/g, "")
+    .replace(/\$\([^)]{0,200}\)/g, "")
+    .replace(/`[^`]{0,200}`/g, "")
+    .replace(/\{([^{},]{0,60})(?:,[^{}]{0,200})?\}/g, "$1");
 }
 
 /**
@@ -659,12 +681,6 @@ function namesConsentFolder(command) {
  * ```
  */
 export function isForgery(command) {
-  if (NAMES_THE_RECORDS.test(command)) return true;
-  // The plugin's own code that writes the record, run by an interpreter: no command name is needed for that
-  if (runsConsentCode(command)) return true;
-  // The folder of records written with a `cd` in between names the plugin's data folder and a path part `consent`
-  if (/purge-useless-tests/i.test(command) && namesConsentFolder(command)) return true;
-  // The words as a shell reads them, with the quotes, the escapes and the JSON escapes taken out: `/purge-useless-tests:o''n` is the command
   const plain = command
     .replace(/\\u([0-9a-fA-F]{4})/g, (_, hex) => String.fromCharCode(Number.parseInt(hex, 16)))
     // The escapes of Bash's $'...' quoting
@@ -672,12 +688,21 @@ export function isForgery(command) {
     .replace(/\\([0-7]{3})/g, (_, octal) => String.fromCharCode(Number.parseInt(octal, 8)));
   // A PowerShell backtick escapes the next character: `:`on` is `:on`
   const withoutBackticks = plain.replaceAll("`", "");
-  if (!TYPES_THE_COMMAND.test(command) && !TYPES_THE_COMMAND.test(plain) && !TYPES_THE_COMMAND.test(withoutBackticks) && !TYPES_THE_COMMAND.test(unquoted(plain))) return false;
-  if (WRITES_THE_EVENT.test(command) || WRITES_THE_EVENT.test(plain)) return true;
+  // A substitution or a brace list spliced into a name may be empty (`o${E}n`): the text without them is read as well
+  const squeezed = collapsed(plain);
+  if (NAMES_THE_RECORDS.test(command) || NAMES_THE_RECORDS.test(squeezed)) return true;
+  // The plugin's own code that writes the record, run by an interpreter: no command name is needed for that
+  if (runsConsentCode(command)) return true;
+  // The folder of records written with a `cd` in between names the plugin's data folder and a path part `consent`
+  if ((/purge-useless-tests/i.test(command) && namesConsentFolder(command)) || (/purge-useless-tests/i.test(squeezed) && namesConsentFolder(squeezed))) return true;
+  // The words as a shell reads them, with the quotes, the escapes and the JSON escapes taken out: `/purge-useless-tests:o''n` is the command
+  const texts = [command, plain, withoutBackticks, squeezed];
+  if (!texts.some((text) => TYPES_THE_COMMAND.test(text)) && !TYPES_THE_COMMAND.test(unquoted(plain)) && !TYPES_THE_COMMAND.test(unquoted(squeezed))) return false;
+  if (texts.some((text) => WRITES_THE_EVENT.test(text))) return true;
   // The reader takes the backslashes of an unquoted Windows path for escapes, which loses the program's name
   if (CLAUDE_WINDOWS_PATH.test(command)) return true;
   // Text that is not shell this code can read is judged there by the wider rule
   work = 0;
   judged.clear();
-  return stringStartsTheProgram(plain) || (withoutBackticks !== plain && stringStartsTheProgram(withoutBackticks));
+  return [plain, withoutBackticks, squeezed].some((text, at, all) => all.indexOf(text) === at && stringStartsTheProgram(text));
 }

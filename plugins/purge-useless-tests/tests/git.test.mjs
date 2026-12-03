@@ -88,9 +88,15 @@ test("when git answers about the index but not about the last commit, the answer
   process.env.PATH = bin;
 
   // Act
-  const withHead = gitTracks(root, "src/Kept.test.ts", { includeHead: true });
-  const indexOnly = gitTracks(root, "src/Kept.test.ts");
-  process.env.PATH = path;
+  let withHead;
+  let indexOnly;
+  try {
+    withHead = gitTracks(root, "src/Kept.test.ts", { includeHead: true });
+    indexOnly = gitTracks(root, "src/Kept.test.ts");
+  } finally {
+    // The path of the stand-in git must not outlive the test, whatever happens in it
+    process.env.PATH = path;
+  }
 
   // Assert
   assert.deepEqual([withHead, indexOnly], ["unknown", "no"]);
@@ -113,11 +119,17 @@ test("when git names the last commit but cannot compare it with the index, a com
   const path = process.env.PATH;
 
   // Act
-  process.env.PATH = failing;
-  const whenItFails = gitTracks(root, "src/Kept.test.ts", { includeHead: true });
-  process.env.PATH = empty;
-  const whenItAnswersNothing = gitTracks(root, "src/Kept.test.ts", { includeHead: true });
-  process.env.PATH = path;
+  let whenItFails;
+  let whenItAnswersNothing;
+  try {
+    process.env.PATH = failing;
+    whenItFails = gitTracks(root, "src/Kept.test.ts", { includeHead: true });
+    process.env.PATH = empty;
+    whenItAnswersNothing = gitTracks(root, "src/Kept.test.ts", { includeHead: true });
+  } finally {
+    // The path of the stand-in git must not outlive the test, whatever happens in it
+    process.env.PATH = path;
+  }
 
   // Assert
   assert.deepEqual([whenItFails, whenItAnswersNothing], ["unknown", "no"]);

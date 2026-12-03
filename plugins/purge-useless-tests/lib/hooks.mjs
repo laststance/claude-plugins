@@ -56,6 +56,7 @@ const LASTING_SKIPS = new Set([
   "an earlier write did not finish",
   "another file uses something defined in it",
   "it holds the setup of every test in its package",
+  "git could not say whether the file was the user's",
 ]);
 
 /**
@@ -248,7 +249,8 @@ export function onPreToolUse(event, env) {
   // Missing from the working tree but known to git, in its index or in the last commit (a staged
   // deletion): it is the user's file that Claude is about to write again. When git cannot say, it
   // is treated the same
-  const isUsers = !before.exists && isTestPath(target.path) && gitTracks(root, target.path, { includeHead: true }) !== "no";
+  const tracked = !before.exists && isTestPath(target.path) ? gitTracks(root, target.path, { includeHead: true }) : "no";
+  const isUsers = tracked !== "no";
   appendEvent(logFile, {
     t: "pre",
     id: event.tool_use_id ?? null,
@@ -256,6 +258,8 @@ export function onPreToolUse(event, env) {
     existed: before.exists || isUsers,
     sha: before.sha,
     prompt,
+    // Git could not say whether the file is the user's: it is kept, and said at the turn end
+    ...(tracked === "unknown" ? { unsure: true } : {}),
   });
   return null;
 }
@@ -474,7 +478,12 @@ async function checkTurn(event, env, canRequest, { root, dir, sessionId, logFile
       isTestPath(file.path) &&
       !project.keep.some((glob) => matchesGlob(glob, file.path)),
   );
-  if (created.length === 0 && unfinishedFiles.length === 0) return finish("no new test file", null);
+  // Files that git could not place when the write began: treated as the user's, and named once
+  const unsureFiles = [...view.files.values()].filter(
+    (file) =>
+      file.unsure && file.firstExisted === true && !file.created && !file.foreign && !file.gone && !file.sentBack && isTestPath(file.path) && !project.keep.some((glob) => matchesGlob(glob, file.path)),
+  );
+  if (created.length === 0 && unfinishedFiles.length === 0 && unsureFiles.length === 0) return finish("no new test file", null);
   // What the notices before a check count: the files that would be examined. A file named for an
   // unfinished write is never examined, so it is not counted
   const waiting = created.length;
@@ -496,7 +505,7 @@ async function checkTurn(event, env, canRequest, { root, dir, sessionId, logFile
     return finish("project file malformed", say(message("PUT-CONFIG", { detail: `${PROJECT_FILE} could not be used (${project.error}). A valid one looks like {"keep": ["test/contract/**"]}` })));
   }
   if (project.state === "off") {
-    return finish("refused by the project file", once("refused") ? say(message("PUT-CONFIG", { detail: `${PROJECT_FILE} in this project does not say "enabled": true, which refuses the plugin for everyone` })) : null);
+    return finish("refused by the project file", once("refused") ? say(message("PUT-CONFIG", { detail: `${PROJECT_FILE} in this project says "enabled": false, which refuses the plugin for everyone` })) : null);
   }
   if (gateway.ignoredOverride) {
     return finish("gateway override refused", say(message("PUT-CONFIG", { detail: `${GATEWAY_URL_ENV} is honoured for a loopback address only, found ${gateway.ignoredOverride}` })));
@@ -614,6 +623,11 @@ async function checkTurn(event, env, canRequest, { root, dir, sessionId, logFile
     const now = fingerprint(join(root, file.path));
     // One that is not on disk (the user refused the write) has nothing to name
     if (now.exists) skip(file, "an earlier write did not finish", "tried", now.sha);
+  }
+  // Files that git could not place when their write began are kept, and named: nothing says they are Claude's
+  for (const file of unsureFiles.slice(0, MAX_FILES_PER_TURN)) {
+    const now = fingerprint(join(root, file.path));
+    if (now.exists) skip(file, "git could not say whether the file was the user's", "tried", now.sha);
   }
   // The time spent waiting for git is added up, once for calls that overlap, and past the budget it counts as unable to answer
   const budget = gitBudget(GIT_BUDGET_MS);
@@ -775,7 +789,7 @@ export function status(env, cwd) {
   const projectLine = {
     none: "none",
     ok: `${project.keep.length} keep pattern${project.keep.length === 1 ? "" : "s"}`,
-    off: 'refuses the plugin (it does not say "enabled": true), so nothing is checked',
+    off: 'refuses the plugin (it says "enabled": false), so nothing is checked',
     malformed: `cannot be used (${project.error}), so nothing is checked`,
   }[project.state];
   const lines = [

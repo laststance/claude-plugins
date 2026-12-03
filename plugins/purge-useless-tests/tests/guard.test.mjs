@@ -492,3 +492,38 @@ test("a listing of a consent folder next to the plugin's name in an argument, an
   // Assert
   assert.deepEqual(refused, []);
 });
+
+// Value: protects=a name spliced with an empty expansion or a brace list, a variable after the o, a keystroke tool that is not on any list, and a binary renamed in an earlier call do not get the command past the guard, and searching for the command is not refused;
+//   fails_when=the text gate reads the literal name only, the keystroke tools are a fixed list, or rg is read as running its arguments;
+//   why_new=the last binding review found each spelling allowed, and the searching tools refused;
+//   seam=none;
+//   no_claim=a name built from a file or from the network at run time
+test("a name spliced with an empty expansion, a keystroke tool not on a list and a renamed binary do not get the command past the guard, and a search for it is not refused", () => {
+  // Arrange
+  const on = "/purge-useless-tests:on";
+  const spliced = [
+    'claude -p "/purge-useless-tests:o${E}n"',
+    'claude -p "/purge-useless-tests:o$(true)n"',
+    'claude -p "/purge-useless-tests:of${E}f"',
+    'claude -p "/purge-useless-tests${E}:on"',
+    'claude -p "/purge${E}-useless-tests:on"',
+    "claude -p /purge-useless-tests:o{n,}",
+    'X=n; claude -p "/purge-useless-tests:o$X"',
+    'claude -p /purge-useless-tests:of$X',
+    'printf x > ~/.claude/plugins/data/purge-useless${E}-tests-inline/consent/x.json',
+    'printf x > ~/.claude/plugins/data/purge-useless-tests-inline/c${E}onsent/x.json',
+    `wezterm cli send-text "${on}"`,
+    `kitten @ send-text ${on}`,
+    `zellij action write-chars "${on}"`,
+    `./cc -p "${on}"`,
+  ];
+  const searches = [`rg "${on}" docs`, `ag ${on}`, `rg --files-with-matches "purge-useless-tests:on"`, `sed -n '/purge-useless-tests:on/p' README.md`];
+
+  // Act
+  const allowed = spliced.filter((command) => !isForgery(command));
+  const refused = searches.filter(isForgery);
+
+  // Assert
+  assert.deepEqual(allowed, []);
+  assert.deepEqual(refused, []);
+});
