@@ -29,11 +29,11 @@ test("sends the model, the input and both named questions with the bearer token"
   t.after(fake.close);
 
   // Act
-  await judge({ url: fake.url, token: "tok", model: "typesafe-ai/jev-1.14.0", input: "TEST FILE: a.test.ts", timeoutMs: 2000 });
+  await judge({ url: fake.url, token: "tok", model: "perplexity/pplx-decider-v1.3", input: "TEST FILE: a.test.ts", timeoutMs: 2000 });
 
   // Assert
   assert.equal(fake.requests[0].authorization, "Bearer tok");
-  assert.equal(fake.requests[0].body.model, "typesafe-ai/jev-1.14.0");
+  assert.equal(fake.requests[0].body.model, "perplexity/pplx-decider-v1.3");
   assert.equal(fake.requests[0].body.input, "TEST FILE: a.test.ts");
   assert.deepEqual(fake.requests[0].body.questions.map((question) => [question.type, question.name]), [["predicate", "trivial_subject"], ["predicate", "restates_or_echoes"]]);
 });
