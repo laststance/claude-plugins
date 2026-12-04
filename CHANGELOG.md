@@ -1,0 +1,62 @@
+# Changelog
+
+What each plugin version changed for the person using it, newest first.
+Each line gives the version, the date it reached `main`, and the change.
+Add a line here in the same pull request that bumps a version in `plugin.json`.
+
+## always-expand
+
+- **0.1.3** (2026-12-03): always-expand 0.1.3: /expand and turning the mod off say when Verbose output could not be folded (#42)
+- **0.1.2** (2026-12-03): always-expand 0.1.2: sessions acting at the same moment keep each other's record (#35)
+- **0.1.1** (2026-12-03): Turning off always-expand now folds the rows it unfolded (#22)
+- **0.1.0** (2026-11-22): feat: add always-expand mod (/expand toggles always-expanded rows)
+
+## blackout
+
+- **0.2.0** (2026-11-22): feat: add blackout and thinking-log mods
+
+## desktop-notification
+
+- **0.1.0** (2026-11-22): feat: add serena-activate mod and desktop-notification hook plugin
+
+## disallow-todos-md
+
+- **0.1.0** (2026-12-03): Add the disallow-todos-md mod (#39)
+
+## move-project
+
+- **0.1.0** (2026-11-28): feat: move a Claude Code conversation to another project (#3)
+
+## open-in-editor
+
+- **0.1.0** (2026-11-22): feat: add open-in-editor mod and laststance plugin marketplace
+
+## purge-useless-tests
+
+- **0.1.2** (2026-12-04): Add a Codex CLI version of purge-useless-tests (#37)
+- **0.1.1** (2026-12-03): purge-useless-tests 0.1.1: fixes from the final review of the first version (#36)
+- **0.1.0** (2026-12-03): feat(purge-useless-tests): ask Claude to delete low-value test files it created (#13)
+
+## secret-guard
+
+- **0.2.0** (2026-12-04): secret-guard 0.2.0: keep each masked value in a private file so that a command can use it (#46)
+- **0.1.2** (2026-12-03): secret-guard: follow the shape changes of the desktop-walkthrough copy (#27)
+- **0.1.1** (2026-11-22): fix(secret-guard): read code that assigns to a secret-named variable as it is
+- **0.1.0** (2026-11-22): feat: add secret-guard mod
+
+## serena-activate
+
+- **0.1.1** (2026-11-22): fix(serena-activate): confirm with a one-time toast instead of a ⚠-pinned status line
+- **0.1.0** (2026-11-22): feat: add serena-activate mod and desktop-notification hook plugin
+
+## syntax-highlight
+
+- **0.1.4** (2026-12-03): syntax-highlight 0.1.4: worker failure notice and retry, Claude Code upgrade check, resumed-session colouring (#38)
+- **0.1.3** (2026-11-28): Show and colour the output of grouped Bash calls in syntax-highlight 0.1.3 (#6) (#7)
+- **0.1.2** (2026-11-28): Colour grep, wc and piped output correctly in mixed Bash blocks (syntax-highlight 0.1.2) (#5)
+- **0.1.1** (2026-11-28): feat: colour the whole output of Bash commands, from the first line to the last (#4)
+- **0.1.0** (2026-11-22): feat: add syntax-highlight mod (colours Bash commands and what they print) (#2)
+
+## thinking-log
+
+- **0.1.0** (2026-11-22): feat: add blackout and thinking-log mods
