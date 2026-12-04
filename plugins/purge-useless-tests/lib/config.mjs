@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -48,14 +49,37 @@ function option(env, key) {
 }
 
 /**
+ * Turns a gateway key into the short stand-in that is stored in its place.
+ *
+ * Exists so the plugin can tell that the key in use is not the one the user turned a project on with
+ * ({@link readOptions} names where it came from) without ever keeping the key: only the first twelve
+ * hexadecimal characters of its SHA-256 digest are kept, which say nothing the key could be read from.
+ * Called when the on command is typed and at every turn end.
+ *
+ * @param key - The gateway key, trimmed; empty when none is set.
+ * @returns Twelve lowercase hexadecimal characters, or null when no key is set.
+ *
+ * @example
+ * ```js
+ * keyFingerprint("abc"); // "ba7816bf8f01"
+ * keyFingerprint(""); // null
+ * ```
+ */
+export function keyFingerprint(key) {
+  return key === "" ? null : createHash("sha256").update(key).digest("hex").slice(0, 12);
+}
+
+/**
  * Turns the plugin options and their environment fallbacks into effective settings.
  *
  * Exists so every hook and the benchmark agree on defaults. Runs at the start of each
  * hook; called by the hook handlers in `hooks.mjs`.
  *
  * @param env - The hook's environment.
- * @returns `key` (may be empty), `model`, `cutoff` in (0, 1], `mode` (`send-back` or `report`)
- *   and `unknownMode`, the configured mode when it is neither word (empty otherwise).
+ * @returns `key` (may be empty) and `keySource` (`option` for the plugin option `gateway_api_key`,
+ *   `environment` for `AI_GATEWAY_API_KEY`, `none` when no key is set), `model`, `cutoff` in (0, 1],
+ *   `mode` (`send-back` or `report`) and `unknownMode`, the configured mode when it is neither word
+ *   (empty otherwise).
  *
  * @example
  * ```js
@@ -63,7 +87,11 @@ function option(env, key) {
  * ```
  */
 export function readOptions(env) {
-  const key = option(env, "gateway_api_key") || (env.AI_GATEWAY_API_KEY ?? "").trim();
+  const fromOption = option(env, "gateway_api_key");
+  const fromEnvironment = (env.AI_GATEWAY_API_KEY ?? "").trim();
+  // The option goes first; the variable is read only while the option is empty
+  const key = fromOption || fromEnvironment;
+  const keySource = fromOption ? "option" : fromEnvironment ? "environment" : "none";
   const model = option(env, "model") || DEFAULTS.model;
   const cutoffRaw = Number(option(env, "cutoff"));
   // An unusable cutoff falls back to the default instead of purging at an unintended bar
@@ -72,7 +100,7 @@ export function readOptions(env) {
   const known = wanted === "" ? DEFAULTS.mode : wanted.toLowerCase();
   // A word this code does not know was meant to change something: it never asks for a deletion
   const isKnown = known === "send-back" || known === "report";
-  return { key, model, cutoff, mode: isKnown ? known : "report", unknownMode: isKnown ? "" : wanted.slice(0, 40) };
+  return { key, keySource, model, cutoff, mode: isKnown ? known : "report", unknownMode: isKnown ? "" : wanted.slice(0, 40) };
 }
 
 /**

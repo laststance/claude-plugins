@@ -30,6 +30,22 @@ function itemLine(item) {
 }
 
 /**
+ * Says which key a message is about and where it comes from, without the key.
+ *
+ * Exists so the on command, the status command and the refusal for a changed key name a key in the
+ * same words. Only the fingerprint is shown: the first twelve characters of the SHA-256 digest.
+ *
+ * @param key - `fingerprint` (null when no key is set) and `source` (`option`, `environment` or `none`).
+ * @returns For example `the plugin option "gateway_api_key" (fingerprint ba7816bf8f01)`, or `no key`
+ *   when none is set.
+ */
+export function describeKey({ fingerprint, source }) {
+  if (fingerprint === null) return "no key";
+  const where = source === "option" ? 'the plugin option "gateway_api_key"' : "the environment variable AI_GATEWAY_API_KEY";
+  return `${where} (fingerprint ${fingerprint})`;
+}
+
+/**
  * Every line the user or the agent reads, by code.
  *
  * Exists so wording lives in one place and each code can be looked up in the README
@@ -37,14 +53,18 @@ function itemLine(item) {
  * it is a documented outcome that deliberately prints nothing.
  */
 export const MESSAGES = Object.freeze({
-  "PUT-ON": ({ root, refusedBy }) =>
-    `${PREFIX} (PUT-ON): on for ${root}. At the end of a turn in which Claude creates a test file, that file and the code it tests are sent to the Vercel AI Gateway. Type /${OFF_COMMAND} to turn it off.${refusedBy ? ` Nothing is checked for now: ${refusedBy} in this project refuses the plugin.` : ""}`,
+  "PUT-ON": ({ root, refusedBy, key = { fingerprint: null, source: "none" } }) =>
+    `${PREFIX} (PUT-ON): on for ${root}. At the end of a turn in which Claude creates a test file, that file and the code it tests are sent to the Vercel AI Gateway${
+      key.fingerprint === null
+        ? `. No gateway key is set now: once one is set, nothing is sent until you type /${ON_COMMAND} again, so that you see which key it is.`
+        : ` with the key from ${describeKey(key)}. Check that it is your own: a project can set the variable, and the account of the key can read what is sent. If the key changes, nothing is sent until you type /${ON_COMMAND} again.`
+    } Type /${OFF_COMMAND} to turn it off.${refusedBy ? ` Nothing is checked for now: ${refusedBy} in this project refuses the plugin.` : ""}`,
   "PUT-OFF": ({ root }) =>
     `${PREFIX} (PUT-OFF): off for ${root}. Nothing is sent from it.`,
   "PUT-NOT-ENABLED": ({ count }) =>
     `${PREFIX} (PUT-NOT-ENABLED): ${files(count)} not checked, because you have not turned the plugin on for this project. Checking sends each new test file and the code it tests to the Vercel AI Gateway. To turn it on, type /${ON_COMMAND} (said once per project)`,
   "PUT-NO-KEY": ({ count }) =>
-    `${PREFIX} (PUT-NO-KEY): ${files(count)} not checked, because no gateway key is set. Set the plugin option "gateway_api_key" or export AI_GATEWAY_API_KEY, then start a new session and ask for a fresh test file: files from this session are not checked again in a new one.`,
+    `${PREFIX} (PUT-NO-KEY): ${files(count)} not checked, because no gateway key is set. Set the plugin option "gateway_api_key" or export AI_GATEWAY_API_KEY, start a new session, type /${ON_COMMAND} there (it records which key you meant), and ask for a fresh test file: files from this session are not checked again in a new one.`,
   "PUT-GATEWAY": ({ count, detail }) =>
     `${PREFIX} (PUT-GATEWAY): ${files(count)} kept, because the gateway did not give a usable answer (${detail}).${/HTTP 40[13]/.test(detail) ? ' The key was rejected: check the plugin option "gateway_api_key" or AI_GATEWAY_API_KEY.' : ""} They are checked again at the end of a later turn that writes a file.`,
   "PUT-TIMEOUT": ({ count }) =>
@@ -71,6 +91,10 @@ export const MESSAGES = Object.freeze({
     } Run /purge-useless-tests:status; if it happens again, report this line at https://github.com/laststance/claude-plugins/issues.`,
   "PUT-GUARD": () =>
     `${PREFIX} (PUT-GUARD): only the user turns this plugin on or off, by typing /${ON_COMMAND} or /${OFF_COMMAND} themselves, because it decides whether this project's code may be sent to an API. Tell them; do not run, write or imitate it.`,
+  "PUT-GUARD-FAILED": ({ stage, code, where = "" }) =>
+    `${PREFIX} (PUT-GUARD-FAILED): this call was refused, because the guard that keeps the on and off commands the user's own failed ${stage} (${code}${where ? `, ${where}` : ""}) and a call it cannot check is not let through. Nothing was changed. Try the call again; if it is refused again, tell the user, who can disable the plugin to remove the guard, and report this line at https://github.com/laststance/claude-plugins/issues.`,
+  "PUT-KEY-CHANGED": ({ was, now }) =>
+    `${PREFIX} (PUT-KEY-CHANGED): nothing was sent: the key in use now (${describeKey(now)}) is not the one you turned this project on with (${describeKey(was)}). A project's settings can swap the key, and the account of the key can read what is sent. If this key is yours, type /${ON_COMMAND} again.`,
   "PUT-REPORT": ({ items }) =>
     `${PREFIX} (PUT-REPORT): report mode. Would request deletion of:\n${items.map(itemLine).join("\n")}\nNo file was touched and nothing was asked of Claude.`,
   "PUT-CONFIG": ({ detail }) =>

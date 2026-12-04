@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { readOptions, readProjectFile, resolveGateway } from "../lib/config.mjs";
+import { keyFingerprint, readOptions, readProjectFile, resolveGateway } from "../lib/config.mjs";
 
 /** Creates a project root holding the given project file text. */
 function projectWith(text) {
@@ -137,7 +137,7 @@ test("options fall back to the plugin's own defaults when nothing is configured"
   const options = readOptions(env);
 
   // Assert
-  assert.deepEqual(options, { key: "", model: "typesafe-ai/jev-1.14.0", cutoff: 0.9, mode: "send-back", unknownMode: "" });
+  assert.deepEqual(options, { key: "", keySource: "none", model: "typesafe-ai/jev-1.14.0", cutoff: 0.9, mode: "send-back", unknownMode: "" });
 });
 
 test("configured options are read from the names Claude Code passes, with the key falling back to AI_GATEWAY_API_KEY", () => {
@@ -150,8 +150,33 @@ test("configured options are read from the names Claude Code passes, with the ke
   const fallback = readOptions(fromEnvironment);
 
   // Assert
-  assert.deepEqual(configured, { key: "key-from-option", model: "liquid/d1.2", cutoff: 0.95, mode: "report", unknownMode: "" });
-  assert.deepEqual(fallback, { key: "key-from-env", model: "typesafe-ai/jev-1.14.0", cutoff: 0.9, mode: "send-back", unknownMode: "" });
+  assert.deepEqual(configured, { key: "key-from-option", keySource: "option", model: "liquid/d1.2", cutoff: 0.95, mode: "report", unknownMode: "" });
+  assert.deepEqual(fallback, { key: "key-from-env", keySource: "environment", model: "typesafe-ai/jev-1.14.0", cutoff: 0.9, mode: "send-back", unknownMode: "" });
+});
+
+test("a key that is only blanks is no key, and the option goes first only while it holds a key", () => {
+  // Arrange
+  const blankOption = { CLAUDE_PLUGIN_OPTION_GATEWAY_API_KEY: "   ", AI_GATEWAY_API_KEY: " key-from-env " };
+  const blankBoth = { CLAUDE_PLUGIN_OPTION_GATEWAY_API_KEY: "", AI_GATEWAY_API_KEY: "\t" };
+
+  // Act
+  const fromEnvironment = readOptions(blankOption);
+  const none = readOptions(blankBoth);
+
+  // Assert
+  assert.deepEqual([fromEnvironment.key, fromEnvironment.keySource], ["key-from-env", "environment"]);
+  assert.deepEqual([none.key, none.keySource], ["", "none"]);
+});
+
+test("a key is stored as the first twelve characters of its SHA-256 digest, and no key as null", () => {
+  // Arrange
+  const keys = ["abc", "", "abd"];
+
+  // Act
+  const fingerprints = keys.map(keyFingerprint);
+
+  // Assert
+  assert.deepEqual(fingerprints, ["ba7816bf8f01", null, "a52d159f262b"]);
 });
 
 test("the configured key is sent to the production gateway only", () => {

@@ -443,7 +443,7 @@ test("without a gateway key nothing is sent and the user is told to export one i
   const result = await turnEnds(world, {});
 
   // Assert
-  assert.match(result.output.systemMessage, /^purge-useless-tests \(PUT-NO-KEY\): 2 new test files not checked, because no gateway key is set\. Export AI_GATEWAY_API_KEY in the shell that starts Codex, then start a new session/);
+  assert.match(result.output.systemMessage, /^purge-useless-tests \(PUT-NO-KEY\): 2 new test files not checked, because no gateway key is set\. Export AI_GATEWAY_API_KEY in the shell that starts Codex, start a new session/);
 });
 
 test("report mode, chosen with PURGE_USELESS_TESTS_MODE, names the file to the user and asks nothing of Codex", async (t) => {
@@ -643,7 +643,7 @@ test("the status command names the project it was given, as a folder or as --pro
   // Assert
   assert.equal(named.stdout.split("\n")[1], `project: ${world.root}`);
   assert.equal(flagged.stdout.split("\n")[1], `project: ${world.root}`);
-  assert.equal(named.stdout.split("\n")[2], "turned on by you: yes");
+  assert.equal(named.stdout.split("\n")[2], "turned on by you: yes, with no key set");
   assert.equal(unnamed.stdout.split("\n")[1], `project: ${elsewhere} (the current directory of this shell; --project <directory> names the project)`);
   assert.match(unnamed.stdout.split("\n")[2], /^turned on by you: no \(run `node ".*cli\.mjs" on` in a terminal in the project's folder to turn it on\)$/);
 });
@@ -662,7 +662,7 @@ test("the status command shows what the hooks last saw, in Codex's words, and se
 
   // Assert
   assert.equal(result.status, 0);
-  assert.match(result.stdout, /^purge-useless-tests status\nproject: .*\nturned on by you: yes\n/);
+  assert.match(result.stdout, /^purge-useless-tests status\nproject: .*\nturned on by you: yes, with no key set\n/);
   assert.match(result.stdout, /last outcome: asked Codex to delete 1\n/);
   assert.equal(result.stdout.includes("Claude"), false);
   assert.equal(gateway.requests.length, requestsBefore);
@@ -817,7 +817,7 @@ test("run in a terminal the on command turns the project on and the off command 
   assert.equal(on.code, 0);
   assert.equal(
     on.output,
-    `purge-useless-tests (PUT-ON): on for ${world.root}. At the end of a turn in which Codex creates a test file, that file and the code it tests are sent to the Vercel AI Gateway. Run \`node "${CLI}" off\` in a terminal in the project's folder to turn it off. https://github.com/laststance/claude-plugins/tree/main/plugins/purge-useless-tests#messages\n`,
+    `purge-useless-tests (PUT-ON): on for ${world.root}. At the end of a turn in which Codex creates a test file, that file and the code it tests are sent to the Vercel AI Gateway. No gateway key is set now: once one is set, nothing is sent until you run \`node "${CLI}" on\` in a terminal in the project's folder again, so that you see which key it is. Run \`node "${CLI}" off\` in a terminal in the project's folder to turn it off. https://github.com/laststance/claude-plugins/tree/main/plugins/purge-useless-tests#messages\n`,
   );
   assert.equal(afterOn, "on");
   assert.equal(off.code, 0);

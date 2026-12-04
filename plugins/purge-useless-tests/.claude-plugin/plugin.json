@@ -1,6 +1,6 @@
 {
   "name": "purge-useless-tests",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "At the end of a turn, asks Claude once to delete the test files it just created that a decision model finds low-value as a whole (one-line type checks, tests that restate the implementation). Off until you turn it on for a project; sends the test file and the code it tests to the Vercel AI Gateway.",
   "author": {
     "name": "Laststance.io",
@@ -10,13 +10,13 @@
   "repository": "https://github.com/laststance/claude-plugins",
   "license": "MIT",
   "keywords": ["testing", "hooks", "coverage", "decision-model", "ai-gateway"],
-  "engines": { "claude-code": ">=2.1.271" },
+  "engines": { "claude-code": ">=2.1.295" },
   "network": { "hosts": ["ai-gateway.vercel.sh"] },
   "userConfig": {
     "gateway_api_key": {
       "type": "string",
       "title": "Vercel AI Gateway key",
-      "description": "Key used to ask the decision model. Empty = the AI_GATEWAY_API_KEY environment variable. Nothing is sent from a project until you type /purge-useless-tests:on in it.",
+      "description": "Key used to ask the decision model. Empty = the AI_GATEWAY_API_KEY environment variable. Nothing is sent from a project until you type /purge-useless-tests:on in it, and the word is given for the key in use then: a different key is not used until you type it again.",
       "sensitive": true,
       "default": ""
     },

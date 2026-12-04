@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { keyFingerprint } from "../lib/config.mjs";
 import { turnOn } from "../lib/consent.mjs";
 import { onPostToolUse, onPreToolUse, onStop } from "../lib/hooks.mjs";
 
@@ -11,7 +12,7 @@ test("on a Node.js that cannot make the requests, the hooks still record and gua
   const root = realpathSync(mkdtempSync(join(tmpdir(), "put-project-")));
   const data = mkdtempSync(join(tmpdir(), "put-data-"));
   const env = { CLAUDE_PLUGIN_DATA: data, CLAUDE_PROJECT_DIR: root, AI_GATEWAY_API_KEY: "unused-key" };
-  turnOn(data, root);
+  turnOn(data, root, { fingerprint: keyFingerprint("unused-key"), source: "environment" });
   mkdirSync(join(root, "src"));
   const content = "import { isBoolean } from './isBoolean';\ntest('true is a boolean', () => {});\n";
   const write = { session_id: "s1", cwd: root, tool_name: "Write", tool_use_id: "t1", prompt_id: "p1", tool_input: { file_path: join(root, "src/isBoolean.test.ts"), content } };

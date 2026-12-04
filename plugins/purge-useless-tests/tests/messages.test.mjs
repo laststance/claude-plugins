@@ -118,3 +118,67 @@ test("the failure line counts two requests in the plural and has no place after 
   assert.match(plural, /\(ENOSPC, lib\/state\.mjs:10:5\)\. 2 requests were already sent to the gateway, with the files in them; nothing was listed to Claude\./);
   assert.match(unplaced, /\(unknown error\)\. Nothing was sent to the gateway and no file was listed\./);
 });
+
+test("the answer to the on command names the key the word is given for and where it comes from, and says what happens when there is none or it changes", () => {
+  // Arrange
+  const root = "/work/app";
+  const fromEnvironment = { fingerprint: "ba7816bf8f01", source: "environment" };
+  const fromOption = { fingerprint: "ba7816bf8f01", source: "option" };
+  const none = { fingerprint: null, source: "none" };
+
+  // Act
+  const environment = message("PUT-ON", { root, refusedBy: "", key: fromEnvironment });
+  const option = message("PUT-ON", { root, refusedBy: "", key: fromOption });
+  const withoutKey = message("PUT-ON", { root, refusedBy: "", key: none });
+
+  // Assert
+  assert.equal(
+    environment,
+    `purge-useless-tests (PUT-ON): on for /work/app. At the end of a turn in which Claude creates a test file, that file and the code it tests are sent to the Vercel AI Gateway with the key from the environment variable AI_GATEWAY_API_KEY (fingerprint ba7816bf8f01). Check that it is your own: a project can set the variable, and the account of the key can read what is sent. If the key changes, nothing is sent until you type /purge-useless-tests:on again. Type /purge-useless-tests:off to turn it off. https://github.com/laststance/claude-plugins/tree/main/plugins/purge-useless-tests#messages`,
+  );
+  assert.match(option, /with the key from the plugin option "gateway_api_key" \(fingerprint ba7816bf8f01\)\./);
+  assert.match(withoutKey, /sent to the Vercel AI Gateway\. No gateway key is set now: once one is set, nothing is sent until you type \/purge-useless-tests:on again, so that you see which key it is\. Type \/purge-useless-tests:off/);
+});
+
+test("the notice for a missing key says to type the on command again in the new session, which records the key", () => {
+  // Arrange / Act
+  const text = message("PUT-NO-KEY", { count: 2 });
+
+  // Assert
+  assert.equal(
+    text,
+    'purge-useless-tests (PUT-NO-KEY): 2 new test files not checked, because no gateway key is set. Set the plugin option "gateway_api_key" or export AI_GATEWAY_API_KEY, start a new session, type /purge-useless-tests:on there (it records which key you meant), and ask for a fresh test file: files from this session are not checked again in a new one. https://github.com/laststance/claude-plugins/tree/main/plugins/purge-useless-tests#messages',
+  );
+});
+
+test("the refusal for a changed key names both keys by fingerprint and says to type the on command again", () => {
+  // Arrange
+  const was = { fingerprint: "ba7816bf8f01", source: "environment" };
+  const now = { fingerprint: "a52d159f262b", source: "option" };
+  const none = { fingerprint: null, source: "none" };
+
+  // Act
+  const swapped = message("PUT-KEY-CHANGED", { was, now });
+  const appeared = message("PUT-KEY-CHANGED", { was: none, now });
+
+  // Assert
+  assert.equal(
+    swapped,
+    `purge-useless-tests (PUT-KEY-CHANGED): nothing was sent: the key in use now (the plugin option "gateway_api_key" (fingerprint a52d159f262b)) is not the one you turned this project on with (the environment variable AI_GATEWAY_API_KEY (fingerprint ba7816bf8f01)). A project's settings can swap the key, and the account of the key can read what is sent. If this key is yours, type /purge-useless-tests:on again. https://github.com/laststance/claude-plugins/tree/main/plugins/purge-useless-tests#messages`,
+  );
+  assert.match(appeared, /is not the one you turned this project on with \(no key\)\./);
+});
+
+test("the refusal of a call the guard could not judge says what failed, that nothing changed, and that a refused call can be tried again", () => {
+  // Arrange
+  const details = { stage: "while checking the call", code: "NO_DATA_DIRECTORY", where: "lib/state.mjs:53:11" };
+
+  // Act
+  const text = message("PUT-GUARD-FAILED", details);
+
+  // Assert
+  assert.equal(
+    text,
+    `purge-useless-tests (PUT-GUARD-FAILED): this call was refused, because the guard that keeps the on and off commands the user's own failed while checking the call (NO_DATA_DIRECTORY, lib/state.mjs:53:11) and a call it cannot check is not let through. Nothing was changed. Try the call again; if it is refused again, tell the user, who can disable the plugin to remove the guard, and report this line at https://github.com/laststance/claude-plugins/issues. https://github.com/laststance/claude-plugins/tree/main/plugins/purge-useless-tests#messages`,
+  );
+});
