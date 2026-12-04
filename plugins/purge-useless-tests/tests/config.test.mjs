@@ -137,7 +137,7 @@ test("options fall back to the plugin's own defaults when nothing is configured"
   const options = readOptions(env);
 
   // Assert
-  assert.deepEqual(options, { key: "", keySource: "none", model: "typesafe-ai/jev-1.14.0", cutoff: 0.9, mode: "send-back", unknownMode: "" });
+  assert.deepEqual(options, { key: "", keySource: "none", model: "perplexity/pplx-decider-v1.3", cutoff: 0.9, mode: "send-back", unknownMode: "" });
 });
 
 test("configured options are read from the names Claude Code passes, with the key falling back to AI_GATEWAY_API_KEY", () => {
@@ -151,7 +151,7 @@ test("configured options are read from the names Claude Code passes, with the ke
 
   // Assert
   assert.deepEqual(configured, { key: "key-from-option", keySource: "option", model: "liquid/d1.2", cutoff: 0.95, mode: "report", unknownMode: "" });
-  assert.deepEqual(fallback, { key: "key-from-env", keySource: "environment", model: "typesafe-ai/jev-1.14.0", cutoff: 0.9, mode: "send-back", unknownMode: "" });
+  assert.deepEqual(fallback, { key: "key-from-env", keySource: "environment", model: "perplexity/pplx-decider-v1.3", cutoff: 0.9, mode: "send-back", unknownMode: "" });
 });
 
 test("a key that is only blanks is no key, and the option goes first only while it holds a key", () => {

@@ -23,7 +23,7 @@ export const LOOPBACK_TOKEN = "loopback-test-token";
 
 /** Defaults live here because Claude Code does not pass an option's default to a hook. */
 export const DEFAULTS = Object.freeze({
-  model: "typesafe-ai/jev-1.14.0",
+  model: "perplexity/pplx-decider-v1.3",
   cutoff: 0.9,
   mode: "send-back",
 });
