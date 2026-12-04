@@ -20,6 +20,8 @@ const SAMPLES = {
   "PUT-STILL-THERE": { paths: ["src/a.test.ts"] },
   "PUT-INTERNAL": { stage: "while checking the turn end", code: "ENOSPC", where: "lib/state.mjs:1:1", sent: 1 },
   "PUT-GUARD": {},
+  "PUT-GUARD-FAILED": { stage: "reading its event", code: "EINVAL" },
+  "PUT-KEY-CHANGED": { was: { fingerprint: "ba7816bf8f01", source: "environment" }, now: { fingerprint: "0123456789ab", source: "environment" } },
   "PUT-REPORT": { items: [{ path: "src/a.test.ts", sha: "0123456789abcdef", question: "trivial_subject", score: 0.97 }] },
   "PUT-CONFIG": { detail: "this project was turned on when another directory stood at /work/app; type /purge-useless-tests:on again if you mean this one" },
   "PUT-MODE": { mode: "loud" },
@@ -122,9 +124,9 @@ test("the lines that name a command or a setting are worded for Codex, with the 
   );
   assert.equal(
     lines.on,
-    `purge-useless-tests (PUT-ON): on for /work/app. At the end of a turn in which Codex creates a test file, that file and the code it tests are sent to the Vercel AI Gateway. Run ${off} in a terminal in the project's folder to turn it off. https://github.com/laststance/claude-plugins/tree/main/plugins/purge-useless-tests#messages`,
+    `purge-useless-tests (PUT-ON): on for /work/app. At the end of a turn in which Codex creates a test file, that file and the code it tests are sent to the Vercel AI Gateway. No gateway key is set now: once one is set, nothing is sent until you run ${off.replace(/off`$/, "on`")} in a terminal in the project's folder again, so that you see which key it is. Run ${off} in a terminal in the project's folder to turn it off. https://github.com/laststance/claude-plugins/tree/main/plugins/purge-useless-tests#messages`,
   );
-  assert.match(lines.noKey, /Export AI_GATEWAY_API_KEY in the shell that starts Codex, then start a new session and ask for a fresh test file/);
+  assert.match(lines.noKey, /Export AI_GATEWAY_API_KEY in the shell that starts Codex, start a new session, run `node ".*cli\.mjs" on` .*and ask for a fresh test file/);
   assert.match(lines.mode, /^purge-useless-tests \(PUT-MODE\): PURGE_USELESS_TESTS_MODE is set to "loud", which is neither send-back nor report\. It is treated as report: files are named to you and nothing is asked of Codex\./);
   assert.equal(lines.moved.includes(`run ${on} in a terminal in the project's folder again if you mean this one`), true);
 });

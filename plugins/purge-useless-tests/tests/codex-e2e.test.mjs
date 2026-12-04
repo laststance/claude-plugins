@@ -662,7 +662,7 @@ test("the status command shows what the hooks last saw, in Codex's words, and se
 
   // Assert
   assert.equal(result.status, 0);
-  assert.match(result.stdout, /^purge-useless-tests status\nproject: .*\nturned on by you: yes\n/);
+  assert.match(result.stdout, /^purge-useless-tests status\nproject: .*\nturned on by you: yes, with no key set\n/);
   assert.match(result.stdout, /last outcome: asked Codex to delete 1\n/);
   assert.equal(result.stdout.includes("Claude"), false);
   assert.equal(gateway.requests.length, requestsBefore);
@@ -817,7 +817,7 @@ test("run in a terminal the on command turns the project on and the off command 
   assert.equal(on.code, 0);
   assert.equal(
     on.output,
-    `purge-useless-tests (PUT-ON): on for ${world.root}. At the end of a turn in which Codex creates a test file, that file and the code it tests are sent to the Vercel AI Gateway. Run \`node "${CLI}" off\` in a terminal in the project's folder to turn it off. https://github.com/laststance/claude-plugins/tree/main/plugins/purge-useless-tests#messages\n`,
+    `purge-useless-tests (PUT-ON): on for ${world.root}. At the end of a turn in which Codex creates a test file, that file and the code it tests are sent to the Vercel AI Gateway. No gateway key is set now: once one is set, nothing is sent until you run \`node "${CLI}" on\` in a terminal in the project's folder again, so that you see which key it is. Run \`node "${CLI}" off\` in a terminal in the project's folder to turn it off. https://github.com/laststance/claude-plugins/tree/main/plugins/purge-useless-tests#messages\n`,
   );
   assert.equal(afterOn, "on");
   assert.equal(off.code, 0);
