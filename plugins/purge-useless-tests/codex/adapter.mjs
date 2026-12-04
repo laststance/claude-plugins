@@ -2,7 +2,7 @@ import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { PROJECT_FILE, readOptions, readProjectFile, resolveGateway } from "../lib/config.mjs";
+import { PROJECT_FILE, keyFingerprint, readOptions, readProjectFile, resolveGateway } from "../lib/config.mjs";
 import { consentDir, readConsent, turnOff, turnOn } from "../lib/consent.mjs";
 import { MAX_FILE_BYTES } from "../lib/detect.mjs";
 import { onPostToolUse, onPreToolUse, onStop, status } from "../lib/hooks.mjs";
@@ -369,10 +369,13 @@ export function setConsent(action, { env, cwd, directory, isTerminal }) {
     return { ok: false, text: forCodex(message("PUT-CONFIG", { detail: `${directory ?? cwd} is not a folder that can be turned ${action === "on" ? "on" : "off"}` })) };
   }
   const dataDir = codexDataDir(env);
-  if (action === "on") turnOn(dataDir, root);
+  // The word is given for the key in use in this terminal; a turn end with another key sends nothing
+  const options = readOptions(codexEnv(env));
+  const key = { fingerprint: keyFingerprint(options.key), source: options.keySource };
+  if (action === "on") turnOn(dataDir, root, key);
   else turnOff(dataDir, root);
   const project = readProjectFile(root);
-  return { ok: true, text: forCodex(message(action === "on" ? "PUT-ON" : "PUT-OFF", { root, refusedBy: project.state === "off" ? PROJECT_FILE : "" })) };
+  return { ok: true, text: forCodex(message(action === "on" ? "PUT-ON" : "PUT-OFF", { root, key, refusedBy: project.state === "off" ? PROJECT_FILE : "" })) };
 }
 
 /**

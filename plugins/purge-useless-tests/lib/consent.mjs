@@ -73,7 +73,7 @@ function identityOf(root) {
  * readConsentRecord(dataDir(process.env), "/Users/me/app").state; // "on"
  * ```
  */
-export function turnOn(dir, root, key) {
+export function turnOn(dir, root, key = { fingerprint: null, source: "none" }) {
   const file = recordPath(dir, root);
   const temporary = `${file}.${process.pid}.tmp`;
   mkdirSync(consentDir(dir), { recursive: true, mode: 0o700 });

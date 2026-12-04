@@ -443,7 +443,7 @@ test("without a gateway key nothing is sent and the user is told to export one i
   const result = await turnEnds(world, {});
 
   // Assert
-  assert.match(result.output.systemMessage, /^purge-useless-tests \(PUT-NO-KEY\): 2 new test files not checked, because no gateway key is set\. Export AI_GATEWAY_API_KEY in the shell that starts Codex, then start a new session/);
+  assert.match(result.output.systemMessage, /^purge-useless-tests \(PUT-NO-KEY\): 2 new test files not checked, because no gateway key is set\. Export AI_GATEWAY_API_KEY in the shell that starts Codex, start a new session/);
 });
 
 test("report mode, chosen with PURGE_USELESS_TESTS_MODE, names the file to the user and asks nothing of Codex", async (t) => {
@@ -643,7 +643,7 @@ test("the status command names the project it was given, as a folder or as --pro
   // Assert
   assert.equal(named.stdout.split("\n")[1], `project: ${world.root}`);
   assert.equal(flagged.stdout.split("\n")[1], `project: ${world.root}`);
-  assert.equal(named.stdout.split("\n")[2], "turned on by you: yes");
+  assert.equal(named.stdout.split("\n")[2], "turned on by you: yes, with no key set");
   assert.equal(unnamed.stdout.split("\n")[1], `project: ${elsewhere} (the current directory of this shell; --project <directory> names the project)`);
   assert.match(unnamed.stdout.split("\n")[2], /^turned on by you: no \(run `node ".*cli\.mjs" on` in a terminal in the project's folder to turn it on\)$/);
 });

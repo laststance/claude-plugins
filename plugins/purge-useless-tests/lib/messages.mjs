@@ -53,7 +53,7 @@ export function describeKey({ fingerprint, source }) {
  * it is a documented outcome that deliberately prints nothing.
  */
 export const MESSAGES = Object.freeze({
-  "PUT-ON": ({ root, refusedBy, key }) =>
+  "PUT-ON": ({ root, refusedBy, key = { fingerprint: null, source: "none" } }) =>
     `${PREFIX} (PUT-ON): on for ${root}. At the end of a turn in which Claude creates a test file, that file and the code it tests are sent to the Vercel AI Gateway${
       key.fingerprint === null
         ? `. No gateway key is set now: once one is set, nothing is sent until you type /${ON_COMMAND} again, so that you see which key it is.`

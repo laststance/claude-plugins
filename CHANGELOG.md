@@ -33,6 +33,7 @@ Add a line here in the same pull request that bumps a version in `plugin.json`.
 
 ## purge-useless-tests
 
+- **0.1.3** (2026-12-04): purge-useless-tests 0.1.3: the guard fails closed, the on command is given for one key, queued prompts measured (#43, #44, #45)
 - **0.1.2** (2026-12-04): Add a Codex CLI version of purge-useless-tests (#37)
 - **0.1.1** (2026-12-03): purge-useless-tests 0.1.1: fixes from the final review of the first version (#36)
 - **0.1.0** (2026-12-03): feat(purge-useless-tests): ask Claude to delete low-value test files it created (#13)
