@@ -49,3 +49,7 @@ Replace `open-in-editor` with any plugin name from the table above. Mods need Cl
 ## License
 
 [MIT](LICENSE)
+
+## Changelog
+
+[CHANGELOG.md](CHANGELOG.md) lists what each plugin version changed.
