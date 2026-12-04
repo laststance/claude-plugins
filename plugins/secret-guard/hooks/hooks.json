@@ -1,4 +1,4 @@
 {
-  "description": "secret-guard: tool.call refuses a shell command that spells out a secret and masks secrets in the result; session.append masks them in every other row the conversation keeps",
+  "description": "secret-guard: tool.call refuses a shell command that spells out a secret and masks secrets in the result; session.append masks them in every other row the conversation keeps; each masked value is kept in a private file that a command can read",
   "modules": ["./register.ts"]
 }

@@ -1,10 +1,48 @@
-import { MAX_SCANNED_CHARS, SECRET_RULES, type SecretRule } from './constants'
+import { MASK, MAX_SCANNED_CHARS, SECRET_RULES, type SecretRule } from './constants'
 
 /** A text with its secrets masked, and what was masked: each kind with how many times. */
 export type Masked = {
   text: string
   /** Kind of secret, then how many values of it were masked; empty when the text had none. */
   found: Map<string, number>
+}
+
+/** One value that was masked: its kind, the text the mask stands for, and what the masked text shows. */
+export type MaskedValue = {
+  /** Kind of secret ("API key"). */
+  kind: string
+  /** The text that `•••` stands for. It must never reach the model, the screen or the transcript. */
+  value: string
+  /** What took the match's place (`sk-ant-•••`, `Bearer •••`); empty when `value` is the whole match. */
+  shown: string
+}
+
+/**
+ * Takes out of a match the text that `•••` stands for.
+ *
+ * Why it exists: a rule keeps a prefix or a name readable around the mask, so a match is more than
+ * what was hidden. Putting the value back where `•••` is gives the match again. Called by
+ * {@link maskSecrets} for each value it masks, when the caller collects values.
+ *
+ * @param match - The text the rule matched.
+ * @param shown - The text that replaces it, with the rule's groups filled in.
+ * @returns The hidden text and `shown`. The whole match with an empty `shown` when the shown text does
+ *   not frame it, and for a PEM block, which is used with its first and last lines.
+ *
+ * @example
+ * hiddenIn('Bearer a1b2c3', 'Bearer •••') // { value: 'a1b2c3', shown: 'Bearer •••' }
+ */
+function hiddenIn(match: string, shown: string): Pick<MaskedValue, 'value' | 'shown'> {
+  const maskIndex = shown.indexOf(MASK)
+  const before = shown.slice(0, Math.max(maskIndex, 0))
+  const after = maskIndex === -1 ? '' : shown.slice(maskIndex + MASK.length)
+  const isFramed =
+    maskIndex !== -1 &&
+    !match.startsWith('-----BEGIN ') &&
+    match.length > before.length + after.length &&
+    match.startsWith(before) &&
+    match.endsWith(after)
+  return isFramed ? { value: match.slice(before.length, match.length - after.length), shown } : { value: match, shown: '' }
 }
 
 /**
@@ -68,13 +106,15 @@ function hasSecret(rule: SecretRule, text: string): boolean {
  * a tool returns and every row the conversation keeps.
  *
  * @param text - What a tool printed, a file's content, a message.
+ * @param values - Receives each value that is masked, in the order the rules find them. Leave it out to
+ *   collect none.
  * @returns The text with each secret replaced by `•••` behind what names it (`sk-ant-•••`,
  *   `?token=•••`), and the kinds that were found. The same text when it holds none.
  *
  * @example
  * maskSecrets('GET /verify?expires=1&signature=0f3a9c…').text // 'GET /verify?expires=1&signature=•••'
  */
-export function maskSecrets(text: string): Masked {
+export function maskSecrets(text: string, values?: MaskedValue[]): Masked {
   const found = new Map<string, number>()
   // Megabytes of text are a file's bytes: nothing reads them, and scanning them holds the session up
   if (text.length > MAX_SCANNED_CHARS) return { text, found }
@@ -87,7 +127,9 @@ export function maskSecrets(text: string): Masked {
       if (!isSecret(rule, groups)) return groups[0] ?? ''
       hits += 1
       // `$1`, `$2` stand for the pattern's groups: the prefix or the name that stays readable
-      return rule.replacement.replace(/\$(\d)/g, (_, group: string) => groups[Number(group)] ?? '')
+      const replaced = rule.replacement.replace(/\$(\d)/g, (_, group: string) => groups[Number(group)] ?? '')
+      values?.push({ kind: rule.kind, ...hiddenIn(groups[0] ?? '', replaced) })
+      return replaced
     })
     if (hits > 0) found.set(rule.kind, (found.get(rule.kind) ?? 0) + hits)
   }

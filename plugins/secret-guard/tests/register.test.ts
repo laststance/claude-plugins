@@ -4,7 +4,7 @@ import { describe, expect, mock, test } from 'claude-code/testing'
 const ANTHROPIC_KEY = ['sk', 'ant', 'api03', 'x'.repeat(32)].join('-')
 const BEARER = 'a1b2c3d4'.repeat(4)
 
-/** What the model is told beside a masked result; `what` is the count and kind ("1 API key"). */
+/** What the model is told beside a masked result when no value is kept (`keepValues` off); `what` is the count and kind ("1 API key"). */
 const reminder = (what: string) =>
   `secret-guard masked ${what} in this result as ••• before you or the transcript received it. ` +
   'The real value is unchanged where it lives. Never write ••• back as a value; to use the secret, refer to ' +
@@ -67,7 +67,7 @@ describe('a shell command that spells out a secret', () => {
 })
 
 describe('a secret in what a tool returns', () => {
-  test('is masked in a shell’s output before Claude and the transcript get it, and the person is told', async ($, on) => {
+  test('is masked in a shell’s output before Claude and the transcript get it, and the person is told', { options: { keepValues: false } }, async ($, on) => {
     // Arrange
     const logged: string[] = []
     on('ui.log', (_, e) => {
@@ -91,7 +91,7 @@ describe('a secret in what a tool returns', () => {
     expect(logged).toEqual(['masked 1 API key in the output of Bash'])
   })
 
-  test('is masked in a file Claude reads', async ($, on) => {
+  test('is masked in a file Claude reads', { options: { keepValues: false } }, async ($, on) => {
     // Arrange
     on('ui.log', () => ({ value: undefined }))
     on('tool.call', () => ({
@@ -116,7 +116,7 @@ describe('a secret in what a tool returns', () => {
     })
   })
 
-  test('is masked in the error a failed command printed', async ($, on) => {
+  test('is masked in the error a failed command printed', { options: { keepValues: false } }, async ($, on) => {
     // Arrange
     on('ui.log', () => ({ value: undefined }))
     on('tool.call', () => ({
@@ -154,7 +154,7 @@ describe('a secret in what a tool returns', () => {
     })
   })
 
-  test('is masked in any other tool’s result as the conversation stores it', async ($, on) => {
+  test('is masked in any other tool’s result as the conversation stores it', { options: { keepValues: false } }, async ($, on) => {
     // Arrange: a tool this mod knows nothing about answers with a key in its text
     const logged: string[] = []
     on('ui.log', (_, e) => {
@@ -222,7 +222,7 @@ describe('a secret in what a tool returns', () => {
     })
   })
 
-  test('is masked without a line in the transcript when notices are turned off', { options: { notify: false } }, async ($, on) => {
+  test('is masked without a line in the transcript when notices are turned off', { options: { notify: false, keepValues: false } }, async ($, on) => {
     // Arrange
     const logged: string[] = []
     on('ui.log', (_, e) => {

@@ -1,6 +1,6 @@
 {
   "name": "secret-guard",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "Keeps secrets out of the conversation: refuses shell commands that spell out a key or token, and masks secrets in tool results before Claude and the transcript get them",
   "author": {
     "name": "Laststance.io",
@@ -33,6 +33,12 @@
       "type": "boolean",
       "title": "Say when something was masked",
       "description": "Print a dim line in the transcript each time a value was masked, naming its kind and never the value",
+      "default": true
+    },
+    "keepValues": {
+      "type": "boolean",
+      "title": "Keep masked values for commands",
+      "description": "Write each value masked in a tool's result to a file that only your account can read (macOS and Linux), and tell Claude the path in place of the value, so that a command can use a token Claude never reads. The files are removed when the session ends",
       "default": true
     }
   }
