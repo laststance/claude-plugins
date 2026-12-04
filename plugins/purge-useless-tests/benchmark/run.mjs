@@ -12,7 +12,30 @@
 import { readFileSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { DEFAULTS, GATEWAY_URL } from "../lib/config.mjs";
-import { buildInput, judge } from "../lib/judge.mjs";
+import { buildInput, judge as judgeOnce } from "../lib/judge.mjs";
+
+/**
+ * Calls the gateway once more after a wait when it answers HTTP 429 (rate limited).
+ *
+ * The live gateway limits requests per minute, so the 6th and 7th item of a model failed in every run.
+ * Waits 15, 30 and 60 seconds; any other answer, or a fourth 429, is returned as it is.
+ */
+async function judge(...args) {
+  for (const wait of [15_000, 30_000, 60_000]) {
+    let result;
+    try {
+      result = await judgeOnce(...args);
+    } catch (error) {
+      // A thrown rate-limit answer is retried like a returned one
+      if (!String(error?.message ?? error).includes("429")) throw error;
+      await new Promise((done) => setTimeout(done, wait));
+      continue;
+    }
+    if (!JSON.stringify(result ?? null).includes("HTTP 429")) return result;
+    await new Promise((done) => setTimeout(done, wait));
+  }
+  return judgeOnce(...args);
+}
 
 /** Decision models on the gateway worth comparing (ids as listed on 2026-11-30). */
 const CANDIDATE_MODELS = [
