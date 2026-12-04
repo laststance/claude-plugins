@@ -13,6 +13,24 @@ export const UNTOUCHED_DOORS: ReadonlySet<string> = new Set(['prompt', 'queue'])
 /** Text longer than this is passed on unread: it is a file's bytes, not something a person reads. */
 export const MAX_SCANNED_CHARS = 5_000_000
 
+/** The longest a program that keeps a value may run before it is given up on. */
+export const KEPT_RUN_TIMEOUT_MS = 3_000
+
+/** A value longer than this is not kept: it would not fit in a program's environment. */
+export const MAX_KEPT_CHARS = 100_000
+
+/**
+ * The shortest kept value that is masked again by its own text wherever it is printed. A shorter one
+ * (`1`, `true`) would mask ordinary text.
+ */
+export const MIN_REMASKED_CHARS = 8
+
+/** What a value masked by its own text, and not by a shape, is counted as. */
+export const KEPT_KIND = 'kept value'
+
+/** The most characters of a masked text that a reminder quotes to tell one kept value from another. */
+export const MAX_SHOWN_CHARS = 48
+
 /** A value that stands for a secret without being one: a variable, a command substitution, a placeholder. */
 const REFERENCE = '(?![$`{<%])'
 
