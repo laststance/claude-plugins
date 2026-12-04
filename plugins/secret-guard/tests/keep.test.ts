@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'claude-code/testing'
+import { describe, expect, mock, test } from 'claude-code/testing'
 
 import { maskSecrets, type MaskedValue } from '../hooks/mask'
 
@@ -10,6 +10,7 @@ const PRINTED_TOKEN = 'd2c3b4a5'.repeat(4)
 const UNKEPT_TOKEN = 'c3b4a596'.repeat(4)
 const HEADER_TOKEN = 'b4a59687'.repeat(4)
 const PREFIXED_KEY = ['sk', 'ant', 'api03', 'z'.repeat(32)].join('-')
+const ANTHROPIC_KEY = ['sk', 'ant', 'api03', 'y'.repeat(32)].join('-')
 
 /** The file a reminder points to: the path inside the first `$(cat '…')` of a text. */
 const keptPath = (text: string): string => /\$\(cat '([^']+)'\)/.exec(text)?.[1] ?? ''
@@ -145,6 +146,45 @@ describe('a value masked in a tool’s result', () => {
     expect(machine.programs).toEqual([])
     expect(keptPath(answered)).toEqual('')
     expect(answered.includes('to use the secret, refer to it without printing it')).toEqual(true)
+  })
+})
+
+describe('a value masked in a row the conversation stores', () => {
+  test('is kept for a command when it came in another tool’s result', async ($, on) => {
+    // Arrange: a tool this mod knows nothing about answers with a key in its text
+    const machine = fakeMachine()
+    on('process.run', (_, e) => machine.run(e))
+    const logged: string[] = []
+    on('ui.log', (_, e) => {
+      logged.push(e.text)
+      return { value: undefined }
+    })
+    const session = mock.session(on)
+
+    // Act
+    await $.session.append({
+      message: {
+        type: 'user',
+        role: 'user',
+        content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: `token: ${ANTHROPIC_KEY}` }],
+      },
+      door: 'tool-result',
+      origin: { kind: 'tool', tool: 'mcp__notes__read' },
+      uuid: 'row-1',
+    })
+
+    // Assert
+    const seenParts = new WeakSet<object>()
+    const allStored = JSON.stringify([session.appended().map(row => row.message.content), logged, (session as unknown as { mock?: { calls?: unknown } }).mock?.calls], (_, part: unknown) => {
+      if (typeof part !== 'object' || part === null) return part
+      if (seenParts.has(part)) return undefined
+      seenParts.add(part)
+      return part
+    })
+    const keptFile = keptPath(allStored)
+    expect(keptFile.startsWith('/tmp/secret-guard-Ab12Cd/')).toEqual(true)
+    expect(ANTHROPIC_KEY.endsWith(machine.files.get(keptFile) ?? 'nothing was kept')).toEqual(true)
+    expect(allStored.includes(ANTHROPIC_KEY)).toEqual(false)
   })
 })
 
