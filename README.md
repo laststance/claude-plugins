@@ -7,11 +7,9 @@ Claude Code plugins and mods by [Laststance.io](https://github.com/laststance). 
 | Plugin | What it does | Commands |
 | --- | --- | --- |
 | [always-expand](plugins/always-expand) | `/expand` toggles always-expanded tool output and thinking, as ctrl+o shows them | `/expand` |
-| [blackout](plugins/blackout) | Blanks Claude Code's screen down to the terminal background with one key, and back (Claude keeps working) | `/blackout` (`ctrl+space`) |
 | [desktop-notification](plugins/desktop-notification) | macOS notification when Claude Code needs you; a click brings your terminal forward | (hook) |
 | [disallow-todos-md](plugins/disallow-todos-md) | Refuses writes to `TODOS.md` and `TODO.md`, by file tools, MCP tools and shell commands, and tells Claude to file each follow-up item as an issue in the project's tracker instead | (mod) |
 | [move-project](plugins/move-project) | Opens another project in the same terminal with the conversation and tool results. Requires the bundled launcher. | `/move-project <directory>` |
-| [ocp](https://github.com/laststance/ocp) | Links a Claude Code session to an OpenClaw agent session so they can message each other. Messages from OpenClaw reach the session only if Claude Code starts with `claude --dangerously-load-development-channels plugin:ocp@laststance` (the ocp README's `plugin:ocp@ocp` is for its own marketplace, `laststance/ocp`). | `/ocp:link` `/ocp:status` `/ocp:unlink` |
 | [open-in-editor](plugins/open-in-editor) | Opens the session's project root in your editor of choice (macOS) | `/vscode` `/cursor` `/devin-desktop` `/webstorm` `/phpstorm` `/zed` |
 | [purge-useless-tests](plugins/purge-useless-tests) | At the end of a turn, asks Claude once to delete the test files it just created that a decision model finds low-value as a whole. Off until you turn it on in a project; sends code to the Vercel AI Gateway. | `/purge-useless-tests:on` `:off` `:status` |
 | [secret-guard](plugins/secret-guard) | Refuses shell commands that spell out a key or token, and masks secrets in tool results before Claude and the transcript get them | (mod) |

@@ -14,11 +14,6 @@
       "description": "/expand toggles always-expanded rows: tool output and thinking shown in full, as ctrl+o shows them"
     },
     {
-      "name": "blackout",
-      "source": "./plugins/blackout",
-      "description": "Toggle with ctrl+space (or /blackout) to blank Claude Code's screen down to the terminal's own background, and back"
-    },
-    {
       "name": "desktop-notification",
       "source": "./plugins/desktop-notification",
       "description": "macOS desktop notification when Claude Code needs you (waiting for input, a permission prompt); clicking it brings your terminal to the front"
@@ -32,14 +27,6 @@
       "name": "move-project",
       "source": "./plugins/move-project",
       "description": "Open another project in the same terminal with the original conversation and tool results"
-    },
-    {
-      "name": "ocp",
-      "source": {
-        "source": "github",
-        "repo": "laststance/ocp"
-      },
-      "description": "Link a Claude Code session and an OpenClaw agent session so they can message each other; messages from OpenClaw arrive only in a session started with claude --dangerously-load-development-channels plugin:ocp@laststance"
     },
     {
       "name": "open-in-editor",
