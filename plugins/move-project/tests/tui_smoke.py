@@ -311,6 +311,30 @@ class MoveProjectTTY(unittest.TestCase):
         self.assertEqual(json.loads((self.a / ".claude" / "startup.json").read_text())["session_id"], source["session_id"])
         self.assertFalse((self.b / ".claude" / "startup.json").exists())
 
+    @unittest.skipUnless(shutil.which("fish"), "fish is not installed")
+    def test_a_fish_terminal_with_the_integration_sourced_moves_the_session_to_b(self):
+        # Arrange
+        # As in a terminal whose shell is fish, the sourced integration decides how claude starts.
+        terminal = Terminal([shutil.which("fish"), "--no-config", "-c", "source $argv[1]; claude $argv[2..-1]",
+                             self.mod / "shell" / "claude.fish", "--permission-mode", "default"], self.a, self.env)
+        self.addCleanup(terminal.close)
+        source_record = self.a / ".claude" / "startup.json"
+        terminal.until(source_record.exists, "A's SessionStart hook")
+        journal = Path(json.loads(source_record.read_text())["transcript_path"])
+        terminal.send("Stay in A.")
+        terminal.until(lambda: has_text(journal, "Fixture response."), "a working turn in A")
+
+        # Act
+        terminal.send("/move-project ../Library B")
+        record = self.b / ".claude" / "startup.json"
+        terminal.until(lambda: record.exists() and bool(self.api.b_requests), "B's first model request")
+
+        # Assert
+        target = json.loads(record.read_text())
+        self.assertEqual((target["source"], target["cwd"]), ("startup", str(self.b)))
+        archive, = (self.config / "move-project" / "handoffs").glob("*/history.jsonl")
+        self.assertEqual(rows(archive)[0]["content"], "Stay in A.")
+
     def test_a_bare_claude_session_explains_how_to_enable_moves(self):
         # Arrange
         terminal, _, journal = self.start(wrapped=False)

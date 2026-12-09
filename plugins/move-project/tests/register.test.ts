@@ -17,7 +17,7 @@ describe('/move-project', () => {
     expect(commands).toEqual(['move-project <directory>'])
   })
 
-  test('explains how to use a move when the session has no launcher', async ($, on) => {
+  test('gives the zsh and fish setup lines when the session has no launcher', async ($, on) => {
     // Arrange
     on('session.start', (_, e) => ({ cwd: e.cwd }))
     on('command.register', (_, e) => ({ value: { command: e.name } }))
@@ -32,7 +32,8 @@ describe('/move-project', () => {
 
     // Assert
     expect(result.text).toContain('This session has no move-project launcher.')
-    expect(result.text).toContain("/shell/claude.zsh'")
+    expect(result.text).toMatch(/In zsh, run:\nsource '.+\/shell\/claude\.zsh'$/m)
+    expect(result.text).toMatch(/In fish, run:\nsource '.+\/shell\/claude\.fish'$/m)
     expect(result.isTextDisplayOnly).toBe(true)
   })
 
