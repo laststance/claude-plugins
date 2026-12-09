@@ -1,0 +1,93 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: en-US
+reviews:
+  profile: assertive
+  auto_approvals:
+    enabled: false
+  auto_review:
+    enabled: true
+    drafts: false
+  path_filters:
+    - "!**/.claude-plugin/types/**"
+    - "!**/__pycache__/**"
+    - "!.gstack/**"
+    - "!.serena/**"
+    - "!plugins/*/vendor/**"
+    - "!plugins/syntax-highlight/bundled/**"
+  path_instructions:
+    - path: "**"
+      instructions: |
+        - Code, comments and docs are in English.
+        - One name per thing. Use the name the code, the plugin's README or its GLOSSARY.md already gives a thing, in code, comments, docs and CHANGELOG lines alike. Flag a second name for something that has one (a synonym, abbreviation, nickname or translation), and private labels a reader cannot resolve, such as `Phase B`, `Finding A` or `D2`.
+    - path: "plugins/**/*.{ts,tsx,mjs,js}"
+      instructions: |
+        - Each reusable function and class has a JSDoc docstring that says why it exists, when it triggers and what calls it. It has `@param` for parameters whose meaning the name and type do not give, `@returns` listing the possible results, and an `@example` with concrete input and output. One-off code needs one only when it carries context a reader cannot see.
+        - Workspace symbols in docstrings are `{@link Symbol}`, not backticks.
+        - A branch, loop or non-obvious line has a one-line comment saying why.
+        - Names are descriptive words, not one- or two-letter shorthands.
+        - Flag an `as` cast that a type guard or a better type could replace.
+    - path: "plugins/*/hooks/**/*.{ts,tsx}"
+      instructions: |
+        These files are Claude Code mods. `hooks/hooks.json` lists `register.ts` or `register.tsx` under `modules`, and its `register` export adds hooks through the `claude-code` mod API (`on('session.start', ...)`, `$.command.register`, `$.process.run`, `$.ui.toast`).
+        - Magic numbers live in the plugin's `hooks/constants.ts` as SCREAMING_SNAKE_CASE with a unit suffix (`_MS`, `_PX`).
+        - Small helpers live one per file under `hooks/utils/`.
+    - path: "plugins/*/tests/**/*.test.{ts,tsx,mjs}"
+      instructions: |
+        - Tests use `test`, never `it`.
+        - Each test body has `// Arrange`, `// Act` and `// Assert` comments.
+        - A test name states behavior a user of the plugin can observe, so a failure says which feature broke. `/zed opens the project root in Zed` is a good name; `returns the argv` is not.
+        - Expected values are hard-coded literals, not computed by the code under test.
+        - Prefer DAMP over DRY: each test reads on its own, without helpers that hide what it sets up.
+    - path: "plugins/*/tests/**/test_*.py"
+      instructions: |
+        - Tests use `unittest`. Each method name, `test_<behavior>`, states behavior a user of the plugin can observe, so a failure says which feature broke.
+        - Each test body has `# Arrange`, `# Act` and `# Assert` comments.
+        - Expected values are hard-coded literals, not computed by the code under test.
+    - path: "plugins/*/scripts/**/*.py"
+      instructions: |
+        - Module, class and function docstrings say why the code exists, when it runs and what calls it.
+        - Scripts run as `python3 -I` with the standard library only. Flag third-party imports, and a sibling import that does not first add the script's folder to `sys.path`.
+    - path: "plugins/**/*.{sh,zsh}"
+      instructions: |
+        - After any shebang, the file opens with a comment that says what it does, when it runs and what runs it.
+        - A script run as a program sets `set -euo pipefail` and quotes every expansion.
+        - A file sourced into the user's shell must not change the shell's options or exit it. Its functions start with `emulate -L zsh`, and when the plugin is missing or upgraded they fall back to the plain command.
+    - path: "plugins/*/.claude-plugin/plugin.json"
+      instructions: |
+        - `name` matches the plugin's folder and its entry in `.claude-plugin/marketplace.json`.
+        - A `version` change needs a CHANGELOG.md line in the same pull request.
+    - path: ".claude-plugin/marketplace.json"
+      instructions: |
+        - Each folder under `plugins/` has one entry, with `source` set to `./plugins/<name>`.
+        - A new entry also needs a row in the plugin table of the root README.md.
+    - path: "CHANGELOG.md"
+      instructions: |
+        - Each plugin has a `## <plugin>` section, in alphabetical order.
+        - Lines run newest first, as `- **<version>** (<YYYY-MM-DD>): <change> (#<PR>)`. The date is the day the version reached `main`, and the change says what changed for the person using the plugin.
+  pre_merge_checks:
+    custom_checks:
+      - name: "CHANGELOG line for each plugin version bump"
+        mode: warning
+        uses_linked_issues: false
+        instructions: |
+          Fail when the pull request changes the `version` field of a `plugins/<name>/.claude-plugin/plugin.json` and CHANGELOG.md gains no line under `## <name>` that starts with `- **<new version>**`. Pass otherwise, including when no `version` field changes.
+  tools:
+    shellcheck:
+      enabled: true
+    ruff:
+      enabled: true
+    biome:
+      enabled: true
+    markdownlint:
+      enabled: true
+    yamllint:
+      enabled: true
+    gitleaks:
+      enabled: true
+    # Ruff covers Python and Biome covers TypeScript; these would post the same findings twice.
+    pylint:
+      enabled: false
+    flake8:
+      enabled: false
+    oxc:
+      enabled: false
