@@ -2,7 +2,7 @@
 
 Found a library bug while working on its consumer? Run `/move-project ../library-b` in Claude Code. A fresh session opens in the library in the same terminal, with the conversation, tool calls, and tool results from the consumer. The library supplies the new session's project instructions, hooks, permissions, and environment.
 
-Requires the Claude Code terminal CLI (tested with 2.1.332), Python 3.9 or later, and a terminal on macOS or Linux. The bundled shell integration uses zsh.
+Requires the Claude Code terminal CLI (tested with 2.1.332), Python 3.9 or later, and a terminal on macOS or Linux. The bundled shell integration supports zsh and fish 3.5 or later.
 
 ## Install
 
@@ -12,7 +12,9 @@ In Claude Code, install the plugin at **User scope** so it loads in both project
 /plugin install move-project --marketplace laststance/claude-plugins
 ```
 
-To enable the launcher for your usual `claude` command, add the following to `~/.zshrc`. It resolves the installed plugin's directory, including after an update.
+To enable the launcher for your usual `claude` command, add the block for your shell to its startup file. Each block resolves the installed plugin's directory, including after an update.
+
+For zsh, add the following to `~/.zshrc`.
 
 ```zsh
 move_project_root=$(command claude plugin list --json | python3 -Ic '
@@ -25,7 +27,21 @@ fi
 unset move_project_root
 ```
 
-Open a new terminal or run `source ~/.zshrc`, then start `claude` in the consumer. The launcher needs to own the terminal from the start. If you invoke the command in an already-running plain Claude session, the plugin prints the exact one-time `source` command for your installation and leaves that session open.
+For fish, add the following to `~/.config/fish/config.fish`.
+
+```fish
+if status is-interactive
+    set -l move_project_root (command claude plugin list --json | python3 -Ic '
+import json, sys
+print(next((p["installPath"] for p in json.load(sys.stdin)
+            if p["id"] == "move-project@laststance" and p["scope"] == "user" and p["enabled"]), ""))')
+    if test -n "$move_project_root"; and test -r "$move_project_root/shell/claude.fish"
+        source "$move_project_root/shell/claude.fish"
+    end
+end
+```
+
+Open a new terminal, then start `claude` in the consumer. The launcher needs to own the terminal from the start. If you invoke the command in an already-running plain Claude session, the plugin prints the exact one-time `source` command for zsh and for fish and leaves that session open.
 
 ## Move
 
@@ -47,7 +63,7 @@ The launcher passes a short prompt with the archive path. After the destination 
 
 ### Bypass or disable
 
-Use `command claude` to bypass the launcher for one session. To disable the integration, remove the setup block from `~/.zshrc` and open a new terminal. To re-enable it, restore the block and start a new terminal. Non-interactive and management commands such as `claude -p` and `claude plugin list` continue to use the underlying executable.
+Use `command claude` to bypass the launcher for one session. To disable the integration, remove the setup block from `~/.zshrc` or `~/.config/fish/config.fish` and open a new terminal. To re-enable it, restore the block and start a new terminal. Non-interactive and management commands such as `claude -p` and `claude plugin list` continue to use the underlying executable.
 
 ## Verify a checkout
 

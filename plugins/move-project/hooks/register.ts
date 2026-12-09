@@ -62,8 +62,10 @@ export const register: Register = on => {
 
     const channel = await $.env.get('MOVE_PROJECT_CHANNEL')
     if (!channel) {
-      const script = `${$.plugin.root}/shell/claude.zsh`.replace(/'/g, "'\\''")
-      return display(`This session has no move-project launcher. In zsh, run:\nsource '${script}'\nThen start claude again. See the plugin README for permanent setup.`)
+      // Each shell has its own single-quote escaping.
+      const zshScript = `${$.plugin.root}/shell/claude.zsh`.replace(/'/g, "'\\''")
+      const fishScript = `${$.plugin.root}/shell/claude.fish`.replace(/[\\']/g, '\\$&')
+      return display(`This session has no move-project launcher. In zsh, run:\nsource '${zshScript}'\nIn fish, run:\nsource '${fishScript}'\nThen start claude again. See the plugin README for permanent setup.`)
     }
 
     try {
