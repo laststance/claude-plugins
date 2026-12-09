@@ -346,6 +346,48 @@ class LauncherTests(unittest.TestCase):
                     os.close(tty)
                     os.close(master)
 
+    @unittest.skipUnless(shutil.which("fish"), "fish is not installed")
+    def test_fish_wraps_interactive_sessions_and_preserves_print_and_plugin_commands(self):
+        # Value: protects=A fish terminal starts interactive sessions under the launcher, like zsh;
+        # fails_when=the fish integration is missing or routes a case differently from claude.zsh;
+        # why_new=only the zsh integration had a test, and fish users never reached the launcher;
+        # seam=none; no_claim=the real fish integration runs against a fixture CLI.
+        # Arrange
+        fake_cli = self.root / "claude"
+        fake_cli.write_text(
+            '#!/bin/sh\n'
+            'if [ -n "$MOVE_PROJECT_CHANNEL" ]; then printf "wrapped"; else printf "direct"; fi\n'
+            'printf "|%s" "$@"\nexit 17\n'
+        )
+        fake_cli.chmod(0o700)
+        integration = Path(launcher.__file__).parents[1] / "shell" / "claude.fish"
+        stale_integration = self.root / "removed-plugin" / "shell" / "claude.fish"
+        stale_integration.parent.mkdir(parents=True)
+        shutil.copyfile(integration, stale_integration)
+        environment = {**os.environ, "PATH": f"{self.root}:{os.environ['PATH']}"}
+        environment.pop(launcher.CHANNEL_ENV, None)
+        for script, args, expected in [
+            (integration, ["question with spaces"], "wrapped|question with spaces"),
+            (integration, ["--", "--help"], "wrapped|--|--help"),
+            (integration, ["--model", "sonnet", "-p", "run"], "direct|--model|sonnet|-p|run"),
+            (integration, ["plugin", "list"], "direct|plugin|list"),
+            (stale_integration, ["question after uninstall"], "direct|question after uninstall"),
+        ]:
+            with self.subTest(args=args):
+                # Act
+                master, tty = pty.openpty()
+                try:
+                    call = subprocess.run(
+                        ["fish", "--no-config", "-c", "source $argv[1]; claude $argv[2..-1]", str(script), *args],
+                        stdin=tty, stdout=tty, env=environment, timeout=10, check=False,
+                    )
+                    # Assert
+                    self.assertEqual(call.returncode, 17)
+                    self.assertEqual(os.read(master, 1024).decode(), expected)
+                finally:
+                    os.close(tty)
+                    os.close(master)
+
 
 if __name__ == "__main__":
     unittest.main()

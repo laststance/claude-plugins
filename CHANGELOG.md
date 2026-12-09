@@ -25,6 +25,7 @@ Add a line here in the same pull request that bumps a version in `plugin.json`.
 
 ## move-project
 
+- **0.1.1** (2026-12-10): move-project 0.1.1: fish shell integration (#54)
 - **0.1.0** (2026-11-28): feat: move a Claude Code conversation to another project (#3)
 
 ## open-in-editor
