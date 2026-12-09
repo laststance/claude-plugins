@@ -50,7 +50,7 @@ reviews:
     - path: "plugins/**/*.{sh,zsh}"
       instructions: |
         - After any shebang, the file opens with a comment that says what it does, when it runs and what runs it.
-        - A script run as a program sets `set -euo pipefail` and quotes every expansion.
+        - A script run as a program runs `set -euo pipefail` before its first command and quotes every expansion.
         - A file sourced into the user's shell must not change the shell's options or exit it. Its functions start with `emulate -L zsh`, and when the plugin is missing or upgraded they fall back to the plain command.
     - path: "plugins/*/.claude-plugin/plugin.json"
       instructions: |
