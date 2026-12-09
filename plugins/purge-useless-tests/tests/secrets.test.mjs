@@ -34,7 +34,7 @@ test("recognises the shapes services give their keys and tokens", () => {
   assert.deepEqual(results, [true, true, true, true, true, true, true, true, true, true, true, true, true]);
 });
 
-test("recognises the key shapes of the providers the secret-guard plugin masks, a webhook address, a Bearer token and a token in a link", () => {
+test("recognises the key shapes of Hugging Face, Groq, xAI, Sentry and other providers, a webhook address, a Bearer token and a token in a link", () => {
   // Arrange
   const body = "a1B2".repeat(8);
   const samples = [

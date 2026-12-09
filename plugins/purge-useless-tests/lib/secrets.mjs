@@ -19,9 +19,8 @@ const mixed = (characters) => `(?=${characters}*\\d)(?=${characters}*[A-Za-z])`;
 /**
  * Fixed shapes that services give their keys and tokens.
  *
- * The provider prefixes follow the ones `plugins/secret-guard/hooks/constants.ts` masks. A shape
- * that catches more than the key itself is no harm here: a file kept back is only a test that is
- * not judged.
+ * A shape that catches more than the key itself is no harm here: a file kept back is only a test
+ * that is not judged.
  */
 const KEY_SHAPES = [
   // Private keys in text form, whatever the algorithm, and PGP private key blocks
