@@ -155,7 +155,8 @@ describe('register', () => {
       configWrites.push({ key: e.key, value: e.value })
       return { value: e.value }
     })
-    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+    // Not interactive: the start does not turn the rows on by itself
+    await $.session.start({ cwd: '/Users/me/work/app', surface: null, isInteractive: false })
 
     // Act
     const result = await $.command.run({
@@ -320,7 +321,8 @@ describe('register', () => {
         row = saved
         return { value: e.value }
       })
-      await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+      // Not interactive: the start does not turn the rows on by itself
+      await $.session.start({ cwd: '/Users/me/work/app', surface: null, isInteractive: false })
       await $.command.run({
         command: 'expand',
         args: '',
@@ -671,7 +673,8 @@ describe('register', () => {
       row = saved
       return { value: e.value }
     })
-    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+    // Not interactive: the start does not turn the rows on by itself
+    await $.session.start({ cwd: '/Users/me/work/app', surface: null, isInteractive: false })
     await $.command.run({
       command: 'expand',
       args: '',
@@ -721,7 +724,8 @@ describe('register', () => {
       row = saved
       return { value: e.value }
     })
-    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+    // Not interactive: the start does not turn the rows on by itself
+    await $.session.start({ cwd: '/Users/me/work/app', surface: null, isInteractive: false })
     await $.command.run({
       command: 'expand',
       args: '',
@@ -773,7 +777,8 @@ describe('register', () => {
       configWrites.push(e.value)
       return { deny: 'set by your organization' }
     })
-    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+    // Not interactive: the start does not turn the rows on by itself
+    await $.session.start({ cwd: '/Users/me/work/app', surface: null, isInteractive: false })
     await $.command.run({
       command: 'expand',
       args: '',
@@ -1056,7 +1061,8 @@ describe('register', () => {
       row = saved
       return { value: e.value }
     })
-    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+    // Not interactive: the start does not turn the rows on by itself
+    await $.session.start({ cwd: '/Users/me/work/app', surface: null, isInteractive: false })
     await $.command.run({
       command: 'expand',
       args: '',
@@ -1246,7 +1252,8 @@ describe('register', () => {
       row = false
       return { value: false }
     })
-    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+    // Not interactive: the start does not turn the rows on by itself
+    await $.session.start({ cwd: '/Users/me/work/app', surface: null, isInteractive: false })
 
     // Act
     const result = await $.command.run({
@@ -1292,7 +1299,8 @@ describe('register', () => {
       row = true
       return { value: true }
     })
-    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+    // Not interactive: the start does not turn the rows on by itself
+    await $.session.start({ cwd: '/Users/me/work/app', surface: null, isInteractive: false })
     await $.command.run({
       command: 'expand',
       args: '',
@@ -1604,7 +1612,8 @@ describe('register', () => {
       row = saved
       return { value: e.value }
     })
-    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+    // Not interactive: the start does not turn the rows on by itself
+    await $.session.start({ cwd: '/Users/me/work/app', surface: null, isInteractive: false })
     // /config in another session: this one was open before, and still draws its rows folded
     saved = true
     await $.command.run({
@@ -1649,7 +1658,8 @@ describe('register', () => {
       row = saved
       return { value: e.value }
     })
-    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+    // Not interactive: the start does not turn the rows on by itself
+    await $.session.start({ cwd: '/Users/me/work/app', surface: null, isInteractive: false })
     saved = true
 
     // Act
@@ -1694,7 +1704,8 @@ describe('register', () => {
       row = saved
       return { value: saved }
     })
-    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+    // Not interactive: the start does not turn the rows on by itself
+    await $.session.start({ cwd: '/Users/me/work/app', surface: null, isInteractive: false })
     await $.command.run({
       command: 'expand',
       args: '',
@@ -1747,7 +1758,8 @@ describe('register', () => {
       row = saved
       return { value: e.value }
     })
-    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+    // Not interactive: the start does not turn the rows on by itself
+    await $.session.start({ cwd: '/Users/me/work/app', surface: null, isInteractive: false })
     await $.command.run({
       command: 'expand',
       args: '',
@@ -1760,7 +1772,7 @@ describe('register', () => {
     await $.session.end({ reason: 'unload', sessionId: 'session-1', resume: { id: 'session-1' } })
     const unreadable = [saved, row]
     store.isBroken = false
-    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+    await $.session.start({ cwd: '/Users/me/work/app', surface: null, isInteractive: false })
     await $.session.end({ reason: 'unload', sessionId: 'session-1', resume: { id: 'session-1' } })
 
     // Assert
@@ -1797,7 +1809,8 @@ describe('register', () => {
       row = saved
       return { value: e.value }
     })
-    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+    // Not interactive: the start does not turn the rows on by itself
+    await $.session.start({ cwd: '/Users/me/work/app', surface: null, isInteractive: false })
     await $.command.run({
       command: 'expand',
       args: '',
@@ -1848,7 +1861,8 @@ describe('register', () => {
       row = saved
       return { value: e.value }
     })
-    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+    // Not interactive: the start does not turn the rows on by itself
+    await $.session.start({ cwd: '/Users/me/work/app', surface: null, isInteractive: false })
     store.isBroken = true
 
     // Act
@@ -2384,7 +2398,8 @@ describe('register', () => {
       row = saved
       return { value: e.value }
     })
-    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+    // Not interactive: the start does not turn the rows on by itself
+    await $.session.start({ cwd: '/Users/me/work/app', surface: null, isInteractive: false })
     await $.command.run({
       command: 'expand',
       args: '',
@@ -2438,7 +2453,8 @@ describe('register', () => {
       row = saved
       return { value: e.value }
     })
-    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+    // Not interactive: the start does not turn the rows on by itself
+    await $.session.start({ cwd: '/Users/me/work/app', surface: null, isInteractive: false })
     await $.command.run({
       command: 'expand',
       args: '',
@@ -2760,7 +2776,8 @@ describe('register', () => {
       row = saved
       return { value: saved }
     })
-    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+    // Not interactive: the start does not turn the rows on by itself
+    await $.session.start({ cwd: '/Users/me/work/app', surface: null, isInteractive: false })
     await $.command.run({
       command: 'expand',
       args: '',
@@ -3019,7 +3036,8 @@ describe('register', () => {
       }
       return { value: e.value }
     })
-    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+    // Not interactive: the start does not turn the rows on by itself
+    await $.session.start({ cwd: '/Users/me/work/app', surface: null, isInteractive: false })
     await $.command.run({
       command: 'expand',
       args: '',
@@ -3072,7 +3090,8 @@ describe('register', () => {
       row = saved
       return { value: e.value }
     })
-    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+    // Not interactive: the start does not turn the rows on by itself
+    await $.session.start({ cwd: '/Users/me/work/app', surface: null, isInteractive: false })
 
     // Act
     const result = await $.command.run({
@@ -3377,7 +3396,8 @@ describe('register', () => {
       row = saved
       return { value: e.value }
     })
-    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+    // Not interactive: the start does not turn the rows on by itself
+    await $.session.start({ cwd: '/Users/me/work/app', surface: null, isInteractive: false })
     // /expand turns the rows on and records it
     await $.command.run({
       command: 'expand',
@@ -3600,7 +3620,8 @@ describe('register', () => {
       if (canSave) saved = row
       return { value: e.value }
     })
-    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+    // Not interactive: the start does not turn the rows on by itself
+    await $.session.start({ cwd: '/Users/me/work/app', surface: null, isInteractive: false })
     await $.command.run({
       command: 'expand',
       args: '',
@@ -3723,7 +3744,8 @@ describe('register', () => {
       if (e.value === false) hasFoldBeenAnswered = true
       return { value: e.value }
     })
-    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+    // Not interactive: the start does not turn the rows on by itself
+    await $.session.start({ cwd: '/Users/me/work/app', surface: null, isInteractive: false })
     await $.command.run({
       command: 'expand',
       args: '',
@@ -3772,7 +3794,8 @@ describe('register', () => {
       row = saved
       return { value: e.value }
     })
-    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+    // Not interactive: the start does not turn the rows on by itself
+    await $.session.start({ cwd: '/Users/me/work/app', surface: null, isInteractive: false })
     store.isReadBroken = true
 
     // Act
@@ -3924,7 +3947,8 @@ describe('register', () => {
       row = saved
       return { value: e.value }
     })
-    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+    // Not interactive: the start does not turn the rows on by itself
+    await $.session.start({ cwd: '/Users/me/work/app', surface: null, isInteractive: false })
 
     // Act
     const result = await $.command.run({
@@ -3947,7 +3971,8 @@ describe('register', () => {
     const clock = mock.clock(on, { now: 1_764_590_400_000 })
     const store = mockSharedStore(on)
     const setting = mockVerboseSetting(on, { isSaved: false, isRow: false })
-    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+    // Not interactive: the start does not turn the rows on by itself
+    await $.session.start({ cwd: '/Users/me/work/app', surface: null, isInteractive: false })
     await $.command.run({
       command: 'expand',
       args: '',
@@ -3985,7 +4010,8 @@ describe('register', () => {
       return { value: undefined }
     })
     const setting = mockVerboseSetting(on, { isSaved: false, isRow: false })
-    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+    // Not interactive: the start does not turn the rows on by itself
+    await $.session.start({ cwd: '/Users/me/work/app', surface: null, isInteractive: false })
     await $.command.run({
       command: 'expand',
       args: '',
@@ -4087,7 +4113,8 @@ describe('register', () => {
       if (e.value === false) hasFoldBeenAnswered = true
       return { value: e.value }
     })
-    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+    // Not interactive: the start does not turn the rows on by itself
+    await $.session.start({ cwd: '/Users/me/work/app', surface: null, isInteractive: false })
     await $.command.run({
       command: 'expand',
       args: '',
@@ -4122,7 +4149,8 @@ describe('register', () => {
       return { value: undefined }
     })
     const setting = mockVerboseSetting(on, { isSaved: false, isRow: false })
-    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+    // Not interactive: the start does not turn the rows on by itself
+    await $.session.start({ cwd: '/Users/me/work/app', surface: null, isInteractive: false })
     await $.command.run({
       command: 'expand',
       args: '',
@@ -4533,7 +4561,8 @@ describe('register', () => {
     setting.onWrite = () => {
       store.isBroken = true
     }
-    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+    // Not interactive: the start does not turn the rows on by itself
+    await $.session.start({ cwd: '/Users/me/work/app', surface: null, isInteractive: false })
 
     // Act
     const result = await $.command.run({
@@ -4555,7 +4584,8 @@ describe('register', () => {
     const clock = mock.clock(on, { now: 1_764_590_400_000 })
     const store = mockSharedStore(on)
     const setting = mockVerboseSetting(on, { isSaved: false, isRow: false })
-    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+    // Not interactive: the start does not turn the rows on by itself
+    await $.session.start({ cwd: '/Users/me/work/app', surface: null, isInteractive: false })
     await $.command.run({
       command: 'expand',
       args: '',
@@ -4591,7 +4621,8 @@ describe('register', () => {
     on('clock.sleep', () => ({ deny: 'the clock is stopped' }))
     const store = mockSharedStore(on)
     const setting = mockVerboseSetting(on, { isSaved: false, isRow: false })
-    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+    // Not interactive: the start does not turn the rows on by itself
+    await $.session.start({ cwd: '/Users/me/work/app', surface: null, isInteractive: false })
     await $.command.run({
       command: 'expand',
       args: '',
@@ -4669,5 +4700,131 @@ describe('register', () => {
 
     // Assert
     expect(setting.saved).toBe(false)
+  })
+
+  // The first interactive session that loads the mod, with nothing recorded yet, turns rows on as /expand does and says so.
+  // Any record, a session nobody types in, or Verbose output already on leaves everything as it is.
+
+  test('the first interactive session that loads the mod turns always-expanded rows on and says how to fold them', async ($, on) => {
+    // Arrange
+    mock.clock(on, { now: 1_764_590_400_000 })
+    const store = mockSharedStore(on)
+    const setting = mockVerboseSetting(on, { isSaved: false, isRow: false })
+    const transcriptLines: string[] = []
+    on('ui.log', (_, e) => {
+      transcriptLines.push(e.text)
+      return { value: undefined }
+    })
+
+    // Act
+    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+
+    // Assert
+    expect([setting.saved, setting.row]).toEqual([true, true])
+    expect(store.record).toBe(true)
+    expect(transcriptLines).toEqual([
+      'always-expand turned Verbose output on: tool output and thinking are shown in full. Run /expand to fold them.',
+    ])
+  })
+
+  test('a session started by claude -p or the SDK leaves rows folded and says nothing', async ($, on) => {
+    // Arrange
+    mock.clock(on, { now: 1_764_590_400_000 })
+    const store = mockSharedStore(on)
+    const setting = mockVerboseSetting(on, { isSaved: false, isRow: false })
+    const transcriptLines: string[] = []
+    on('ui.log', (_, e) => {
+      transcriptLines.push(e.text)
+      return { value: undefined }
+    })
+
+    // Act
+    await $.session.start({ cwd: '/Users/me/work/app', surface: null, isInteractive: false })
+
+    // Assert
+    expect([setting.saved, setting.row]).toEqual([false, false])
+    expect(store.record).toBe(undefined)
+    expect(transcriptLines).toEqual([])
+  })
+
+  test('a session that starts after /expand folded the rows leaves them folded and says nothing', async ($, on) => {
+    // Arrange
+    mock.clock(on, { now: 1_764_590_400_000 })
+    const store = mockSharedStore(on, { foldedAt: 1_764_590_340_000 })
+    const setting = mockVerboseSetting(on, { isSaved: false, isRow: false })
+    const transcriptLines: string[] = []
+    on('ui.log', (_, e) => {
+      transcriptLines.push(e.text)
+      return { value: undefined }
+    })
+
+    // Act
+    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+
+    // Assert
+    expect([setting.saved, setting.row]).toEqual([false, false])
+    expect(store.record).toEqual({ foldedAt: 1_764_590_340_000 })
+    expect(transcriptLines).toEqual([])
+  })
+
+  test('the first session over Verbose output the person turned on writes nothing, so turning the mod off leaves it theirs', async ($, on) => {
+    // Arrange
+    mock.clock(on, { now: 1_764_590_400_000 })
+    const store = mockSharedStore(on)
+    const setting = mockVerboseSetting(on, { isSaved: true, isRow: true })
+    let configWriteCount = 0
+    setting.onWrite = () => {
+      configWriteCount += 1
+    }
+    const transcriptLines: string[] = []
+    on('ui.log', (_, e) => {
+      transcriptLines.push(e.text)
+      return { value: undefined }
+    })
+
+    // Act
+    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+    await $.session.end({ reason: 'unload', sessionId: 'session-1', resume: { id: 'session-1' } })
+
+    // Assert
+    expect(configWriteCount).toBe(0)
+    expect(store.record).toBe(undefined)
+    expect([setting.saved, setting.row]).toEqual([true, true])
+    expect(transcriptLines).toEqual([])
+  })
+
+  test('turning the mod off folds the rows the first session turned on by itself', async ($, on) => {
+    // Arrange
+    mock.clock(on, { now: 1_764_590_400_000 })
+    mockSharedStore(on)
+    const setting = mockVerboseSetting(on, { isSaved: false, isRow: false })
+    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+
+    // Act
+    await $.session.end({ reason: 'unload', sessionId: 'session-1', resume: { id: 'session-1' } })
+
+    // Assert
+    expect([setting.saved, setting.row]).toEqual([false, false])
+  })
+
+  test('the first session says why it could not turn rows on, and records nothing', async ($, on) => {
+    // Arrange
+    mock.clock(on, { now: 1_764_590_400_000 })
+    const store = mockSharedStore(on)
+    const setting = mockVerboseSetting(on, { isSaved: false, isRow: false })
+    setting.refusal = 'set by your organization'
+    const transcriptLines: string[] = []
+    on('ui.log', (_, e) => {
+      transcriptLines.push(e.text)
+      return { value: undefined }
+    })
+
+    // Act
+    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+
+    // Assert
+    expect(transcriptLines).toEqual(['Could not turn always-expand on: set by your organization'])
+    expect([setting.saved, setting.row]).toEqual([false, false])
+    expect(store.record).toBe(undefined)
   })
 })

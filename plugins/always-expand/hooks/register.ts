@@ -466,8 +466,30 @@ async function toggleExpand($: EngineInterface): Promise<ToggleExpandResultText>
 }
 
 /**
+ * Turns always-expanded rows on as `/expand` does, and says so in the transcript; called by the `session.start` hook of
+ * {@link register} in the first interactive session that loads the mod, so installing it is enough to unfold the rows.
+ *
+ * It records `true` as `/expand` does, so turning the mod off folds the rows again.
+ *
+ * @param $ - The engine interface of the `session.start` hook.
+ * @returns Nothing. The transcript line says the rows are on and how to fold them, or why they could not be turned on.
+ * @example
+ * await expandOnFirstLoad($) // nothing recorded, Verbose output off
+ * // => the transcript shows "always-expand turned Verbose output on: … Run /expand to fold them."
+ */
+async function expandOnFirstLoad($: EngineInterface): Promise<void> {
+  const resultText = await turnExpand($, true)
+  // Turned on: tell the person what changed and how to fold it. Any other answer is the reason, on one line
+  $.ui.log(
+    resultText === 'Always expand: on. Tool output and thinking are shown in full, as ctrl+o shows them.'
+      ? 'always-expand turned Verbose output on: tool output and thinking are shown in full. Run /expand to fold them.'
+      : toLogReason(resultText),
+  )
+}
+
+/**
  * Turns Claude Code's `verbose` setting from the side this session's rows are on to the other; called by
- * {@link toggleExpand} (`/expand`).
+ * {@link toggleExpand} (`/expand`) and {@link expandOnFirstLoad} (the first interactive session that loads the mod).
  *
  * The setting is Claude Code's own, so the choice lasts across sessions until `/expand` runs again or the mod is turned
  * off, and rows already on screen are redrawn at once. Verbose output the person turned on stays theirs when `/expand`
@@ -594,7 +616,8 @@ async function undoExpand($: EngineInterface): Promise<void> {
 
 /**
  * Makes an engine message fit one transcript line: control characters (a newline or an escape code in a parse error that
- * quotes the file) become spaces, and a long message is cut; called by {@link logUnreadableStore} and {@link logFoldFailure}.
+ * quotes the file) become spaces, and a long message is cut; called by {@link logUnreadableStore}, {@link logFoldFailure} and
+ * {@link expandOnFirstLoad}.
  *
  * @param reason - What the engine gave as the reason.
  * @returns The reason on one line, at most {@link MAX_LOGGED_REASON_CHARS} characters and an ellipsis.
@@ -644,7 +667,8 @@ function logFoldFailure($: EngineInterface, reason: string): void {
 }
 
 /**
- * Registers `/expand` and what undoes it; the engine calls it at load and on every reload.
+ * Registers `/expand`, the turn-on of the first interactive session, and what undoes them; the engine calls it at load and
+ * on every reload.
  *
  * @param on - Adds a hook beneath the engine's behaviour.
  * @returns Nothing; the hooks it adds are the mod.
@@ -666,6 +690,9 @@ export const register: Register = on => {
     const record = await readRecord($)
     const isRowOn = await readIsExpanded($).catch(() => false)
     isUnfoldedHere = isUnfoldedByExpand(record, isRowOn)
+    // Nothing recorded means `/expand` never ran and no /config choice was seen: the first session a person types in turns
+    // rows on, as installing the mod promises. Verbose output already on is the person's, and stays so
+    if (e.isInteractive && record === undefined && !isRowOn) await expandOnFirstLoad($)
 
     return next(e)
   }).catch(($, e, next) => next(e))
