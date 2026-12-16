@@ -53,42 +53,44 @@ export const lex = src => {
     const start = i
     let value = ''
     const map = []
-    const push = (ch, at) => { value += ch; map.push(at) }
+    const literal = []
+    // records whether each character came from single quotes, `$'...'` or after `\`, so variable expansion skips it
+    const push = (ch, at, isLiteral = false) => { value += ch; map.push(at); literal.push(isLiteral) }
     while (i < src.length) {
       const ch = src[i]
       if (ch === ' ' || ch === '\t' || ch === '\n' || ch === ';' || ch === '|' || ch === '&' || ch === '<' || ch === '>' || ch === '(' || ch === ')') break
       if (ch === "'") {
         const e = src.indexOf("'", i + 1)
         const end = e < 0 ? src.length : e
-        for (let k = i + 1; k < end; k++) push(src[k], k)
+        for (let k = i + 1; k < end; k++) push(src[k], k, true)
         i = e < 0 ? src.length : e + 1
       } else if (ch === '$' && src[i + 1] === "'") {
         let k = i + 2
-        while (k < src.length && src[k] !== "'") { if (src[k] === '\\') { push(src[k], k); k++ } if (k < src.length) push(src[k], k); k++ }
+        while (k < src.length && src[k] !== "'") { if (src[k] === '\\') { push(src[k], k, true); k++ } if (k < src.length) push(src[k], k, true); k++ }
         i = k + 1
       } else if (ch === '"') {
         let k = i + 1
         while (k < src.length && src[k] !== '"') {
-          if (src[k] === '\\' && '$`"\\\n'.includes(src[k + 1] ?? '')) { if (src[k + 1] !== '\n') push(src[k + 1], k + 1); k += 2 }
-          else { push(src[k], k); k++ }
+          if (src[k] === '\\' && '$`"\\\n'.includes(src[k + 1] ?? '')) { if (src[k + 1] !== '\n') push(src[k + 1], k + 1, true); k += 2 }
+          else { push(src[k], k, false); k++ }
         }
         i = k + 1
       } else if (ch === '\\') {
-        if (src[i + 1] !== '\n' && i + 1 < src.length) push(src[i + 1], i + 1)
+        if (src[i + 1] !== '\n' && i + 1 < src.length) push(src[i + 1], i + 1, true)
         i += 2
       } else if ((ch === '$' && src[i + 1] === '(') || ch === '`') {
         // command substitution kept inside the word, raw
         let depth = ch === '`' ? 0 : 1
         let k = i + (ch === '`' ? 1 : 2)
-        push(ch, i); if (ch === '$') push('(', i + 1)
+        push(ch, i, false); if (ch === '$') push('(', i + 1, false)
         while (k < src.length && (ch === '`' ? src[k] !== '`' : depth > 0)) {
           if (ch !== '`') { if (src[k] === '(') depth++; else if (src[k] === ')') depth-- }
-          push(src[k], k); k++
+          push(src[k], k, false); k++
         }
         i = k + 1
-      } else { push(ch, i); i++ }
+      } else { push(ch, i, false); i++ }
     }
-    const word = { start, end: Math.min(i, src.length), value, map }
+    const word = { start, end: Math.min(i, src.length), value, map, literal }
     // seg.stdin is what the last redirection of stdin reads, as the shell applies them left to right: the file after
     // `<`, or a word with no name for a heredoc or a here-string, whose text has no file
     if (next === 'heretag' || next === 'heretagStrip') {
