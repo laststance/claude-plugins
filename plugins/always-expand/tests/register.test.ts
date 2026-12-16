@@ -3141,7 +3141,8 @@ describe('register', () => {
       row = saved
       return { value: e.value }
     })
-    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+    // Not interactive: the start does not turn the rows on by itself
+    await $.session.start({ cwd: '/Users/me/work/app', surface: null, isInteractive: false })
 
     // Act
     const result = await $.command.run({
@@ -4826,5 +4827,80 @@ describe('register', () => {
     expect(transcriptLines).toEqual(['Could not turn always-expand on: set by your organization'])
     expect([setting.saved, setting.row]).toEqual([false, false])
     expect(store.record).toBe(undefined)
+  })
+
+  test('the first session keeps a fold that another session recorded after this one read the store, and says nothing', async ($, on) => {
+    // Arrange
+    mock.clock(on, { now: 1_764_590_400_000 })
+    const store = mockSharedStore(on)
+    // What settings.json holds, and what this session draws by: its own copy, read as it starts
+    let saved = false
+    let row = false
+    let hasOtherSessionFolded = false
+    const configWrites: unknown[] = []
+    const transcriptLines: string[] = []
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    on('command.register', (_, e) => ({ value: { command: e.name } }))
+    on('settings.read', (_, e) => ({ value: { verbose: e.source === 'user' ? saved : !saved } }))
+    on('config.list', () => {
+      // The person turns Verbose output off in /config in another session, which records the fold: after this session read
+      // the store, before it writes
+      if (!hasOtherSessionFolded) {
+        hasOtherSessionFolded = true
+        store.record = { foldedAt: 1_764_590_399_900 }
+      }
+      return {
+        value: [
+          {
+            key: 'verbose',
+            label: 'Verbose output',
+            kind: 'boolean',
+            value: row,
+            provider: { plugin: 'engine', tier: 'core' },
+            isLocked: false,
+          },
+        ],
+      }
+    })
+    on('config.set', (_, e) => {
+      configWrites.push(e.value)
+      saved = e.value === true
+      row = saved
+      return { value: e.value }
+    })
+    on('ui.log', (_, e) => {
+      transcriptLines.push(e.text)
+      return { value: undefined }
+    })
+
+    // Act
+    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+
+    // Assert
+    expect(store.record).toEqual({ foldedAt: 1_764_590_399_900 })
+    expect(configWrites).toEqual([])
+    expect([saved, row]).toEqual([false, false])
+    expect(transcriptLines).toEqual([])
+  })
+
+  test('the first session turns nothing on, and says nothing, when it cannot read what the mod saved though it could write it', async ($, on) => {
+    // Arrange
+    mock.clock(on, { now: 1_764_590_400_000 })
+    const store = mockSharedStore(on)
+    store.isReadBroken = true
+    const setting = mockVerboseSetting(on, { isSaved: false, isRow: false })
+    const transcriptLines: string[] = []
+    on('ui.log', (_, e) => {
+      transcriptLines.push(e.text)
+      return { value: undefined }
+    })
+
+    // Act
+    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+
+    // Assert
+    expect(store.record).toBe(undefined)
+    expect([setting.saved, setting.row]).toEqual([false, false])
+    expect(transcriptLines).toEqual([])
   })
 })

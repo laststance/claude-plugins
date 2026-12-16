@@ -161,7 +161,7 @@ function isPersonsOnRecord(stored: unknown): stored is PersonsOnRecord {
 }
 
 /**
- * Keeps what the mod wrote and drops anything else; called by {@link readRecord} and {@link readHeldRecord}.
+ * Keeps what the mod wrote and drops anything else; called by {@link readHeldRecord}.
  *
  * @param stored - What `$.store.get` read back, which another version of the mod may have written.
  * @returns The {@link ExpandRecord} in it, or `undefined` for a shape this version does not know.
@@ -176,29 +176,17 @@ function parseRecord(stored: unknown): ExpandRecord {
 }
 
 /**
- * Reads what the mod last saved about Verbose output; called by the `session.start` hook of {@link register}.
- *
- * @param $ - The engine interface, for `$.store.get`.
- * @returns The {@link ExpandRecord} the store holds; rejects when the store cannot be read.
- * @example
- * await readRecord($) // the store holds expandedByMod: { foldedAt: 1_764_590_400_000 }
- * // => { foldedAt: 1_764_590_400_000 }
- */
-async function readRecord($: EngineInterface): Promise<ExpandRecord> {
-  return parseRecord(await $.store.get(EXPANDED_BY_MOD_KEY))
-}
-
-/**
  * Reads what the mod last saved about Verbose output and the version it stands at, so the write that follows lands only
- * while no other session has written since; called by {@link readToggleContext} and {@link undoExpand}.
+ * while no other session has written since; called by {@link readToggleContext}, {@link undoExpand} and the
+ * `session.start` hook of {@link register}.
  *
  * @param $ - The engine interface, for `$.store.get`.
- * @returns The {@link HeldRecord}; rejects when the store cannot be read.
+ * @returns The {@link HeldRecord}, its version always known; rejects when the store cannot be read.
  * @example
  * await readHeldRecord($) // nothing is recorded yet
  * // => { record: undefined, version: 0 }
  */
-async function readHeldRecord($: EngineInterface): Promise<HeldRecord> {
+async function readHeldRecord($: EngineInterface): Promise<HeldRecord & { version: number }> {
   const { value, version } = await $.store.get(EXPANDED_BY_MOD_KEY, { isVersioned: true })
   return { record: parseRecord(value), version }
 }
@@ -247,7 +235,8 @@ async function readIsSavedOnTrustingRecord($: EngineInterface, record: ExpandRec
 
 /**
  * Saves the record, but only while the key still stands at `version`, so the record of a session that wrote since is not
- * overwritten; called by {@link turnExpand}, {@link recordFold}, {@link recordPersonsOn} and {@link restoreRecord}.
+ * overwritten; called by {@link toggleExpand}, {@link expandOnFirstLoad}, {@link recordFold}, {@link recordPersonsOn} and
+ * {@link restoreRecord}.
  *
  * @param $ - The engine interface, for `$.store.set`.
  * @param record - What to save.
@@ -384,7 +373,7 @@ function describeFailure(error: unknown): string {
 }
 
 /**
- * Reads what `/expand` has to know before it changes Verbose output; called by {@link turnExpand}, once more for each
+ * Reads what `/expand` has to know before it changes Verbose output; called by {@link toggleExpand}, once more for each
  * time another session wrote while it decided.
  *
  * @param $ - The engine interface.
@@ -405,7 +394,7 @@ async function readToggleContext($: EngineInterface, isExpandedNow: boolean): Pr
 
 /**
  * Changes Verbose output once `/expand` has recorded what it needs, and settles the record after; called by
- * {@link turnExpand}.
+ * {@link toggleExpand} and {@link expandOnFirstLoad}.
  *
  * @param $ - The engine interface.
  * @param shouldExpand - Whether `/expand` turns rows on.
@@ -455,50 +444,13 @@ async function applyToggle(
 /**
  * Flips Claude Code's `verbose` setting, which draws tool output and thinking in full as ctrl+o does; run by the `/expand` command of {@link register}.
  *
- * @param $ - The engine interface of the command's hook.
- * @returns What {@link turnExpand} answers for the side this session's rows are not on now.
- * @example
- * await toggleExpand($) // Verbose output was off
- * // => "Always expand: on. Tool output and thinking are shown in full, as ctrl+o shows them."
- */
-async function toggleExpand($: EngineInterface): Promise<ToggleExpandResultText> {
-  return turnExpand($, !(await readIsExpanded($)))
-}
-
-/**
- * Turns always-expanded rows on as `/expand` does, and says so in the transcript; called by the `session.start` hook of
- * {@link register} in the first interactive session that loads the mod, so installing it is enough to unfold the rows.
- *
- * It records `true` as `/expand` does, so turning the mod off folds the rows again.
- *
- * @param $ - The engine interface of the `session.start` hook.
- * @returns Nothing. The transcript line says the rows are on and how to fold them, or why they could not be turned on.
- * @example
- * await expandOnFirstLoad($) // nothing recorded, Verbose output off
- * // => the transcript shows "Turned Verbose output on, so … Run /expand to fold them."
- */
-async function expandOnFirstLoad($: EngineInterface): Promise<void> {
-  const resultText = await turnExpand($, true)
-  // Turned on: tell the person what changed and how to fold it. Any other answer is the reason, on one line
-  $.ui.log(
-    resultText === 'Always expand: on. Tool output and thinking are shown in full, as ctrl+o shows them.'
-      ? 'Turned Verbose output on, so tool output and thinking are shown in full. Run /expand to fold them.'
-      : toLogReason(resultText),
-  )
-}
-
-/**
- * Turns Claude Code's `verbose` setting from the side this session's rows are on to the other; called by
- * {@link toggleExpand} (`/expand`) and {@link expandOnFirstLoad} (the first interactive session that loads the mod).
- *
  * The setting is Claude Code's own, so the choice lasts across sessions until `/expand` runs again or the mod is turned
  * off, and rows already on screen are redrawn at once. Verbose output the person turned on stays theirs when `/expand`
  * folds it and turns it on again.
  *
  * What it records, it records only while no other session has recorded since it read: if one did, it reads and decides again.
  *
- * @param $ - The engine interface of the calling hook.
- * @param shouldExpand - Whether to turn rows on; this session draws them the other way now.
+ * @param $ - The engine interface of the command's hook.
  * @returns
  * - `Always expand: on. …` after turning it on
  * - `Always expand: off. …` after turning it off
@@ -506,11 +458,12 @@ async function expandOnFirstLoad($: EngineInterface): Promise<void> {
  * - `Could not turn always-expand on|off: <reason>` when the setting refused the change (a managed setting, for one),
  *   another mod answered with a value of its own, the store could not record it, or other sessions kept changing the record
  * @example
- * await turnExpand($, true) // Verbose output was off
+ * await toggleExpand($) // Verbose output was off
  * // => "Always expand: on. Tool output and thinking are shown in full, as ctrl+o shows them."
  */
-async function turnExpand($: EngineInterface, shouldExpand: boolean): Promise<ToggleExpandResultText> {
-  const isExpandedNow = !shouldExpand
+async function toggleExpand($: EngineInterface): Promise<ToggleExpandResultText> {
+  const isExpandedNow = await readIsExpanded($)
+  const shouldExpand = !isExpandedNow
   const direction = shouldExpand ? 'on' : 'off'
 
   for (let attempt = 1; attempt <= RECORD_ATTEMPTS; attempt++) {
@@ -534,6 +487,39 @@ async function turnExpand($: EngineInterface, shouldExpand: boolean): Promise<To
     // Another session recorded since the read: read, and decide, again
   }
   return `Could not turn always-expand ${direction}: another session keeps changing what the mod saved. Run /expand again.`
+}
+
+/**
+ * Turns always-expanded rows on as `/expand` does, and says so in the transcript; called by the `session.start` hook of
+ * {@link register} in the first interactive session that loads the mod, so installing it is enough to unfold the rows.
+ *
+ * It records `true` before it changes Verbose output, so turning the mod off folds the rows again. The record lands only
+ * while the store stands at the version the start read: a choice another session recorded since stays, and nothing changes.
+ *
+ * @param $ - The engine interface of the `session.start` hook.
+ * @param version - What {@link readHeldRecord} read as the session started, with nothing recorded.
+ * @returns Nothing; rejects, with nothing changed, when the store cannot be written. The transcript line says the rows are
+ *   on and how to fold them, or why they could not be turned on; another session's record since the start read says nothing.
+ * @example
+ * await expandOnFirstLoad($, 0) // nothing recorded, Verbose output off
+ * // => the transcript shows "Turned Verbose output on, so … Run /expand to fold them."
+ */
+async function expandOnFirstLoad($: EngineInterface, version: number): Promise<void> {
+  const recorded = await saveRecord($, true, version)
+  // Another session recorded since this start read the store: its choice stands
+  if (!recorded.isSet) return
+  const resultText = await applyToggle(
+    $,
+    true,
+    { held: { record: undefined, version }, isSavedOn: false, isPersonsFolded: false },
+    recorded,
+  )
+  // Turned on: tell the person what changed and how to fold it. Any other answer is the reason, on one line
+  $.ui.log(
+    resultText === 'Always expand: on. Tool output and thinking are shown in full, as ctrl+o shows them.'
+      ? 'Turned Verbose output on, so tool output and thinking are shown in full. Run /expand to fold them.'
+      : toLogReason(resultText),
+  )
 }
 
 /**
@@ -687,12 +673,12 @@ export const register: Register = on => {
     // After the command: a store that cannot be read does not take `/expand` away. A session that starts while the
     // record is there, or whose rows are still unfolded after another session folded the setting (as after a reload of
     // the mod), draws its rows unfolded, and has to fold them itself when the mod is turned off
-    const record = await readRecord($)
+    const { record, version } = await readHeldRecord($)
     const isRowOn = await readIsExpanded($).catch(() => false)
     isUnfoldedHere = isUnfoldedByExpand(record, isRowOn)
     // Nothing recorded means `/expand` never ran and no /config choice was seen: the first session a person types in turns
     // rows on, as installing the mod promises. Verbose output already on is the person's, and stays so
-    if (e.isInteractive && record === undefined && !isRowOn) await expandOnFirstLoad($)
+    if (e.isInteractive && record === undefined && !isRowOn) await expandOnFirstLoad($, version)
 
     return next(e)
   }).catch(($, e, next) => next(e))
