@@ -674,11 +674,13 @@ export const register: Register = on => {
     // record is there, or whose rows are still unfolded after another session folded the setting (as after a reload of
     // the mod), draws its rows unfolded, and has to fold them itself when the mod is turned off
     const { record, version } = await readHeldRecord($)
-    const isRowOn = await readIsExpanded($).catch(() => false)
-    isUnfoldedHere = isUnfoldedByExpand(record, isRowOn)
+    // `undefined` when /config cannot be read, which says nothing about the rows
+    const isRowOn = await readIsExpanded($).catch(() => undefined)
+    isUnfoldedHere = isUnfoldedByExpand(record, isRowOn === true)
     // Nothing recorded means `/expand` never ran and no /config choice was seen: the first session a person types in turns
-    // rows on, as installing the mod promises. Verbose output already on is the person's, and stays so
-    if (e.isInteractive && record === undefined && !isRowOn) await expandOnFirstLoad($, version)
+    // rows on, as installing the mod promises. Verbose output already on is the person's, and stays so; rows that cannot
+    // be read are not taken for folded
+    if (e.isInteractive && record === undefined && isRowOn === false) await expandOnFirstLoad($, version)
 
     return next(e)
   }).catch(($, e, next) => next(e))

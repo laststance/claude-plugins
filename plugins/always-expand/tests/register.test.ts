@@ -4903,4 +4903,32 @@ describe('register', () => {
     expect([setting.saved, setting.row]).toEqual([false, false])
     expect(transcriptLines).toEqual([])
   })
+
+  test('the first session turns nothing on, and says nothing, when it cannot read its Verbose output row', async ($, on) => {
+    // Arrange
+    mock.clock(on, { now: 1_764_590_400_000 })
+    const store = mockSharedStore(on)
+    const configWrites: unknown[] = []
+    const transcriptLines: string[] = []
+    on('session.start', (_, e) => ({ cwd: e.cwd }))
+    on('command.register', (_, e) => ({ value: { command: e.name } }))
+    on('settings.read', () => ({ value: { verbose: false } }))
+    on('config.list', () => ({ deny: 'the settings menu is not ready' }))
+    on('config.set', (_, e) => {
+      configWrites.push(e.value)
+      return { value: e.value }
+    })
+    on('ui.log', (_, e) => {
+      transcriptLines.push(e.text)
+      return { value: undefined }
+    })
+
+    // Act
+    await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
+
+    // Assert
+    expect(store.record).toBe(undefined)
+    expect(configWrites).toEqual([])
+    expect(transcriptLines).toEqual([])
+  })
 })
