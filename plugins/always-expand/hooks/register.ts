@@ -190,7 +190,7 @@ async function readRecord($: EngineInterface): Promise<ExpandRecord> {
 
 /**
  * Reads what the mod last saved about Verbose output and the version it stands at, so the write that follows lands only
- * while no other session has written since; called by {@link toggleExpand} and {@link undoExpand}.
+ * while no other session has written since; called by {@link readToggleContext} and {@link undoExpand}.
  *
  * @param $ - The engine interface, for `$.store.get`.
  * @returns The {@link HeldRecord}; rejects when the store cannot be read.
@@ -247,7 +247,7 @@ async function readIsSavedOnTrustingRecord($: EngineInterface, record: ExpandRec
 
 /**
  * Saves the record, but only while the key still stands at `version`, so the record of a session that wrote since is not
- * overwritten; called by {@link toggleExpand}, {@link recordFold}, {@link recordPersonsOn} and {@link restoreRecord}.
+ * overwritten; called by {@link turnExpand}, {@link recordFold}, {@link recordPersonsOn} and {@link restoreRecord}.
  *
  * @param $ - The engine interface, for `$.store.set`.
  * @param record - What to save.
@@ -291,7 +291,7 @@ async function restoreRecord($: EngineInterface, record: ExpandRecord, version: 
 
 /**
  * Saves that Verbose output has just been saved as off, which sessions that read the setting in the next
- * {@link SAVE_TRUST_MS} take over their own copy of the settings; called by {@link toggleExpand} and {@link undoExpand}.
+ * {@link SAVE_TRUST_MS} take over their own copy of the settings; called by {@link applyToggle} and {@link undoExpand}.
  *
  * @param $ - The engine interface, for `$.clock.now` and `$.store.set`.
  * @param version - What {@link readHeldRecord} read; a record another session saved since stays.
@@ -384,7 +384,7 @@ function describeFailure(error: unknown): string {
 }
 
 /**
- * Reads what `/expand` has to know before it changes Verbose output; called by {@link toggleExpand}, once more for each
+ * Reads what `/expand` has to know before it changes Verbose output; called by {@link turnExpand}, once more for each
  * time another session wrote while it decided.
  *
  * @param $ - The engine interface.
@@ -405,7 +405,7 @@ async function readToggleContext($: EngineInterface, isExpandedNow: boolean): Pr
 
 /**
  * Changes Verbose output once `/expand` has recorded what it needs, and settles the record after; called by
- * {@link toggleExpand}.
+ * {@link turnExpand}.
  *
  * @param $ - The engine interface.
  * @param shouldExpand - Whether `/expand` turns rows on.
@@ -455,13 +455,28 @@ async function applyToggle(
 /**
  * Flips Claude Code's `verbose` setting, which draws tool output and thinking in full as ctrl+o does; run by the `/expand` command of {@link register}.
  *
+ * @param $ - The engine interface of the command's hook.
+ * @returns What {@link turnExpand} answers for the side this session's rows are not on now.
+ * @example
+ * await toggleExpand($) // Verbose output was off
+ * // => "Always expand: on. Tool output and thinking are shown in full, as ctrl+o shows them."
+ */
+async function toggleExpand($: EngineInterface): Promise<ToggleExpandResultText> {
+  return turnExpand($, !(await readIsExpanded($)))
+}
+
+/**
+ * Turns Claude Code's `verbose` setting from the side this session's rows are on to the other; called by
+ * {@link toggleExpand} (`/expand`).
+ *
  * The setting is Claude Code's own, so the choice lasts across sessions until `/expand` runs again or the mod is turned
  * off, and rows already on screen are redrawn at once. Verbose output the person turned on stays theirs when `/expand`
  * folds it and turns it on again.
  *
  * What it records, it records only while no other session has recorded since it read: if one did, it reads and decides again.
  *
- * @param $ - The engine interface of the command's hook.
+ * @param $ - The engine interface of the calling hook.
+ * @param shouldExpand - Whether to turn rows on; this session draws them the other way now.
  * @returns
  * - `Always expand: on. …` after turning it on
  * - `Always expand: off. …` after turning it off
@@ -469,12 +484,11 @@ async function applyToggle(
  * - `Could not turn always-expand on|off: <reason>` when the setting refused the change (a managed setting, for one),
  *   another mod answered with a value of its own, the store could not record it, or other sessions kept changing the record
  * @example
- * await toggleExpand($) // Verbose output was off
+ * await turnExpand($, true) // Verbose output was off
  * // => "Always expand: on. Tool output and thinking are shown in full, as ctrl+o shows them."
  */
-async function toggleExpand($: EngineInterface): Promise<ToggleExpandResultText> {
-  const isExpandedNow = await readIsExpanded($)
-  const shouldExpand = !isExpandedNow
+async function turnExpand($: EngineInterface, shouldExpand: boolean): Promise<ToggleExpandResultText> {
+  const isExpandedNow = !shouldExpand
   const direction = shouldExpand ? 'on' : 'off'
 
   for (let attempt = 1; attempt <= RECORD_ATTEMPTS; attempt++) {
