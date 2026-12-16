@@ -1505,10 +1505,11 @@ test('a long command in a group the mod unfolded shows three lines while it runs
 
 // Value: protects=a grouped row too large for one tree is drawn whole by Claude Code, its output kept; fails_when=the size check ignores what the command rows draw around their text and the engine cuts the row's end; why_new=the existing size tests cover ToolResult blocks; seam=none; no_claim=the engine's real bounds (the kit does not enforce the character cut)
 test('a grouped row whose command lines alone pass what one drawing holds is drawn whole by Claude Code', async ($, on) => {
-  // Arrange: 1,400 command lines take 11 nodes each as a grouped row draws them, past the 15,000 the mod allows
+  // Arrange: 1,900 command lines take 8 nodes each as the mod counts a grouped row (the line's Text, run and text, and 5
+  // for what it draws around a line), past the 15,000 the mod allows
   standInForClaudeCode(on)
   const expanded = await $.ui.mount(group('group-e1', ['huge-e1'], true))
-  const command = Array.from({ length: 1400 }, (_, n) => `echo ${n} \\`).join('\n')
+  const command = Array.from({ length: 1900 }, (_, n) => `echo ${n} \\`).join('\n')
 
   // Act
   const row = await $.ui.mount(rowWithResult('huge-e1', `${command}\necho end`, stdoutOf('end\n')))
