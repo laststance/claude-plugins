@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 
-import { BLOCK, SHAPE_IDS, assignLines, hasColour, planOutput } from '../outputs.mjs'
+import { BLOCK, SHAPE_IDS, assignLines, hasColour, planOutput, sniffMarkdown } from '../outputs.mjs'
 
 describe('the Language of a whole Output block', () => {
   test('a Markdown file printed after cd is coloured as Markdown', () => {
@@ -777,6 +777,175 @@ describe('Output shapes in a block with no Language', () => {
       // Assert
       const differing = LINES.filter((line, k) => (scopes[k] === `text.output.${shape}`) !== lineTestIn010.test(line))
       expect({ shape, differing }).toEqual({ shape, differing: [] })
+    }
+  })
+})
+
+describe('variables, Markdown by its text and grep context rows', () => {
+  test('a file named through a variable set on an earlier line gives the block that file\'s Language', () => {
+    // Arrange
+    const command = "F=/tmp/CHANGELOG.md\ngrep -nE '^## ' \"$F\" | head -5\nsed -n '3,9p' \"$F\""
+    const output = '3:## [1.0.0] - 2026-12-16\n## [1.0.0] - 2026-12-16\n\n- **Fixed** the `x` flag'
+
+    // Act
+    const plan = planOutput(command, output)
+
+    // Assert
+    expect(plan).toEqual({
+      language: 'md',
+      shapes: ['grep'],
+      counted: [],
+      columns: [],
+      grepped: ['/tmp/CHANGELOG.md'],
+      context: false,
+    })
+  })
+
+  test('a variable set twice, set from a command substitution, or used before it is set names no file', () => {
+    // Arrange
+    const output = 'hello'
+    const setTwice = 'F=a.md; F=b.ts; cat "$F"'
+    const commandSub = 'F=$(ls | head -1); cat "$F"'
+    const usedBefore = 'cat "$F"; F=a.md'
+
+    // Act
+    const twicePlan = planOutput(setTwice, output)
+    const subPlan = planOutput(commandSub, output)
+    const beforePlan = planOutput(usedBefore, output)
+
+    // Assert
+    expect(twicePlan.language).toBeNull()
+    expect(subPlan.language).toBeNull()
+    expect(beforePlan.language).toBeNull()
+  })
+
+  test('a variable inside single quotes or after a backslash is left as written', () => {
+    // Arrange
+    const output = 'hello'
+    const singleQuoted = "F=a.md; cat '$F'"
+    const escaped = 'F=a.md; cat \\$F'
+
+    // Act
+    const singlePlan = planOutput(singleQuoted, output)
+    const escapedPlan = planOutput(escaped, output)
+
+    // Assert
+    expect(singlePlan.language).toBeNull()
+    expect(escapedPlan.language).toBeNull()
+  })
+
+  test('${NAME} is read like $NAME, and ${NAME:-x} is left as written', () => {
+    // Arrange
+    const output = 'hello'
+    const braced = 'F=a.md; cat "${F}"'
+    const fallback = 'F=a.md; cat "${F:-b.ts}"'
+
+    // Act
+    const bracedPlan = planOutput(braced, output)
+    const fallbackPlan = planOutput(fallback, output)
+
+    // Assert
+    expect(bracedPlan.language).toBe('md')
+    expect(fallbackPlan.language).toBeNull()
+  })
+
+  test('Markdown from a command that names no Language (curl in a for loop) is coloured as Markdown', () => {
+    // Arrange
+    const command = 'for p in a b c; do echo "================== $p"; curl -s "https://example.com/docs/$p.md" | head -90; done'
+    const output = '---\ntitle: "A"\n---\n\n# A\n\n## What it does\n\n**Nothing is lost.** See [B](https://example.com/b.md).'
+
+    // Act
+    const plan = planOutput(command, output)
+
+    // Assert
+    expect(plan.language).toBe('md')
+  })
+
+  test('one deep heading alone, shell comments, a heading inside a code fence and text past the size limit are not Markdown', () => {
+    // Arrange
+    const oneHeading = '## only one heading\ntext'
+    const shellComments = '# a\n# b\n- c'
+    const fencedHeading = '```\n## inside fence\n## also inside\n```'
+    const pastLimit = '## a\n- b\n' + 'x'.repeat(200_001 - 9)
+    const markdown = '## a\n- b'
+
+    // Act
+    const oneHeadingResult = sniffMarkdown(oneHeading)
+    const shellCommentsResult = sniffMarkdown(shellComments)
+    const fencedHeadingResult = sniffMarkdown(fencedHeading)
+    const pastLimitResult = sniffMarkdown(pastLimit)
+    const markdownResult = sniffMarkdown(markdown)
+
+    // Assert
+    expect(oneHeadingResult).toBeNull()
+    expect(shellCommentsResult).toBeNull()
+    expect(fencedHeadingResult).toBeNull()
+    expect(pastLimitResult).toBeNull()
+    expect(markdownResult).toBe('md')
+  })
+
+  test('a line of 200,000 brackets, stars or backticks is read in linear time', () => {
+    // Arrange
+    const brackets = '## a\n' + '['.repeat(200_000 - 5)
+    const stars = '## a\n' + '*'.repeat(200_000 - 5)
+    const backticks = '## a\n' + '`'.repeat(200_000 - 5)
+
+    // Act
+    const bracketStart = performance.now()
+    const bracketResult = sniffMarkdown(brackets)
+    const bracketElapsed = performance.now() - bracketStart
+
+    const starStart = performance.now()
+    const starResult = sniffMarkdown(stars)
+    const starElapsed = performance.now() - starStart
+
+    const backtickStart = performance.now()
+    const backtickResult = sniffMarkdown(backticks)
+    const backtickElapsed = performance.now() - backtickStart
+
+    // Assert
+    // gstack-timing-ok: the 200 ms bound proves linear-time scanning on a 200,000-character line
+    expect(bracketElapsed < 200).toBe(true)
+    expect(bracketResult).toBeNull()
+    expect(starElapsed < 200).toBe(true)
+    expect(starResult).toBe('md')
+    expect(backtickElapsed < 200).toBe(true)
+    expect(backtickResult).toBe('md')
+  })
+
+  test('a date or "7-day" is no grep row when the command\'s grep can print no context rows', () => {
+    // Arrange
+    const command = 'grep -n x notes | head -5; echo "2026-12-16 release"'
+    const lines = ['3:## x', '2026-12-16 release', '7-day trial']
+
+    // Act
+    const plan = planOutput(command, lines.join('\n'))
+    const scopes = assignLines(lines, plan)
+
+    // Assert
+    expect(scopes).toEqual(['text.output.grep', null, null])
+  })
+
+  test('the same lines are grep rows when the grep was given -A, -B, -C, --context or -3', () => {
+    // Arrange
+    const commands = [
+      'grep -n -A 1 x notes',
+      'grep -n -B 1 x notes',
+      'grep -n -C 1 x notes',
+      'grep -n --context=1 x notes',
+      'grep -n -3 x notes',
+    ]
+    const lines = ['3:## x', '2026-12-16 release', '7-day trial']
+
+    for (const command of commands) {
+      // Act
+      const scopes = assignLines(lines, planOutput(command, lines.join('\n')))
+
+      // Assert
+      expect({ command, scopes }).toEqual({
+        command,
+        scopes: ['text.output.grep', 'text.output.grep', 'text.output.grep'],
+      })
     }
   })
 })
