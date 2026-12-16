@@ -25,17 +25,20 @@ From a shell:
 claude plugin install always-expand --marketplace laststance/claude-plugins
 ```
 
-Requires Claude Code 2.1.333 or later (tested with 2.1.333, 2.1.334 and 2.1.335). Earlier versions neither tell a mod that it is being turned off nor let it save a record only while no other session has saved one since.
+Requires Claude Code 2.1.333 or later (tested with 2.1.333, 2.1.334, 2.1.335 and 2.1.348). Earlier versions neither tell a mod that it is being turned off nor let it save a record only while no other session has saved one since.
 
 ## Usage
 
-- `/expand` turns always-expanded rows on; `/expand` again folds them back.
+- Installing the mod turns always-expanded rows on in the first session you type in. A line in the transcript says so.
+- `/expand` folds them back; `/expand` again turns them on.
 - It runs at once, even while Claude is in the middle of a turn, and rows already on screen are redrawn.
 - `ctrl+o` keeps working as before.
 
 ## How it works
 
 `/expand` flips Claude Code's own **Verbose output** setting (the `verbose` row of `/config`), which draws tool output and thinking in full. Because the setting is Claude Code's, the choice lasts across sessions until you run `/expand` again or turn the mod off, and changing it in `/config` does the same thing. Verbose output can show a little more detail than tool output and thinking alone.
+
+The first session you type in after installing the mod turns Verbose output on the way `/expand` does, so turning the mod off folds the rows again. It does so only while the mod has saved nothing yet: once you run `/expand` or change Verbose output in `/config`, your choice counts. It leaves Verbose output alone when it is on already, and in `claude -p` runs and the SDK. If Claude Code refuses the change (an organization's setting, for one), the transcript line says why. If it cannot read Verbose output or use the mod's store, it changes nothing. Either way, the next session tries again.
 
 When an organization's managed settings fix Verbose output, `/expand` says it could not change it, with the reason. When Claude Code does not save the change to `settings.json` (the file cannot be written), `/expand` says that rows are folded in this session only. If `/expand` had turned Verbose output on, turning the mod off tries again; Verbose output you turned on yourself stays yours to turn off in `/config`.
 

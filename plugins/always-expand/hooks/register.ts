@@ -161,7 +161,7 @@ function isPersonsOnRecord(stored: unknown): stored is PersonsOnRecord {
 }
 
 /**
- * Keeps what the mod wrote and drops anything else; called by {@link readRecord} and {@link readHeldRecord}.
+ * Keeps what the mod wrote and drops anything else; called by {@link readHeldRecord}.
  *
  * @param stored - What `$.store.get` read back, which another version of the mod may have written.
  * @returns The {@link ExpandRecord} in it, or `undefined` for a shape this version does not know.
@@ -176,29 +176,17 @@ function parseRecord(stored: unknown): ExpandRecord {
 }
 
 /**
- * Reads what the mod last saved about Verbose output; called by the `session.start` hook of {@link register}.
- *
- * @param $ - The engine interface, for `$.store.get`.
- * @returns The {@link ExpandRecord} the store holds; rejects when the store cannot be read.
- * @example
- * await readRecord($) // the store holds expandedByMod: { foldedAt: 1_764_590_400_000 }
- * // => { foldedAt: 1_764_590_400_000 }
- */
-async function readRecord($: EngineInterface): Promise<ExpandRecord> {
-  return parseRecord(await $.store.get(EXPANDED_BY_MOD_KEY))
-}
-
-/**
  * Reads what the mod last saved about Verbose output and the version it stands at, so the write that follows lands only
- * while no other session has written since; called by {@link toggleExpand} and {@link undoExpand}.
+ * while no other session has written since; called by {@link readToggleContext}, {@link undoExpand} and the
+ * `session.start` hook of {@link register}.
  *
  * @param $ - The engine interface, for `$.store.get`.
- * @returns The {@link HeldRecord}; rejects when the store cannot be read.
+ * @returns The {@link HeldRecord}, its version always known; rejects when the store cannot be read.
  * @example
  * await readHeldRecord($) // nothing is recorded yet
  * // => { record: undefined, version: 0 }
  */
-async function readHeldRecord($: EngineInterface): Promise<HeldRecord> {
+async function readHeldRecord($: EngineInterface): Promise<HeldRecord & { version: number }> {
   const { value, version } = await $.store.get(EXPANDED_BY_MOD_KEY, { isVersioned: true })
   return { record: parseRecord(value), version }
 }
@@ -247,7 +235,8 @@ async function readIsSavedOnTrustingRecord($: EngineInterface, record: ExpandRec
 
 /**
  * Saves the record, but only while the key still stands at `version`, so the record of a session that wrote since is not
- * overwritten; called by {@link toggleExpand}, {@link recordFold}, {@link recordPersonsOn} and {@link restoreRecord}.
+ * overwritten; called by {@link toggleExpand}, {@link expandOnFirstLoad}, {@link recordFold}, {@link recordPersonsOn} and
+ * {@link restoreRecord}.
  *
  * @param $ - The engine interface, for `$.store.set`.
  * @param record - What to save.
@@ -291,7 +280,7 @@ async function restoreRecord($: EngineInterface, record: ExpandRecord, version: 
 
 /**
  * Saves that Verbose output has just been saved as off, which sessions that read the setting in the next
- * {@link SAVE_TRUST_MS} take over their own copy of the settings; called by {@link toggleExpand} and {@link undoExpand}.
+ * {@link SAVE_TRUST_MS} take over their own copy of the settings; called by {@link applyToggle} and {@link undoExpand}.
  *
  * @param $ - The engine interface, for `$.clock.now` and `$.store.set`.
  * @param version - What {@link readHeldRecord} read; a record another session saved since stays.
@@ -405,7 +394,7 @@ async function readToggleContext($: EngineInterface, isExpandedNow: boolean): Pr
 
 /**
  * Changes Verbose output once `/expand` has recorded what it needs, and settles the record after; called by
- * {@link toggleExpand}.
+ * {@link toggleExpand} and {@link expandOnFirstLoad}.
  *
  * @param $ - The engine interface.
  * @param shouldExpand - Whether `/expand` turns rows on.
@@ -501,6 +490,39 @@ async function toggleExpand($: EngineInterface): Promise<ToggleExpandResultText>
 }
 
 /**
+ * Turns always-expanded rows on as `/expand` does, and says so in the transcript; called by the `session.start` hook of
+ * {@link register} in the first interactive session that loads the mod, so installing it is enough to unfold the rows.
+ *
+ * It records `true` before it changes Verbose output, so turning the mod off folds the rows again. The record lands only
+ * while the store stands at the version the start read: a choice another session recorded since stays, and nothing changes.
+ *
+ * @param $ - The engine interface of the `session.start` hook.
+ * @param version - What {@link readHeldRecord} read as the session started, with nothing recorded.
+ * @returns Nothing; rejects, with nothing changed, when the store cannot be written. The transcript line says the rows are
+ *   on and how to fold them, or why they could not be turned on; another session's record since the start read says nothing.
+ * @example
+ * await expandOnFirstLoad($, 0) // nothing recorded, Verbose output off
+ * // => the transcript shows "Turned Verbose output on, so … Run /expand to fold them."
+ */
+async function expandOnFirstLoad($: EngineInterface, version: number): Promise<void> {
+  const recorded = await saveRecord($, true, version)
+  // Another session recorded since this start read the store: its choice stands
+  if (!recorded.isSet) return
+  const resultText = await applyToggle(
+    $,
+    true,
+    { held: { record: undefined, version }, isSavedOn: false, isPersonsFolded: false },
+    recorded,
+  )
+  // Turned on: tell the person what changed and how to fold it. Any other answer is the reason, on one line
+  $.ui.log(
+    resultText === 'Always expand: on. Tool output and thinking are shown in full, as ctrl+o shows them.'
+      ? 'Turned Verbose output on, so tool output and thinking are shown in full. Run /expand to fold them.'
+      : toLogReason(resultText),
+  )
+}
+
+/**
  * Waits for the settings to show Verbose output as off, which shows that Claude Code saved the fold; called by
  * {@link applyToggle} (`/expand` folding) and {@link undoExpand}.
  *
@@ -580,7 +602,8 @@ async function undoExpand($: EngineInterface): Promise<void> {
 
 /**
  * Makes an engine message fit one transcript line: control characters (a newline or an escape code in a parse error that
- * quotes the file) become spaces, and a long message is cut; called by {@link logUnreadableStore} and {@link logFoldFailure}.
+ * quotes the file) become spaces, and a long message is cut; called by {@link logUnreadableStore}, {@link logFoldFailure} and
+ * {@link expandOnFirstLoad}.
  *
  * @param reason - What the engine gave as the reason.
  * @returns The reason on one line, at most {@link MAX_LOGGED_REASON_CHARS} characters and an ellipsis.
@@ -630,7 +653,8 @@ function logFoldFailure($: EngineInterface, reason: string): void {
 }
 
 /**
- * Registers `/expand` and what undoes it; the engine calls it at load and on every reload.
+ * Registers `/expand`, the turn-on of the first interactive session, and what undoes them; the engine calls it at load and
+ * on every reload.
  *
  * @param on - Adds a hook beneath the engine's behaviour.
  * @returns Nothing; the hooks it adds are the mod.
@@ -649,9 +673,14 @@ export const register: Register = on => {
     // After the command: a store that cannot be read does not take `/expand` away. A session that starts while the
     // record is there, or whose rows are still unfolded after another session folded the setting (as after a reload of
     // the mod), draws its rows unfolded, and has to fold them itself when the mod is turned off
-    const record = await readRecord($)
-    const isRowOn = await readIsExpanded($).catch(() => false)
-    isUnfoldedHere = isUnfoldedByExpand(record, isRowOn)
+    const { record, version } = await readHeldRecord($)
+    // `undefined` when /config cannot be read, which says nothing about the rows
+    const isRowOn = await readIsExpanded($).catch(() => undefined)
+    isUnfoldedHere = isUnfoldedByExpand(record, isRowOn === true)
+    // Nothing recorded means `/expand` never ran and no /config choice was seen: the first session a person types in turns
+    // rows on, as installing the mod promises. Verbose output already on is the person's, and stays so; rows that cannot
+    // be read are not taken for folded
+    if (e.isInteractive && record === undefined && isRowOn === false) await expandOnFirstLoad($, version)
 
     return next(e)
   }).catch(($, e, next) => next(e))
