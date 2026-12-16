@@ -4723,7 +4723,7 @@ describe('register', () => {
     expect([setting.saved, setting.row]).toEqual([true, true])
     expect(store.record).toBe(true)
     expect(transcriptLines).toEqual([
-      'always-expand turned Verbose output on: tool output and thinking are shown in full. Run /expand to fold them.',
+      'Turned Verbose output on, so tool output and thinking are shown in full. Run /expand to fold them.',
     ])
   })
 

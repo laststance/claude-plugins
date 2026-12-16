@@ -25,7 +25,7 @@ From a shell:
 claude plugin install always-expand --marketplace laststance/claude-plugins
 ```
 
-Requires Claude Code 2.1.333 or later (tested with 2.1.333, 2.1.334 and 2.1.335). Earlier versions neither tell a mod that it is being turned off nor let it save a record only while no other session has saved one since.
+Requires Claude Code 2.1.333 or later (tested with 2.1.333, 2.1.334, 2.1.335 and 2.1.348). Earlier versions neither tell a mod that it is being turned off nor let it save a record only while no other session has saved one since.
 
 ## Usage
 

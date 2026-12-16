@@ -475,14 +475,14 @@ async function toggleExpand($: EngineInterface): Promise<ToggleExpandResultText>
  * @returns Nothing. The transcript line says the rows are on and how to fold them, or why they could not be turned on.
  * @example
  * await expandOnFirstLoad($) // nothing recorded, Verbose output off
- * // => the transcript shows "always-expand turned Verbose output on: … Run /expand to fold them."
+ * // => the transcript shows "Turned Verbose output on, so … Run /expand to fold them."
  */
 async function expandOnFirstLoad($: EngineInterface): Promise<void> {
   const resultText = await turnExpand($, true)
   // Turned on: tell the person what changed and how to fold it. Any other answer is the reason, on one line
   $.ui.log(
     resultText === 'Always expand: on. Tool output and thinking are shown in full, as ctrl+o shows them.'
-      ? 'always-expand turned Verbose output on: tool output and thinking are shown in full. Run /expand to fold them.'
+      ? 'Turned Verbose output on, so tool output and thinking are shown in full. Run /expand to fold them.'
       : toLogReason(resultText),
   )
 }
