@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import type { On } from 'claude-code'
+import type { On, SessionMessage } from 'claude-code'
 import type { Plugin } from 'claude-code/testing'
 
 // the test kit runs on a runtime with timers; Claude Code's types leave them out, as a mod has none of its own
@@ -1707,4 +1707,280 @@ test('a folded grouped row that only fits the main screen when its wrapped outpu
   expect(texts.map(t => t.text)).toContain('x'.repeat(70))
   expect(texts).not.toContainEqual({ text: 'x'.repeat(70), color: OUTPUT_RED })
   for (const handle of [row, collapsed]) await handle.unmount()
+})
+
+// ---- the Command row: Claude Code's layout, the wait for its colours, and its dot (#57) ----
+
+// Value: protects=the Command row's tree: one row of the dot, `Bash` and a column holding a wrapping Text per command line, the first opening the bracket and the last closing it;
+//   fails_when=a line's Text holds the prefix again (the dot and `Bash`, or an indent standing in for them); no_claim=the kit does not wrap text: where a terminal wraps a line is checked live, against Claude Code's own drawing (#57)
+test('a long command line wraps under the bracket: its lines sit in a column beside the dot and Bash', async ($, on) => {
+  // Arrange: the 106-character loop of issue #57's second screen, which wraps in 80 columns, and one line after it
+  standInForClaudeCode(on)
+  const command = 'for p in a b c; do echo "================== $p"; curl -s "https://example.com/docs/$p.md" | head -90; done\necho fetched'
+
+  // Act
+  const row = await $.ui.mount({ ...commandRow('call-layout', command), viewport: { columns: 80, rows: 24, isFullscreen: false } })
+  await row.redraw()
+
+  // Assert: a row Box of the dot, `Bash` and a column Box, whose Texts are the command's lines with nothing before them
+  const boxes = await row.findAll({ type: 'Box' })
+  expect(boxes.map(box => box.props.flexDirection)).toEqual(['column', 'row', 'column'])
+  expect(boxes[1]?.children).toMatchObject([{ type: 'Text', children: ['⏺ '] }, { type: 'Text', children: ['Bash'] }, { type: 'Box', props: { flexDirection: 'column' } }])
+  const lines = (await row.findAll({ type: 'Text' })).filter(text => text.props.wrap === 'wrap').map(text => text.text)
+  expect(lines).toEqual(['(for p in a b c; do echo "================== $p"; curl -s "https://example.com/docs/$p.md" | head -90; done', 'echo fetched)'])
+  await row.unmount()
+})
+
+// Value: protects=the hook does not answer next(e) while the worker answers within the row's 1.5 s wait, so Claude Code never paints a plain row the main screen cannot take back;
+//   fails_when=the hook answers before the colours; no_claim=the kit's worker (40 ms) and clock (a wait that never ends) stand in for node and time
+test('a Bash row is not handed to Claude Code while its colours are made: its first answer is the coloured row', async ($, on) => {
+  // Arrange: the worker takes a real 40 ms and the row's wait never ends on its own, so only the colours can end it
+  const rowsDrawnByClaudeCode: string[] = []
+  const waits: number[] = []
+  on('ui.render', ($, e) => {
+    if (e.component === 'ToolUse') rowsDrawnByClaudeCode.push(e.props.tool_use_id)
+    const { Text } = $.ui.resolve(e)
+
+    return <Text>{CLAUDE_CODE_DRAWS}</Text>
+  })
+  on('process.run', async (_, e) => {
+    await new Promise(resolve => setTimeout(() => resolve(undefined), 40))
+    const asked = JSON.parse(String(e.init?.stdin ?? '{}')) as Record<string, unknown>
+    const lines = [[{ t: String(asked.command ?? ''), fg: '#ff0000', b: false, i: false, u: false }]]
+
+    return { value: { exitCode: 0, stdout: JSON.stringify({ editor: 'test', theme: 'test', lines }), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  on('clock.sleep', (_, e) => {
+    waits.push(e.ms)
+
+    return new Promise<never>(() => {})
+  })
+
+  // Act
+  const row = await $.ui.mount({ ...commandRow('call-wait-first', 'cat notes.md'), viewport: { columns: 80, rows: 24, isFullscreen: false } })
+
+  // Assert: Claude Code was never asked for the row, which waited (1.5 s at most) and came back coloured
+  expect(rowsDrawnByClaudeCode).toEqual([])
+  expect(waits).toEqual([1500])
+  expect(await textsOf(row)).toContainEqual({ text: 'cat notes.md', color: COMMAND_RED })
+  await row.unmount()
+})
+
+// Value: protects=a 3-line command on an 80×24 main screen is Claude Code's after a wait of 1.5 s, and the mod's, coloured, once its colours are back, as it fits the screen;
+//   fails_when=the row stays plain for good, or the hook asks Claude Code without waiting first; no_claim=the kit's worker (held) and clock (the 1.5 s pass at once) stand in for node and time
+test('a Bash row whose colours take longer than 1.5 s is Claude Code\'s, and is coloured on the next ask when it fits the screen', async ($, on) => {
+  // Arrange: the worker is held until the test lets it go, the row's 1.5 s pass at once, and the colours kept ask for a redraw
+  const waits: number[] = []
+  const held: Array<() => void> = []
+  let onColoursKept: () => void = () => {}
+  const coloursKept = new Promise<void>(resolve => (onColoursKept = resolve))
+  on('ui.render', ($, e) => {
+    const { Text } = $.ui.resolve(e)
+
+    return <Text>{CLAUDE_CODE_DRAWS}</Text>
+  })
+  on('process.run', async (_, e) => {
+    const asked = JSON.parse(String(e.init?.stdin ?? '{}')) as Record<string, unknown>
+    await new Promise<void>(resolve => held.push(resolve))
+    const lines = String(asked.command ?? '').split('\n').map(t => (t === '' ? [] : [{ t, fg: '#ff0000', b: false, i: false, u: false }]))
+
+    return { value: { exitCode: 0, stdout: JSON.stringify({ editor: 'test', theme: 'test', lines }), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  on('clock.sleep', (_, e) => {
+    waits.push(e.ms)
+
+    return { value: undefined }
+  })
+  on('ui.invalidate', (_, e, next) => {
+    onColoursKept()
+
+    return next(e)
+  })
+  const row = await $.ui.mount({ ...commandRow('call-late-short', 'cd /tmp/site &&\n  ls -l &&\n  cat notes.md'), viewport: { columns: 80, rows: 24, isFullscreen: false } })
+  const beforeColours = (await textsOf(row)).map(t => t.text)
+
+  // Act: the worker answers, and the row is asked again
+  while (held.length > 0) held.shift()?.()
+  await coloursKept
+  await row.redraw()
+
+  // Assert: one wait of 1.5 s, Claude Code's row while the colours were out, then the mod's coloured one
+  expect(waits).toEqual([1500])
+  expect(beforeColours).toEqual([CLAUDE_CODE_DRAWS])
+  expect(await textsOf(row)).toContainEqual({ text: '  cat notes.md', color: COMMAND_RED })
+  await row.unmount()
+})
+
+// Value: protects=a 40-line command Claude Code drew on an 80×24 main screen while its colours were out stays as drawn once they are back, and the same command in fullscreen is redrawn in colour;
+//   fails_when=a tall row is redrawn on the main screen, leaving the scrolled-off rows of Claude Code's drawing above the mod's; no_claim=the row count is wrappedRows' estimate, not the terminal's
+test('a Bash row whose colours take longer than 1.5 s stays as Claude Code drew it when it is taller than the main screen, and is coloured in fullscreen', async ($, on) => {
+  // Arrange: the worker is held until the test lets it go and the rows' 1.5 s pass at once; a 40-line command drawn on an
+  // 80×24 main screen and on an 80×24 fullscreen one, which redraws all of itself
+  const held: Array<() => void> = []
+  let onColoursKept: () => void = () => {}
+  const coloursKept = new Promise<void>(resolve => (onColoursKept = resolve))
+  on('ui.render', ($, e) => {
+    const { Text } = $.ui.resolve(e)
+
+    return <Text>{CLAUDE_CODE_DRAWS}</Text>
+  })
+  on('process.run', async (_, e) => {
+    const asked = JSON.parse(String(e.init?.stdin ?? '{}')) as Record<string, unknown>
+    await new Promise<void>(resolve => held.push(resolve))
+    const lines = String(asked.command ?? '').split('\n').map(t => (t === '' ? [] : [{ t, fg: '#ff0000', b: false, i: false, u: false }]))
+
+    return { value: { exitCode: 0, stdout: JSON.stringify({ editor: 'test', theme: 'test', lines }), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  on('clock.sleep', () => ({ value: undefined }))
+  on('ui.invalidate', (_, e, next) => {
+    onColoursKept()
+
+    return next(e)
+  })
+  const command = Array.from({ length: 40 }, (_, n) => `echo step ${n}`).join('\n')
+  const onMainScreen = await $.ui.mount({ ...commandRow('call-late-tall', command), viewport: { columns: 80, rows: 24, isFullscreen: false } })
+  const inFullscreen = await $.ui.mount({ ...commandRow('call-late-tall-fullscreen', command), viewport: { columns: 80, rows: 24, isFullscreen: true } })
+
+  // Act: the worker answers, and both rows are asked again
+  while (held.length > 0) held.shift()?.()
+  await coloursKept
+  await onMainScreen.redraw()
+  await inFullscreen.redraw()
+
+  // Assert
+  expect((await textsOf(onMainScreen)).map(t => t.text)).toEqual([CLAUDE_CODE_DRAWS])
+  expect(await textsOf(inFullscreen)).toContainEqual({ text: 'echo step 39', color: COMMAND_RED })
+  for (const handle of [inFullscreen, onMainScreen]) await handle.unmount()
+})
+
+// Value: protects=a 40-line grouped command on an 80×24 main screen is drawn coloured, because the hook waits for its command's colours before it draws the grouped row;
+//   fails_when=the wait sits after the groupedRow branch, so the row is first drawn plain and kept plain as too tall; no_claim=the kit's worker (40 ms) and clock (a wait that never ends) stand in for node and time
+test('a grouped Bash row waits for its command\'s colours too', async ($, on) => {
+  // Arrange: the worker takes a real 40 ms and the row's wait never ends on its own; a group Claude Code expanded on an
+  // 80×24 main screen, whose call runs a 40-line command
+  const rowsDrawnByClaudeCode: string[] = []
+  on('ui.render', ($, e) => {
+    if (e.component === 'ToolUse') rowsDrawnByClaudeCode.push(e.props.tool_use_id)
+    const { Text } = $.ui.resolve(e)
+
+    return <Text>{CLAUDE_CODE_DRAWS}</Text>
+  })
+  on('process.run', async (_, e) => {
+    await new Promise(resolve => setTimeout(() => resolve(undefined), 40))
+    const asked = JSON.parse(String(e.init?.stdin ?? '{}')) as Record<string, unknown>
+    const lines = String(asked.command ?? '').split('\n').map(t => (t === '' ? [] : [{ t, fg: '#ff0000', b: false, i: false, u: false }]))
+
+    return { value: { exitCode: 0, stdout: JSON.stringify({ editor: 'test', theme: 'test', lines }), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  on('clock.sleep', () => new Promise<never>(() => {}))
+  const shortScreen = { columns: 80, rows: 24, isFullscreen: false }
+  const expanded = await $.ui.mount(group('group-wait', ['grouped-wait'], true, shortScreen))
+  const command = Array.from({ length: 40 }, (_, n) => `echo step ${n}`).join('\n')
+
+  // Act
+  const row = await $.ui.mount(rowWithResult('grouped-wait', command, undefined, shortScreen, { isRunning: true }))
+
+  // Assert: the row is the mod's from its first drawing, its first and last lines in the command's colour
+  const texts = await textsOf(row)
+  expect(rowsDrawnByClaudeCode).toEqual([])
+  expect(texts).toContainEqual({ text: 'echo step 0', color: COMMAND_RED })
+  expect(texts).toContainEqual({ text: 'echo step 39', color: COMMAND_RED })
+  for (const handle of [row, expanded]) await handle.unmount()
+})
+
+// Value: protects=the hook answers next(e) at once, asking for no wait, for a call of a resumed conversation whose colours are not back (Claude Code drew it before the mod was loaded);
+//   fails_when=a resumed transcript waits 1.5 s per row; no_claim=none beyond protects
+test('a resumed call\'s row is not waited for', async ($, on) => {
+  // Arrange: a resumed conversation holding one Bash call, whose command the session start sends to a worker held until
+  // the test lets it go
+  const rowsDrawnByClaudeCode: string[] = []
+  const waits: number[] = []
+  const held: Array<() => void> = []
+  let onWorkerAsked: () => void = () => {}
+  const workerAsked = new Promise<void>(resolve => (onWorkerAsked = resolve))
+  let onColoursKept: () => void = () => {}
+  const coloursKept = new Promise<void>(resolve => (onColoursKept = resolve))
+  const conversation: SessionMessage[] = [
+    {
+      role: 'assistant',
+      text: '',
+      toolUses: [{ tool_use_id: 'call-resumed-wait', tool: 'Bash', input: { command: 'echo resumed' }, result: { stdout: 'resumed\n', stderr: '', interrupted: false, isImage: false }, text: 'resumed\n' }],
+    },
+  ]
+  on('ui.render', ($, e) => {
+    if (e.component === 'ToolUse') rowsDrawnByClaudeCode.push(e.props.tool_use_id)
+    const { Text } = $.ui.resolve(e)
+
+    return <Text>{CLAUDE_CODE_DRAWS}</Text>
+  })
+  on('process.run', async (_, e) => {
+    const asked = JSON.parse(String(e.init?.stdin ?? '{}')) as Record<string, unknown>
+    onWorkerAsked()
+    await new Promise<void>(resolve => held.push(resolve))
+    const lines = [[{ t: String(asked.command ?? ''), fg: '#ff0000', b: false, i: false, u: false }]]
+
+    return { value: { exitCode: 0, stdout: JSON.stringify({ editor: 'test', theme: 'test', lines }), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  on('clock.sleep', (_, e) => {
+    waits.push(e.ms)
+
+    return { value: undefined }
+  })
+  on('ui.invalidate', (_, e, next) => {
+    onColoursKept()
+
+    return next(e)
+  })
+  on('session.messages', () => ({ value: conversation }))
+  on('tool.register', (_, e) => ({ value: { tool: e.name } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: '/Users/me/project', surface: 'terminal', isInteractive: true })
+  await workerAsked
+
+  // Act
+  const row = await $.ui.mount({ ...commandRow('call-resumed-wait', 'echo resumed'), viewport: { columns: 80, rows: 24, isFullscreen: false } })
+
+  // Assert: Claude Code drew the row at once, and no wait was asked
+  expect(rowsDrawnByClaudeCode).toEqual(['call-resumed-wait'])
+  expect(waits).toEqual([])
+  // the worker answers, so no worker slot stays taken for the tests after this one
+  while (held.length > 0) held.shift()?.()
+  await coloursKept
+  await row.unmount()
+})
+
+// Value: protects=the dot of a standalone and of a grouped row follows the call's result and its errors, not isRunning; fails_when=a call with no result has a green dot;
+//   no_claim=the theme's actual colours (the kit hands the colour names through)
+test('the dot is dim until the call has a result, then green, and red for an error or an interrupt', async ($, on) => {
+  // Arrange: a call that is not running and has no result, alone and in a group
+  standInForClaudeCode(on)
+  const collapsed = await $.ui.mount(group('group-dot', ['grouped-dot'], false))
+  const alone = rowWithResult('alone-dot', 'cat dot.md', undefined)
+  const inGroup = rowWithResult('grouped-dot', 'cat dot.md', undefined)
+  const aloneRow = await $.ui.mount(alone)
+  const groupedRowDrawing = await $.ui.mount(inGroup)
+
+  // Act: each row is drawn without a result, then with one; the standalone one also as errored and as interrupted
+  await aloneRow.redraw()
+  const aloneWithoutResult = await textsOf(aloneRow)
+  await aloneRow.redraw({ ...alone.props, output: stdoutOf('# Dot\n') })
+  const aloneWithResult = await textsOf(aloneRow)
+  await aloneRow.redraw({ ...alone.props, isErrored: true, output: 'cat: dot.md: No such file or directory' })
+  const aloneErrored = await textsOf(aloneRow)
+  await aloneRow.redraw({ ...alone.props, isInterrupted: true })
+  const aloneInterrupted = await textsOf(aloneRow)
+  await groupedRowDrawing.redraw()
+  const groupedWithoutResult = await textsOf(groupedRowDrawing)
+  await groupedRowDrawing.redraw({ ...inGroup.props, output: stdoutOf('# Dot\n') })
+  await groupedRowDrawing.redraw({ ...inGroup.props, output: stdoutOf('# Dot\n') })
+  const groupedWithResult = await textsOf(groupedRowDrawing)
+
+  // Assert
+  expect(aloneWithoutResult).toContainEqual({ text: '⏺ ', color: 'inactive' })
+  expect(aloneWithResult).toContainEqual({ text: '⏺ ', color: 'success' })
+  expect(aloneErrored).toContainEqual({ text: '⏺ ', color: 'error' })
+  expect(aloneInterrupted).toContainEqual({ text: '⏺ ', color: 'error' })
+  expect(groupedWithoutResult).toContainEqual({ text: '⏺ ', color: 'inactive' })
+  expect(groupedWithResult).toContainEqual({ text: '⏺ ', color: 'success' })
+  for (const handle of [groupedRowDrawing, aloneRow, collapsed]) await handle.unmount()
 })
