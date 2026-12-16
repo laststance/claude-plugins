@@ -6,6 +6,7 @@ Add a line here in the same pull request that bumps a version in `plugin.json`.
 
 ## always-expand
 
+- **0.1.4** (2026-12-16): always-expand 0.1.4: installing the mod turns always-expanded rows on in the first interactive session (#55)
 - **0.1.3** (2026-12-03): always-expand 0.1.3: /expand and turning the mod off say when Verbose output could not be folded (#42)
 - **0.1.2** (2026-12-03): always-expand 0.1.2: sessions acting at the same moment keep each other's record (#35)
 - **0.1.1** (2026-12-03): Turning off always-expand now folds the rows it unfolded (#22)
