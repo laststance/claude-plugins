@@ -1,4 +1,4 @@
-import type { EngineInterface, Register, SessionMessage } from 'claude-code'
+import type { EngineInterface, Register, RenderElement, SessionMessage } from 'claude-code'
 
 import { hasColour, planOutput, type OutputPlan } from '../outputs.mjs'
 
@@ -99,6 +99,9 @@ const WARM_CALLS = 12
 // Claude Code's own fold of a collapsed result: rows shown, and the columns its indent takes from the width
 const FOLD_ROWS = 3
 const FOLD_INDENT = 10
+// What Claude Code draws in front of a result's first row: two spaces, `⎿`, a space and a no-break space (seen on 2.1.351,
+// in its own Bash and MCP rows). The mod draws the same characters, so a text capture of its row equals Claude Code's
+const RESULT_MARKER = '  ⎿ \u00a0'
 // What a Command row draws around each command line's runs (the line's Text, and at most a `(` and a `)` Text with their
 // texts), and the cells `⏺ Bash` takes before the column of lines: every line, and every row a long one wraps into,
 // starts after them
@@ -131,12 +134,18 @@ const colouredRows = new Map<string, true>()
 // calls whose expanded Output block Claude Code drew first and the main screen cannot redraw whole (see
 // isTooTallToRedraw): the block stays as Claude Code drew it while expanded
 const keptAsDrawn = new Map<string, true>()
-// standalone Command rows Claude Code drew on the main screen because their colours were not back (the wait ran out, or
-// a resumed call), by call: once the colours are back, such a row is drawn in colour only if the screen can redraw it whole
+// standalone Command rows and MCP rows Claude Code drew on the main screen because their colours were not back (the wait
+// ran out, or a resumed call), by call: once the colours are back, such a row is drawn in colour only if the screen can
+// redraw it whole
 const drawnPlain = new Map<string, true>()
-// standalone Command rows Claude Code drew that the main screen could not redraw whole once their colours were back
-// (see isCommandTooTallToRedraw), by call: each stays as Claude Code drew it there for good
+// standalone Command rows and MCP rows Claude Code drew that the main screen could not redraw whole once their colours were
+// back (see isCommandTooTallToRedraw and isMcpRowTooTallToRedraw), by call: each stays as Claude Code drew it there for good
 const rowsKeptAsDrawn = new Map<string, true>()
+// MCP calls whose row was asked for while `props.output` was still undefined (the call ran), by call: the result that comes
+// later waits for its colours, as a Command row does, because Claude Code paints nothing of the row's new state until the
+// hook answers. A row first asked with its result (a resumed session) was painted before the mod could answer, and is not
+// waited for
+const askedBeforeResult = new Map<string, true>()
 // calls read from a resumed conversation at session start: Claude Code drew their rows before this mod was loaded (ADR 0004),
 // so colours that are ready when a drawing first asks for one still come after a drawing the screen may not be able to redo
 const resumedCalls = new Map<string, true>()
@@ -165,8 +174,8 @@ const commands = new Map<string, string>()
 const payloads = new Map<string, { head: string; payload: OutputPayload | null }>()
 // calls whose Output block was drawn before their command was known (a resumed session draws results first)
 const waitingForCommand = new Map<string, true>()
-// Bash calls drawn as rows of a group on the terminal's main screen, by call: true when Claude Code drew the group
-// collapsed and this mod unfolded it (the row folds its command and output), false when Claude Code expanded it
+// Bash calls and MCP calls drawn as rows of a group on the terminal's main screen, by call: true when Claude Code drew the
+// group collapsed and this mod unfolded it (the row folds its command and output), false when Claude Code expanded it
 // (ctrl+o, verbose). A grouped row draws its result itself; no ToolResult is drawn for it
 const grouped = new Map<string, boolean>()
 // expanded Bash rows with a result that were answered before any group named them: a group that names one later asks
@@ -941,7 +950,7 @@ const renderRuns = (Text: any, runs: Run[], strength: number, scope: string, dim
  */
 const drawOutput = (Box: any, Text: any, rows: Run[][], hidden: number, scope: string) => (
   <Box flexDirection="row">
-    <Text dimColor>{'  ⎿  '}</Text>
+    <Text dimColor>{RESULT_MARKER}</Text>
     <Box flexDirection="column">
       {rows.map(runs => (
         <Text wrap="wrap" hover={{ scope }}>{renderRuns(Text, runs, options.outputStrength, scope, false)}</Text>
@@ -1020,6 +1029,22 @@ type DrawnOn = { surface: string; viewport?: { columns: number; rows: number; is
 const isMainScreen = (e: DrawnOn) => e.surface === 'terminal' && e.viewport?.isFullscreen === false
 
 /**
+ * Whether a tool is an MCP tool whose row this mod may draw: any tool of an MCP server except `show_code`, the one this
+ * mod registers and draws itself.
+ *
+ * Called by the `ToolGroup` hook to record a group's MCP calls beside its Bash calls, by the `ToolResult` hook to let a
+ * call that gets a result block of its own go, and by the `ToolUse` hook to draw the row.
+ *
+ * @param tool - The tool's name as Claude Code gives it.
+ * @returns true for `mcp__<server>__<tool>` other than {@link SHOW_CODE}
+ * @example
+ * isMcpTool('mcp__notes__read_note') // => true
+ * isMcpTool('mcp__syntax-highlight__show_code') // => false
+ * isMcpTool('Bash') // => false
+ */
+const isMcpTool = (tool: string) => tool.startsWith('mcp__') && tool !== SHOW_CODE
+
+/**
  * Whether an expanded Command row and the prompt below it take more rows than the screen has, so the terminal's main
  * screen could not redraw the row whole.
  *
@@ -1041,6 +1066,28 @@ const isCommandTooTallToRedraw = (command: string, isExpanded: boolean, viewport
   if (!isExpanded || viewport === undefined) return false
   const width = Math.max(viewport.columns - COMMAND_INDENT, 10)
   return 1 + wrappedRows(`(${command})`.split('\n'), width, viewport.rows) + PROMPT_ROWS > viewport.rows
+}
+
+/**
+ * Whether an MCP row with the text it shows, and the prompt below it, take more rows than the screen has, so the
+ * terminal's main screen could not redraw the row whole.
+ *
+ * The reason is the one {@link isCommandTooTallToRedraw} gives: rows that scrolled off the main screen cannot be rewritten,
+ * so a row Claude Code drew first and then redrawn in colour would leave the scrolled-off rows of the first drawing above
+ * the new one. The row is counted as Claude Code lays it out: the blank row above it, its title, every line of the text
+ * (blank ones too) wrapped in the width the `⎿` leaves, and the prompt below. Called by {@link mcpRow} for a row Claude
+ * Code painted before the mod could answer.
+ *
+ * @param text - The MCP result's text, whole and untrimmed.
+ * @param viewport - The render event's screen size.
+ * @returns true when the row and the prompt below it pass the screen's height
+ * @example
+ * isMcpRowTooTallToRedraw(fortyLines, { columns: 80, rows: 24 }) // => true
+ * isMcpRowTooTallToRedraw('## Status\n- item\n', { columns: 80, rows: 24 }) // => false
+ */
+const isMcpRowTooTallToRedraw = (text: string, viewport: { columns: number; rows: number }) => {
+  const width = Math.max(viewport.columns - FOLD_INDENT, 10)
+  return 2 + wrappedRows(text.split('\n'), width, viewport.rows) + PROMPT_ROWS > viewport.rows
 }
 
 /**
@@ -1180,6 +1227,113 @@ const groupedRow = ($: EngineInterface, e: GroupedRowEvent, elements: { Box: any
   )
 }
 
+/**
+ * The text of an MCP result that is one text block, or null for any other result.
+ *
+ * Claude Code hands an MCP call's result to its row as `[{ type: 'text', text }]` (seen on 2.1.350). A result of several
+ * blocks (each drawn behind a `⎿` of its own), of none, or of a block that is not text is Claude Code's to draw. Called by
+ * {@link mcpRow}.
+ *
+ * @param output - The row's `props.output`, which is whatever Claude Code stored for the call.
+ * @returns the block's text, untrimmed; null unless `output` is an array of exactly one text block
+ * @example
+ * onlyTextOf([{ type: 'text', text: '## Status\n- item\n' }]) // => '## Status\n- item\n'
+ * onlyTextOf([{ type: 'text', text: 'a' }, { type: 'text', text: 'b' }]) // => null
+ * onlyTextOf([{ type: 'image', data: '…' }]) // => null
+ */
+const onlyTextOf = (output: unknown) => {
+  if (!Array.isArray(output) || output.length !== 1) return null
+  const block: unknown = output[0]
+  // a block with no `type: 'text'` or no string `text` is not text
+  if (typeof block !== 'object' || block === null || !('type' in block) || block.type !== 'text' || !('text' in block) || typeof block.text !== 'string') return null
+  return block.text
+}
+
+/** The part of a `ToolUse` render event {@link mcpRow} reads. */
+type McpRowEvent = DrawnOn & { props: { tool_use_id: string; isRunning: boolean; isErrored: boolean; isInterrupted: boolean; output?: unknown } }
+
+/**
+ * Draws the row of an MCP call whose result is Markdown: Claude Code's title row, and the result's Output block under it,
+ * coloured.
+ *
+ * Claude Code draws an MCP result plain, and the row's title (`notes - read_note (MCP)(input)`, with the tool's display
+ * name) is not for a mod to draw, so the row is asked for with its result taken out: Claude Code then draws the title alone.
+ * A group's rows draw their result inline and Claude Code raises no `ToolResult` for them, so only a row of a group Claude
+ * Code expanded on the main screen is drawn here. The text is not trimmed: Claude Code draws every line of it, blank lines
+ * at its start and end too. Everything that can refuse the row is checked first and the title is asked for last: a hook
+ * that fails after Claude Code answered leaves that answer standing, and here it is the row without its result. A row
+ * seen running waits for its colours (at most {@link ROW_WAIT_MS}, as a Command row does); one first asked with its result
+ * does not. A row that Claude Code painted first is coloured only when the main screen can redraw it whole.
+ * Called by the `ToolUse` hook for a call of an MCP tool.
+ *
+ * @param $ - The engine interface, to start the colours and wait for them.
+ * @param e - The row's render event.
+ * @param elements - The surface's Box and Text elements.
+ * @param askForTitle - Asks Claude Code for the row with `output` taken out, which draws the title row alone.
+ * @returns the row's tree, or null when Claude Code should draw the whole row:
+ * - off the main screen, or outside a group Claude Code expanded (one this mod unfolded, with Verbose output off, or none)
+ * - a call that runs, errored or was interrupted
+ * - a result that is not one text block, a text a drawn Text refuses (an ANSI colour's ESC), or a text that is not
+ *   Markdown (JSON stays Claude Code's, which re-indents it)
+ * - colours that are not back, failed or left nothing coloured, or a row that Claude Code painted first and the screen
+ *   cannot redraw whole
+ * - a row past the bounds of one tree
+ * @example
+ * await mcpRow($, e, $.ui.resolve(e), () => next({ ...e, props: propsWithoutOutput })) // => the title, then the note's Output block
+ */
+const mcpRow = async ($: EngineInterface, e: McpRowEvent, elements: { Box: any; Text: any }, askForTitle: () => Promise<RenderElement>) => {
+  const id = e.props.tool_use_id
+  // the call runs: Claude Code paints this row now, and the result that comes next waits for its colours
+  if (e.props.output === undefined) remember(askedBeforeResult, id, true, MAX_CALLS)
+  // a group's rows draw their result inline on the terminal's main screen only (see isMainScreen)
+  if (!isMainScreen(e) || e.viewport === undefined) return null
+  // a group this mod unfolded (Verbose output off), or none, keeps the MCP rows as Claude Code draws them
+  if (grouped.get(id) !== false) return null
+  if (e.props.isRunning || e.props.isErrored || e.props.isInterrupted) return null
+  const text = onlyTextOf(e.props.output)
+  // a tree holding a character Text refuses is refused, and the title, asked for first, would stand alone without the result
+  if (text === null || REFUSED_IN_TEXT.test(text)) return null
+  const { head, rest } = capOutput(text)
+  const payload = outputPayload(id, head)
+  // only Markdown is drawn: JSON stays Claude Code's, and a text with nothing to colour has no payload (a blank text is no
+  // Markdown either)
+  if (payload === null || payload.plan.language !== 'md') return null
+
+  let colours = coloursOf(payload)
+  // colours still to come: a row seen running waits for them, since Claude Code paints nothing of its new state meanwhile;
+  // any other row was painted before the mod could answer, so its colours are started and it is Claude Code's for now
+  if (colours === undefined || colours === 'pending') {
+    if (askedBeforeResult.has(id)) colours = await coloursInTime($, payload)
+    else if (colours === undefined) void highlight($, payload)
+  }
+  // no colours to draw: Claude Code draws the row, and once they are back it is coloured only if the screen can redraw it
+  // whole
+  if (typeof colours !== 'object') {
+    if (colours === undefined || colours === 'pending') remember(drawnPlain, id, true, MAX_CALLS)
+    return null
+  }
+  // a row Claude Code painted first (the wait ran out, or its first ask came with its result) stays as drawn, for good,
+  // when the screen cannot redraw it whole; any other row is drawn in colour from the start
+  if (drawnPlain.delete(id) && isMcpRowTooTallToRedraw(text, e.viewport)) remember(rowsKeptAsDrawn, id, true, MAX_CALLS)
+  if (rowsKeptAsDrawn.has(id)) return null
+
+  const rows = [...colours.lines, ...plainRows(rest)]
+  // a tree past the engine's bound on nodes is refused, and one past its characters is cut: Claude Code draws the row
+  if (drawnNodes(rows) > MAX_DRAWN_NODES || drawnCharacters(rows) > MAX_DRAWN_CHARACTERS) return null
+
+  const { Box, Text } = elements
+  const block = drawOutput(Box, Text, rows, 0, scopeOf('out:', id))
+  // last of all: nothing that can fail runs after Claude Code has answered
+  const title = await askForTitle()
+
+  return (
+    <Box flexDirection="column">
+      {title}
+      {block}
+    </Box>
+  )
+}
+
 export const register: Register = (on, userOptions) => {
   options = { ...options, ...(userOptions as Partial<Options>) }
   // each load counts worker failures afresh and may tell the user once: a count or a notice left by an earlier load of the
@@ -1240,14 +1394,16 @@ export const register: Register = (on, userOptions) => {
 
   // a group of calls draws one collapsed line ("Running ..."), where Bash commands would stay unhighlighted: unfold it
   // into its own ToolUse rows (drawn below) whenever it holds a Bash call. Its Bash calls are recorded first, with
-  // whether Claude Code drew the group collapsed, so each row draws its own result, folded or not (see groupedRow)
+  // whether Claude Code drew the group collapsed, so each row draws its own result, folded or not (see groupedRow). Its
+  // MCP calls are recorded the same way, for the rows that colour a Markdown result (see mcpRow), but a group of MCP
+  // calls alone is left as Claude Code draws it
   on('ui.render', { component: 'ToolGroup' }, async ($, e, next) => {
     if (isMainScreen(e)) {
       const isFolded = !e.props.isExpanded
       const redrawn: string[] = []
       for (const call of e.props.calls) {
         const id = call.tool_use_id
-        if (call.tool !== 'Bash' || typeof id !== 'string') continue
+        if (!(call.tool === 'Bash' || isMcpTool(call.tool)) || typeof id !== 'string') continue
         const before = grouped.get(id)
         if (before === isFolded) continue
         remember(grouped, id, isFolded, MAX_CALLS)
@@ -1261,14 +1417,17 @@ export const register: Register = (on, userOptions) => {
   }).catch(($, e, next) => next(e))
 
   // a Bash call's Output block, drawn as Claude Code draws it (the ⎿ indent, the fold) with its text coloured, and
-  // Claude Code's own sibling rows (the cwd notice, stderr, an edit diff, images) drawn by Claude Code beneath it
+  // Claude Code's own sibling rows (the cwd notice, stderr, an edit diff, images) drawn by Claude Code beneath it. The
+  // result of an MCP call is Claude Code's always; this hook only takes such a call out of `grouped`
   on('ui.render', { component: 'ToolResult' }, async ($, e, next) => {
-    if (e.props.tool !== 'Bash') return next(e)
+    const isMcp = isMcpTool(e.props.tool)
+    if (e.props.tool !== 'Bash' && !isMcp) return next(e)
     const id = e.props.tool_use_id
     // a result drawn on its own belongs to a standalone row: a call recorded as a grouped row is one no longer, and its
     // row is drawn again without the output this block now shows
     if (isMainScreen(e) && grouped.delete(id)) askRegroupRedraw($, [id])
-    if (e.props.isErrored) return next(e)
+    // an MCP result Claude Code draws in a block of its own stays Claude Code's: the row no longer draws it too
+    if (isMcp || e.props.isErrored) return next(e)
     const result = colourableResult(e.props.output)
     if (result === null) return next(e)
     const isExpanded = e.props.isExpanded === true
@@ -1325,6 +1484,12 @@ export const register: Register = (on, userOptions) => {
   }).catch(($, e, next) => next(e))
 
   on('ui.render', { component: 'ToolUse' }, async ($, e, next) => {
+    // an MCP call's row: Markdown in its result is drawn coloured under Claude Code's title row, any other row is Claude
+    // Code's. The title is the row asked for with its result taken out
+    if (isMcpTool(e.props.tool)) {
+      const { output: _output, ...propsWithoutOutput } = e.props
+      return (await mcpRow($, e, $.ui.resolve(e), () => next({ ...e, props: propsWithoutOutput }))) ?? next(e)
+    }
     const input = e.props.input as { command?: unknown; code?: unknown; language?: unknown; title?: unknown } | null
     const isShow = e.props.tool === SHOW_CODE
     const isBash = e.props.tool === 'Bash'
