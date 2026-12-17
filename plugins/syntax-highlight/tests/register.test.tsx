@@ -4,6 +4,7 @@ import type { Plugin } from 'claude-code/testing'
 
 // the test kit runs on a runtime with timers; Claude Code's types leave them out, as a mod has none of its own
 declare function setTimeout(callback: () => void, ms: number): unknown
+declare function clearTimeout(handle: unknown): void
 
 const PLUGIN = 'syntax-highlight'
 // the tool the mod registers for Claude to show a snippet, as Claude Code names it
@@ -1984,4 +1985,441 @@ test('the dot is dim until the call has a result, then green, and red for an err
   expect(groupedWithoutResult).toContainEqual({ text: '⏺ ', color: 'inactive' })
   expect(groupedWithResult).toContainEqual({ text: '⏺ ', color: 'success' })
   for (const handle of [groupedRowDrawing, aloneRow, collapsed]) await handle.unmount()
+})
+
+// ---- MCP rows: the Markdown an MCP tool returns is drawn under Claude Code's title row (#57) ----
+
+// the tool of tests/fixtures/mcp-notes.mjs that returns a Markdown note, as Claude Code names it
+const READ_NOTE = 'mcp__notes__read_note'
+// what Claude Code draws for an MCP row asked for without its result: its title row alone (the kit's stand-in for it)
+const MCP_TITLE = 'notes - read_note (MCP)()'
+// a Markdown note as an MCP call's result: one text block
+const NOTE_RESULT = [{ type: 'text', text: '# Notes\n\n## Status\n- **In Design**\n' }]
+// the main screen of a terminal 24 rows tall: a row of 40 lines passes its height
+const SHORT_SCREEN = { columns: 80, rows: 24, isFullscreen: false } as const
+
+/** What the engine stand-in saw while the mod drew MCP rows. */
+type SeenMcpRows = {
+  /** The props of every ToolUse row Claude Code was asked to draw, as the mod handed them on. */
+  rowsDrawnByClaudeCode: Array<Record<string, unknown>>
+  /** For each group Claude Code was asked to draw, whether it reached it unfolded into rows. */
+  unfolded: boolean[]
+  /** The redraws the mod asked for. */
+  invalidations: number
+  /** Resolves once the mod has asked for this many redraws in all; rejects, saying how many it asked for, after one second. */
+  untilInvalidations: (count: number) => Promise<void>
+}
+
+/**
+ * Stands in for Claude Code beneath the mod when it draws MCP rows: a row asked for with its result is drawn whole (one
+ * Text), a row asked for without it is its title alone (one Text), as Claude Code draws them (seen on 2.1.350), and each
+ * ToolUse row is noted with the props it was asked for.
+ *
+ * @param on - The test's `on`, whose hooks sit beneath every plugin.
+ * @returns what the stand-in saw, filled in as the test runs
+ * @example
+ * const seen = standInForClaudeCodeDrawingMcpRows(on)
+ * // after a row the mod handed on whole: seen.rowsDrawnByClaudeCode → [that row's props]
+ */
+const standInForClaudeCodeDrawingMcpRows = (on: On): SeenMcpRows => {
+  const waiting: Array<{ count: number; resolve: () => void }> = []
+  const seen: SeenMcpRows = {
+    rowsDrawnByClaudeCode: [],
+    unfolded: [],
+    invalidations: 0,
+    untilInvalidations: count =>
+      new Promise<void>((resolve, reject) => {
+        if (seen.invalidations >= count) return resolve()
+        const giveUp = setTimeout(() => reject(new Error(`the mod asked for ${seen.invalidations} redraws within a second, not the ${count} the test waits for`)), 1000)
+        waiting.push({
+          count,
+          resolve: () => {
+            clearTimeout(giveUp)
+            resolve()
+          },
+        })
+      }),
+  }
+  on('ui.render', ($, e) => {
+    if (e.component === 'ToolGroup') seen.unfolded.push(e.props.isExpanded)
+    if (e.component === 'ToolUse') seen.rowsDrawnByClaudeCode.push({ ...e.props })
+    const { Text } = $.ui.resolve(e)
+
+    return <Text>{e.component === 'ToolUse' && e.props.output === undefined ? MCP_TITLE : CLAUDE_CODE_DRAWS}</Text>
+  })
+  on('ui.invalidate', (_, e, next) => {
+    seen.invalidations++
+    for (const waiter of waiting) if (seen.invalidations >= waiter.count) waiter.resolve()
+
+    return next(e)
+  })
+
+  return seen
+}
+
+/**
+ * What the stand-in colouring worker prints for the text it was asked to colour: every line one red run, an empty line no
+ * run, as the real worker (tokenize.mjs) prints them.
+ *
+ * @param stdin - The worker's input, as the mod sent it.
+ * @returns the `process.run` answer
+ */
+const redLinesOf = (stdin: unknown) => {
+  const asked = JSON.parse(String(stdin ?? '{}')) as Record<string, unknown>
+  const lines = String(asked.output ?? '').split('\n').map(t => (t === '' ? [] : [{ t, fg: '#ff0000', b: false, i: false, u: false }]))
+
+  return { value: { exitCode: 0, stdout: JSON.stringify({ editor: 'test', theme: 'test', lines }), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+}
+
+/** A run of calls as Claude Code asks a ToolGroup hook to draw it, each call named by its tool. */
+const groupOfCalls = (requestId: string, calls: Array<{ id: string; tool: string }>, isExpanded: boolean, viewport: { columns: number; rows: number; isFullscreen: boolean } = MAIN_SCREEN) =>
+  ({
+    plugin: PLUGIN,
+    surface: 'terminal',
+    component: 'ToolGroup',
+    requestId,
+    viewport,
+    props: {
+      calls: calls.map(({ id, tool }) => ({ tool_use_id: id, tool, input: {}, isRunning: false, isErrored: false, isInterrupted: false })),
+      isActive: false,
+      isExpanded,
+    },
+  }) as const
+
+/** An MCP call's row as a group's row is drawn: expanded, with its result in `output` once it has one. */
+const mcpRowWith = (id: string, output: unknown, viewport: { columns: number; rows: number; isFullscreen: boolean } = MAIN_SCREEN, state: { isRunning?: boolean; isErrored?: boolean; isInterrupted?: boolean } = {}) =>
+  ({
+    plugin: PLUGIN,
+    surface: 'terminal',
+    component: 'ToolUse',
+    requestId: id,
+    viewport,
+    props: { tool_use_id: id, tool: READ_NOTE, input: {}, isRunning: state.isRunning ?? false, isErrored: state.isErrored ?? false, isInterrupted: state.isInterrupted ?? false, isExpanded: true, output },
+  }) as const
+
+// Value: protects=the Markdown an MCP tool returns, in a group Claude Code expanded, is drawn coloured under Claude Code's title row, and Claude Code is asked once for that row, with its result taken out;
+//   fails_when=the result is drawn twice (Claude Code's own beside the mod's) or not at all, the ask for the title still holds the result, or the `⎿` in front of it is not Claude Code's characters; no_claim=the title's text is the kit's stand-in: the real title row is compared with the mod off in a live session (#57)
+test('a Markdown result of an MCP tool in a group Claude Code expanded is drawn under Claude Code\'s title row, coloured', async ($, on) => {
+  // Arrange: the worker takes a real 40 ms and the row's wait never ends on its own, so only the colours can end it; the call
+  // ran first, as a live call does, and has returned its note, drawn once
+  const seen = standInForClaudeCodeDrawingMcpRows(on)
+  on('process.run', async (_, e) => {
+    await new Promise(resolve => setTimeout(() => resolve(undefined), 40))
+
+    return redLinesOf(e.init?.stdin)
+  })
+  on('clock.sleep', () => new Promise<never>(() => {}))
+  const expanded = await $.ui.mount(groupOfCalls('group-mcp-title', [{ id: 'mcp-title', tool: READ_NOTE }], true))
+  const running = mcpRowWith('mcp-title', undefined, MAIN_SCREEN, { isRunning: true })
+  const row = await $.ui.mount(running)
+  await row.redraw({ ...running.props, isRunning: false, output: NOTE_RESULT })
+  const asksBefore = seen.rowsDrawnByClaudeCode.length
+
+  // Act: the row is drawn once more, with its colours made
+  await row.redraw()
+
+  // Assert: Claude Code was asked once for that drawing, for the row with no `output`, and was never asked for the result
+  expect(seen.rowsDrawnByClaudeCode.slice(asksBefore)).toStrictEqual([{ tool_use_id: 'mcp-title', tool: READ_NOTE, input: {}, isRunning: false, isErrored: false, isInterrupted: false, isExpanded: true }])
+  expect(seen.rowsDrawnByClaudeCode.filter(props => props.output !== undefined)).toEqual([])
+  // the answer is a column of Claude Code's title row and the Output block, coloured
+  expect(await row.drawn()).toMatchObject({
+    type: 'Box',
+    props: { flexDirection: 'column' },
+    children: [{ type: 'Text', children: [MCP_TITLE] }, { type: 'Box', props: { flexDirection: 'row' } }],
+  })
+  const texts = await textsOf(row)
+  expect(texts.filter(t => t.text === MCP_TITLE)).toHaveLength(1)
+  expect(texts.filter(t => t.text === CLAUDE_CODE_DRAWS)).toHaveLength(0)
+  expect(texts).toContainEqual({ text: '## Status', color: OUTPUT_RED })
+  expect(texts).toContainEqual({ text: '- **In Design**', color: OUTPUT_RED })
+  // the marker in front of the result is Claude Code's own characters: `⎿`, a space and a no-break space, so a text capture matches
+  expect(texts).toContainEqual({ text: '  ⎿ \u00a0', color: undefined })
+  for (const handle of [row, expanded]) await handle.unmount()
+})
+
+// Value: protects="\n\n## a\n- b\n\n" is drawn as six rows, as Claude Code draws every line of an MCP text; fails_when=the text is trimmed, so the row is shorter than Claude Code's and the screen shifts when the colours arrive;
+//   no_claim=none beyond protects
+test('every line of an MCP text is drawn, blank lines at its start and end too', async ($, on) => {
+  // Arrange: a live call, as in the test above
+  standInForClaudeCodeDrawingMcpRows(on)
+  on('process.run', async (_, e) => {
+    await new Promise(resolve => setTimeout(() => resolve(undefined), 40))
+
+    return redLinesOf(e.init?.stdin)
+  })
+  on('clock.sleep', () => new Promise<never>(() => {}))
+  const expanded = await $.ui.mount(groupOfCalls('group-mcp-blank', [{ id: 'mcp-blank', tool: READ_NOTE }], true))
+  const running = mcpRowWith('mcp-blank', undefined, MAIN_SCREEN, { isRunning: true })
+  const row = await $.ui.mount(running)
+
+  // Act
+  await row.redraw({ ...running.props, isRunning: false, output: [{ type: 'text', text: '\n\n## a\n- b\n\n' }] })
+
+  // Assert: an empty row is drawn as one space, as the other Output blocks draw it
+  const rows = (await row.findAll({ type: 'Text' })).filter(text => text.props.wrap === 'wrap').map(text => text.text)
+  expect(rows).toEqual([' ', ' ', '## a', '- b', ' ', ' '])
+  for (const handle of [row, expanded]) await handle.unmount()
+})
+
+// Value: protects=an MCP result that is JSON, plain text, two blocks, an error, a call still running, a row in fullscreen, or a row of a group this mod unfolded is handed to Claude Code as it came, at every drawing, and no Output block of the mod's is drawn;
+//   fails_when=any of the seven is drawn by the mod; no_claim=other surfaces, and Claude Code's own drawing of these rows (the stand-in draws one Text)
+test('an MCP result that is JSON, plain text, two blocks, an error, still running, in fullscreen, or in a group this mod unfolded is Claude Code\'s, whole', async ($, on) => {
+  // Arrange: a worker that answers at once, so colours are ready by the second drawing and only the mod's own checks keep these rows with Claude Code
+  const seen = standInForClaudeCodeDrawingMcpRows(on)
+  on('process.run', (_, e) => redLinesOf(e.init?.stdin))
+  on('clock.sleep', () => ({ value: undefined }))
+  const fullscreen = { columns: 80, rows: 40, isFullscreen: true }
+  const cases = [
+    { name: 'JSON', row: mcpRowWith('whole-json', [{ type: 'text', text: '{"id":42,"name":"notes","tags":["a","b"],"nested":{"ok":true}}' }]) },
+    { name: 'plain text', row: mcpRowWith('whole-plain', [{ type: 'text', text: Array.from({ length: 12 }, (_, n) => `plain line ${n + 1}`).join('\n') }]) },
+    { name: 'two blocks', row: mcpRowWith('whole-two', [{ type: 'text', text: '# First block\n\n## Part\n- a' }, { type: 'text', text: '# Second block\n\n## Part\n- b' }]) },
+    { name: 'an error', row: mcpRowWith('whole-error', NOTE_RESULT, MAIN_SCREEN, { isErrored: true }) },
+    { name: 'still running', row: mcpRowWith('whole-running', undefined, MAIN_SCREEN, { isRunning: true }) },
+    { name: 'fullscreen', row: mcpRowWith('whole-fullscreen', NOTE_RESULT, fullscreen) },
+    { name: 'a group this mod unfolded', row: mcpRowWith('whole-unfolded', NOTE_RESULT) },
+  ]
+  // Claude Code expanded the group of the first six on the main screen (the sixth call is drawn again in fullscreen, as the ctrl+o
+  // transcript does); a group that holds a Bash call is unfolded by the mod, with its MCP call
+  const expanded = await $.ui.mount(groupOfCalls('group-mcp-whole', cases.slice(0, 6).map(({ row }) => ({ id: row.requestId, tool: READ_NOTE })), true))
+  const unfoldedByMod = await $.ui.mount(groupOfCalls('group-mcp-unfolded', [{ id: 'bash-beside-mcp', tool: 'Bash' }, { id: 'whole-unfolded', tool: READ_NOTE }], false))
+
+  // Act: each row is drawn three times
+  for (const { row: target } of cases) {
+    const row = await $.ui.mount(target)
+    await row.redraw()
+    await row.redraw()
+    await row.unmount()
+  }
+
+  // Assert: Claude Code was asked for each row at every drawing, as the row came
+  for (const { name, row: target } of cases) {
+    expect(seen.rowsDrawnByClaudeCode.filter(props => props.tool_use_id === target.requestId), name).toEqual([target.props, target.props, target.props])
+  }
+  expect(seen.unfolded.at(-1)).toBe(true)
+  for (const handle of [unfoldedByMod, expanded]) await handle.unmount()
+})
+
+// Value: protects=a text holding an ANSI colour's escape character is drawn whole by Claude Code, which is never asked for the row without its result; fails_when=the title is asked for first, and the engine refuses the mod's tree and leaves the row without its result;
+//   no_claim=none beyond protects
+test('an MCP text holding an escape character is never asked for without its result', async ($, on) => {
+  // Arrange: a live call whose Markdown holds a red `red`; the worker answers at once and the row's wait never ends on its own
+  const seen = standInForClaudeCodeDrawingMcpRows(on)
+  on('process.run', (_, e) => redLinesOf(e.init?.stdin))
+  on('clock.sleep', () => new Promise<never>(() => {}))
+  const expanded = await $.ui.mount(groupOfCalls('group-mcp-escape', [{ id: 'mcp-escape', tool: READ_NOTE }], true))
+  const running = mcpRowWith('mcp-escape', undefined, MAIN_SCREEN, { isRunning: true })
+  const row = await $.ui.mount(running)
+  const withResult = { ...running.props, isRunning: false, output: [{ type: 'text', text: '## Status\n\n\u001b[31mred\u001b[0m\n- item' }] }
+
+  // Act
+  await row.redraw(withResult)
+
+  // Assert: after the running row, Claude Code was asked once, for the row as it came
+  expect(seen.rowsDrawnByClaudeCode.slice(1)).toEqual([withResult])
+  expect((await textsOf(row)).map(t => t.text)).toEqual([CLAUDE_CODE_DRAWS])
+  for (const handle of [row, expanded]) await handle.unmount()
+})
+
+// Value: protects=a ToolResult raised for a call recorded as a grouped MCP row takes the call out of the record and asks one redraw, so the row stops drawing the result that Claude Code now draws in a block of its own;
+//   fails_when=the result shows twice, in the row and in its block; no_claim=Claude Code 2.1.350 raised no ToolResult for an MCP call in the live checks: the kit raises the events
+test('an MCP call that gets its own result block stops drawing the result in its row', async ($, on) => {
+  // Arrange: a row drawn coloured in a group Claude Code expanded; only the row's own wait never ends, so the redraw asks can
+  const seen = standInForClaudeCodeDrawingMcpRows(on)
+  on('process.run', async (_, e) => {
+    await new Promise(resolve => setTimeout(() => resolve(undefined), 40))
+
+    return redLinesOf(e.init?.stdin)
+  })
+  on('clock.sleep', (_, e) => (e.ms === 1500 ? new Promise<never>(() => {}) : { value: undefined }))
+  const expanded = await $.ui.mount(groupOfCalls('group-mcp-moved', [{ id: 'mcp-moved', tool: READ_NOTE }], true))
+  const running = mcpRowWith('mcp-moved', undefined, MAIN_SCREEN, { isRunning: true })
+  const row = await $.ui.mount(running)
+  await row.redraw({ ...running.props, isRunning: false, output: NOTE_RESULT })
+  const whileGrouped = await textsOf(row)
+  const redrawsBefore = seen.invalidations
+
+  // Act: the group is gone and Claude Code draws the call's result in a block of its own, twice
+  await expanded.unmount()
+  const block = await $.ui.mount({ plugin: PLUGIN, surface: 'terminal', component: 'ToolResult', requestId: 'mcp-moved', viewport: MAIN_SCREEN, props: { tool_use_id: 'mcp-moved', tool: READ_NOTE, output: NOTE_RESULT, isErrored: false, isExpanded: true } } as const)
+  await block.redraw()
+  await row.redraw()
+  const redrawsAfterOne = seen.invalidations
+  await block.redraw()
+
+  // Assert: the row held the result while grouped, holds none now, and one redraw was asked, for the first result block only
+  expect(whileGrouped).toContainEqual({ text: '## Status', color: OUTPUT_RED })
+  expect((await textsOf(row)).map(t => t.text)).toEqual([CLAUDE_CODE_DRAWS])
+  expect(redrawsAfterOne - redrawsBefore).toBe(1)
+  expect(seen.invalidations - redrawsAfterOne).toBe(0)
+  for (const handle of [block, row]) await handle.unmount()
+})
+
+// Value: protects=a live MCP row whose colours take longer than 1.5 s is Claude Code's whole row at first, after one wait of 1.5 s, and the mod's coloured one once they are back, as it fits the main screen;
+//   fails_when=the row stays plain for good, or the hook asks for the title before it has waited for the colours; no_claim=the kit's worker (held) and clock (the 1.5 s pass at once) stand in for node and time
+test('an MCP row whose colours take longer than 1.5 s is Claude Code\'s, and is coloured on the next ask when it fits the screen', async ($, on) => {
+  // Arrange: the worker is held until the test lets it go, and the row's 1.5 s pass at once
+  const seen = standInForClaudeCodeDrawingMcpRows(on)
+  const waits: number[] = []
+  const held: Array<() => void> = []
+  on('process.run', async (_, e) => {
+    await new Promise<void>(resolve => held.push(resolve))
+
+    return redLinesOf(e.init?.stdin)
+  })
+  on('clock.sleep', (_, e) => {
+    waits.push(e.ms)
+
+    return { value: undefined }
+  })
+  const expanded = await $.ui.mount(groupOfCalls('group-mcp-late', [{ id: 'mcp-late', tool: READ_NOTE }], true, SHORT_SCREEN))
+  const running = mcpRowWith('mcp-late', undefined, SHORT_SCREEN, { isRunning: true })
+  const row = await $.ui.mount(running)
+  await row.redraw({ ...running.props, isRunning: false, output: NOTE_RESULT })
+  const beforeColours = (await textsOf(row)).map(t => t.text)
+  const redrawsBefore = seen.invalidations
+
+  // Act: the worker answers, and the row is asked again
+  while (held.length > 0) held.shift()?.()
+  await seen.untilInvalidations(redrawsBefore + 1)
+  await row.redraw()
+
+  // Assert: one wait of 1.5 s, Claude Code's row while the colours were out, then the mod's coloured one under the title
+  expect(waits).toEqual([1500])
+  expect(beforeColours).toEqual([CLAUDE_CODE_DRAWS])
+  const texts = await textsOf(row)
+  expect(texts).toContainEqual({ text: '## Status', color: OUTPUT_RED })
+  expect(texts.filter(t => t.text === MCP_TITLE)).toHaveLength(1)
+  for (const handle of [row, expanded]) await handle.unmount()
+})
+
+// Value: protects=a live MCP row of 40 lines on a 24-row main screen, whose colours took longer than 1.5 s, stays as Claude Code drew it once they are back;
+//   fails_when=a tall row is redrawn on the main screen, leaving the scrolled-off rows of Claude Code's drawing above the mod's; no_claim=the row count is wrappedRows' estimate, not the terminal's
+test('an MCP row whose colours take longer than 1.5 s stays as Claude Code drew it when it is taller than the main screen', async ($, on) => {
+  // Arrange: the worker is held until the test lets it go, and the row's 1.5 s pass at once
+  const seen = standInForClaudeCodeDrawingMcpRows(on)
+  const held: Array<() => void> = []
+  on('process.run', async (_, e) => {
+    await new Promise<void>(resolve => held.push(resolve))
+
+    return redLinesOf(e.init?.stdin)
+  })
+  on('clock.sleep', () => ({ value: undefined }))
+  const expanded = await $.ui.mount(groupOfCalls('group-mcp-late-tall', [{ id: 'mcp-late-tall', tool: READ_NOTE }], true, SHORT_SCREEN))
+  const running = mcpRowWith('mcp-late-tall', undefined, SHORT_SCREEN, { isRunning: true })
+  const row = await $.ui.mount(running)
+  const fortyLines = ['## Status', ...Array.from({ length: 39 }, (_, n) => `- item ${n}`)].join('\n')
+  await row.redraw({ ...running.props, isRunning: false, output: [{ type: 'text', text: fortyLines }] })
+  const redrawsBefore = seen.invalidations
+
+  // Act: the worker answers, and the row is asked again
+  while (held.length > 0) held.shift()?.()
+  await seen.untilInvalidations(redrawsBefore + 1)
+  await row.redraw()
+
+  // Assert
+  expect((await textsOf(row)).map(t => t.text)).toEqual([CLAUDE_CODE_DRAWS])
+  for (const handle of [row, expanded]) await handle.unmount()
+})
+
+// Value: protects=an MCP row first asked for with its result (a resumed session, which Claude Code drew before the mod could answer) is not waited for, is coloured later when it fits a 24-row main screen, and stays as Claude Code drew it when it is 40 lines tall;
+//   fails_when=the hook waits 1.5 s for a row Claude Code painted already, or redraws a tall row over the scrolled-off rows of Claude Code's; no_claim=the row count is wrappedRows' estimate, not the terminal's
+test('an MCP row Claude Code drew before the mod could answer is not waited for, and is coloured later only when it fits the main screen', async ($, on) => {
+  // Arrange: the workers are held until the test lets them go, and every wait is noted
+  const seen = standInForClaudeCodeDrawingMcpRows(on)
+  const waits: number[] = []
+  const held: Array<() => void> = []
+  on('process.run', async (_, e) => {
+    await new Promise<void>(resolve => held.push(resolve))
+
+    return redLinesOf(e.init?.stdin)
+  })
+  on('clock.sleep', (_, e) => {
+    waits.push(e.ms)
+
+    return { value: undefined }
+  })
+  const expanded = await $.ui.mount(groupOfCalls('group-mcp-resumed', [{ id: 'mcp-resumed-short', tool: READ_NOTE }, { id: 'mcp-resumed-tall', tool: READ_NOTE }], true, SHORT_SCREEN))
+  const fortyLines = ['## Status', ...Array.from({ length: 39 }, (_, n) => `- item ${n}`)].join('\n')
+
+  // Act: both rows are first asked for with their results; then the workers answer and both rows are asked again
+  const short = await $.ui.mount(mcpRowWith('mcp-resumed-short', NOTE_RESULT, SHORT_SCREEN))
+  const tall = await $.ui.mount(mcpRowWith('mcp-resumed-tall', [{ type: 'text', text: fortyLines }], SHORT_SCREEN))
+  const beforeColours = [(await textsOf(short)).map(t => t.text), (await textsOf(tall)).map(t => t.text)]
+  const redrawsBefore = seen.invalidations
+  while (held.length > 0) held.shift()?.()
+  await seen.untilInvalidations(redrawsBefore + 2)
+  await short.redraw()
+  await tall.redraw()
+
+  // Assert: no wait, Claude Code's row for both at first, then the short one coloured and the tall one still Claude Code's
+  expect(waits).toEqual([])
+  expect(beforeColours).toEqual([[CLAUDE_CODE_DRAWS], [CLAUDE_CODE_DRAWS]])
+  expect(await textsOf(short)).toContainEqual({ text: '## Status', color: OUTPUT_RED })
+  expect((await textsOf(tall)).map(t => t.text)).toEqual([CLAUDE_CODE_DRAWS])
+  for (const handle of [tall, short, expanded]) await handle.unmount()
+})
+
+// Value: protects=a group of MCP calls alone is left folded as Claude Code draws it, and a group that holds a Bash call is still unfolded into rows, its MCP calls with it;
+//   fails_when=an MCP call makes a group unfold; no_claim=none beyond protects
+test('a group of MCP calls alone stays as Claude Code draws it, and a group that holds a Bash call is unfolded with its MCP calls', async ($, on) => {
+  // Arrange
+  const seen = standInForClaudeCodeDrawingMcpRows(on)
+
+  // Act: a collapsed group of one MCP call, and a collapsed group of a Bash call and an MCP call
+  const mcpAlone = await $.ui.mount(groupOfCalls('group-mcp-alone', [{ id: 'mcp-alone', tool: READ_NOTE }], false))
+  const withBash = await $.ui.mount(groupOfCalls('group-mcp-with-bash', [{ id: 'bash-with-mcp', tool: 'Bash' }, { id: 'mcp-with-bash', tool: READ_NOTE }], false))
+
+  // Assert: Claude Code was asked for the first group collapsed, and for the second unfolded
+  expect(seen.unfolded).toEqual([false, true])
+  for (const handle of [withBash, mcpAlone]) await handle.unmount()
+})
+
+// Value: protects=an MCP call that was interrupted, one whose text is blank and one whose result is an image are handed to Claude Code as they came, so its interrupt marker and its "(No content)" row are kept;
+//   fails_when=any of the three is drawn by the mod; no_claim=what Claude Code draws for them (the stand-in draws one Text)
+test('an MCP call that was interrupted, one whose text is blank and one whose result is an image are Claude Code\'s, whole', async ($, on) => {
+  // Arrange: a worker that answers at once, as in the test of the seven cases
+  const seen = standInForClaudeCodeDrawingMcpRows(on)
+  on('process.run', (_, e) => redLinesOf(e.init?.stdin))
+  on('clock.sleep', () => ({ value: undefined }))
+  const interrupted = mcpRowWith('whole-interrupted', NOTE_RESULT, MAIN_SCREEN, { isInterrupted: true })
+  const blank = mcpRowWith('whole-blank', [{ type: 'text', text: '\n  \n' }])
+  const image = mcpRowWith('whole-image', [{ type: 'image', data: 'iVBORw0KGgo=', mimeType: 'image/png' }])
+  const expanded = await $.ui.mount(groupOfCalls('group-mcp-more-whole', [interrupted, blank, image].map(({ requestId }) => ({ id: requestId, tool: READ_NOTE })), true))
+
+  // Act: each row is drawn three times
+  for (const target of [interrupted, blank, image]) {
+    const row = await $.ui.mount(target)
+    await row.redraw()
+    await row.redraw()
+    await row.unmount()
+  }
+
+  // Assert
+  expect(seen.rowsDrawnByClaudeCode.filter(props => props.tool_use_id === 'whole-interrupted')).toEqual([interrupted.props, interrupted.props, interrupted.props])
+  expect(seen.rowsDrawnByClaudeCode.filter(props => props.tool_use_id === 'whole-blank')).toEqual([blank.props, blank.props, blank.props])
+  expect(seen.rowsDrawnByClaudeCode.filter(props => props.tool_use_id === 'whole-image')).toEqual([image.props, image.props, image.props])
+  await expanded.unmount()
+})
+
+// Value: protects=an MCP text with more rows than one drawing holds is drawn whole by Claude Code, which is never asked for the row without its result; fails_when=the bound on the tree is checked after the title is asked for, and the engine refuses the tree and leaves the row without its result;
+//   no_claim=the engine's real bound (the kit does not enforce it): the mod's own count of 15,000 nodes
+test('an MCP text with more rows than one drawing holds is drawn whole by Claude Code, its result kept', async ($, on) => {
+  // Arrange: 5,200 rows take 3 nodes each as the mod counts them (a row's Text, its run and the run's text), past the 15,000 it allows
+  const seen = standInForClaudeCodeDrawingMcpRows(on)
+  on('process.run', (_, e) => redLinesOf(e.init?.stdin))
+  on('clock.sleep', () => new Promise<never>(() => {}))
+  const expanded = await $.ui.mount(groupOfCalls('group-mcp-huge', [{ id: 'mcp-huge', tool: READ_NOTE }], true))
+  const running = mcpRowWith('mcp-huge', undefined, MAIN_SCREEN, { isRunning: true })
+  const row = await $.ui.mount(running)
+  const hugeText = ['## Status', ...Array.from({ length: 5199 }, (_, n) => `- item ${n}`)].join('\n')
+  const withResult = { ...running.props, isRunning: false, output: [{ type: 'text', text: hugeText }] }
+
+  // Act
+  await row.redraw(withResult)
+
+  // Assert: after the running row, Claude Code was asked for the row as it came and for nothing else
+  expect(seen.rowsDrawnByClaudeCode.slice(1).filter(props => props.output === undefined)).toEqual([])
+  expect(seen.rowsDrawnByClaudeCode.slice(1)).toContainEqual(withResult)
+  expect((await textsOf(row)).map(t => t.text)).toEqual([CLAUDE_CODE_DRAWS])
+  for (const handle of [row, expanded]) await handle.unmount()
 })
