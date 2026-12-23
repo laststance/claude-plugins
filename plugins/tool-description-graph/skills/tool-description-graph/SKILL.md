@@ -29,12 +29,12 @@ It opens the graph in the browser and prints the ten largest tools and both file
 |---|---|
 | `--from <log>.request.txt` | Graphs a request agent-proxy already logged |
 | `--model <model>` | Captures with another model; Claude Code changes some tools per model |
-| `--proxy <proxy.mjs>` | Uses agent-proxy from another place than `~/.claude/tools/agent-proxy/proxy.mjs` |
+| `--proxy <proxy.mjs>` | Uses agent-proxy from another place than `~/.claude/tools/agent-proxy/proxy.mjs` (under `$CLAUDE_CONFIG_DIR` when set) |
 | `--out <folder>` | Saves somewhere else |
 | `--wait <seconds>` | Gives slow MCP servers more than 12 seconds to connect |
 | `--no-open` | Leaves the browser closed |
 
-When it stops with a message, do what the message says. For an untrusted folder, ask the user to open `claude` there once: trusting a folder is their choice.
+When it stops with a message, do what the message says. For an untrusted folder or an open approval, ask the user to open `claude` there once: the answer is their choice.
 
 ## 2. Report
 

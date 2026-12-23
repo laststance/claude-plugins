@@ -25,7 +25,9 @@ npx skills remove tool-description-graph --global
 ## Requirements
 
 - macOS or Linux
-- [agent-proxy](https://gist.github.com/mattpocock/5b3d76ea21f5f698aefded47a9cea3b1): save its `proxy.mjs` as `~/.claude/tools/agent-proxy/proxy.mjs`
+- Claude Code 2.1.304 or later. Earlier versions turn tool search off behind agent-proxy, so the graph would show more tools in full than your sessions send.
+- A direct connection to Anthropic's API. agent-proxy forwards to `api.anthropic.com` only, so a capture stops when `ANTHROPIC_BASE_URL` points to a gateway.
+- [agent-proxy](https://gist.github.com/mattpocock/5b3d76ea21f5f698aefded47a9cea3b1): save its `proxy.mjs` as `~/.claude/tools/agent-proxy/proxy.mjs`, or as `$CLAUDE_CONFIG_DIR/tools/agent-proxy/proxy.mjs` when you set that variable
 - [Node.js](https://nodejs.org/) 18 or later
 - Python 3.9 or later
 
@@ -55,6 +57,17 @@ The graph (HTML) and its data (JSON) land in `~/.claude/tool-description-graph/`
 - A capture sends one real request, `Reply with exactly: ok`, with your own login and model, so it counts toward your usage. `--from` sends nothing.
 - The raw log of a capture holds your `CLAUDE.md` and messages. It stays in a private temporary folder, and the script deletes it at the end. The two saved files hold tool names, descriptions and schemas only.
 - Tokens per tool are estimates, from the request's own bytes per billed token.
+
+## Verify a checkout
+
+From the repository root:
+
+```sh
+claude plugin validate ./plugins/tool-description-graph
+python3 -B -m unittest discover -s plugins/tool-description-graph/tests -p 'test_*.py'
+```
+
+The tests start a stand-in for `claude` and for agent-proxy. They send nothing.
 
 ## License
 

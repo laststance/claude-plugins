@@ -23,6 +23,7 @@ import sys
 import tempfile
 import termios
 import time
+import urllib.parse
 import uuid
 from pathlib import Path
 
@@ -32,6 +33,15 @@ PROXY_SOURCE = "https://gist.github.com/mattpocock/5b3d76ea21f5f698aefded47a9cea
 DEFAULT_OUT = CONFIG_DIR / "tool-description-graph"
 TEMPLATE = Path(__file__).resolve().parent.parent / "templates/graph.html"
 PROMPT = "Reply with exactly: ok"
+# Managed settings on macOS and on Linux.
+MANAGED_SETTINGS = (
+    Path("/Library/Application Support/ClaudeCode/managed-settings.json"),
+    Path("/etc/claude-code/managed-settings.json"),
+)
+# Approvals Claude Code can ask for at startup, as they read on screen without spaces.
+STARTUP_APPROVALS = re.compile(
+    r"newmcpservers?foundinthisproject|allowexternalclaude\.mdfileimports|detectedacustomapikey", re.I
+)
 # Variables a running Claude Code session hands to its child processes. A capture
 # that kept them would describe a child session, not the one the user opens.
 SESSION_VARIABLES = {
@@ -62,19 +72,24 @@ def deferred_names(request):
     """Return the tools sent by name only.
 
     Tool search keeps these out of the `tools` array, so without this list the
-    graph would look as if their MCP servers were missing.
+    graph would look as if their MCP servers were missing. A later message lists
+    the tools of a server that connected late, so every list counts.
     """
-    contents = [message.get("content") for message in request.get("messages", [])]
-    for content in contents:
+    names = []
+    for message in request.get("messages", []):
+        content = message.get("content")
         blocks = content if isinstance(content, list) else [{"text": content}]
         for block in blocks:
-            text = block.get("text") if isinstance(block, dict) else None
+            text = (block.get("text") if isinstance(block, dict) else None) or ""
+            # A user can quote such a list; only Claude Code's own one may reach the saved files.
+            if message.get("role") != "system" and not text.startswith("<system-reminder>"):
+                continue
             found = re.search(
-                r"deferred tools are now available via ToolSearch\.[^\n]*\n(.+?)(?:\n\n|\n</|\Z)", text or "", re.S
+                r"deferred tools are now available via ToolSearch\.[^\n]*\n(.+?)(?:\n\n|\n</|\Z)", text, re.S
             )
             if found:
-                return [line.split(":")[0].strip() for line in found[1].splitlines() if line.strip()]
-    return []
+                names += re.findall(r"^\s*([\w-]+)\s*(?::|$)", found[1], re.M | re.A)
+    return list(dict.fromkeys(names))
 
 
 def summarize(request, input_tokens, captured_at):
@@ -122,10 +137,47 @@ def read_log(request_file):
 
     `<name>.request.txt` holds the request body; `<name>.md` next to it holds the usage.
     """
-    request = json.loads(request_file.read_text())
+    request = json.loads(request_file.read_text(encoding="utf-8"))
     report = request_file.with_name(request_file.name.replace(".request.txt", ".md"))
-    billed = re.search(r"\*\*([\d,]+) input tokens\*\*", report.read_text()) if report.exists() else None
+    billed = re.search(r"\*\*([\d,]+) input tokens\*\*", report.read_text(encoding="utf-8")) if report.exists() else None
     return request, int(billed[1].replace(",", "")) if billed else None
+
+
+def stop_behind_gateway():
+    """Stop when Claude Code is set to talk to another host than Anthropic's.
+
+    agent-proxy forwards every request to api.anthropic.com, so a capture would
+    hand a gateway's token and the project's context to the wrong host. `capture`
+    calls it before anything starts.
+    """
+    urls = {"the environment": os.environ.get("ANTHROPIC_BASE_URL")}
+    projects = [folder / ".claude" for folder in (Path.cwd(), *Path.cwd().parents)]
+    files = [folder / name for folder in (CONFIG_DIR, *projects) for name in ("settings.json", "settings.local.json")]
+    for file in (*MANAGED_SETTINGS, *files):
+        if not file.is_file():
+            continue
+        try:
+            urls[str(file)] = json.loads(file.read_text(encoding="utf-8")).get("env", {}).get("ANTHROPIC_BASE_URL")
+        except (OSError, ValueError, AttributeError) as error:
+            fail(f"cannot tell from {file} which host Claude Code uses: {error}")
+    for place, url in urls.items():
+        if url and urllib.parse.urlsplit(url).hostname != "api.anthropic.com":
+            fail(
+                f"ANTHROPIC_BASE_URL in {place} is not Anthropic's API, but agent-proxy sends everything there. "
+                "Nothing was sent. Use --from with a request agent-proxy already logged"
+            )
+
+
+def stop_at_startup_dialog(screen):
+    """Stop when Claude Code shows a startup dialog. `capture` calls it before each keystroke.
+
+    Enter would answer the dialog, and those choices belong to the user.
+    """
+    text = plain(screen).replace(" ", "")
+    if re.search(r"trustthisfolder", text, re.I):
+        fail(f"Claude Code does not trust {os.getcwd()} yet. Open it once with `claude`, then run this again")
+    if STARTUP_APPROVALS.search(text):
+        fail(f"Claude Code asks for an approval in {os.getcwd()}. Answer it in `claude`, then run this again")
 
 
 def start_proxy(proxy, folder):
@@ -178,7 +230,7 @@ def first_logged_request(logs):
     """
     for report in sorted(logs.glob("*.md")):
         request_file = report.with_name(report.name.replace(".md", ".request.txt"))
-        if len(json.loads(request_file.read_text()).get("tools") or []) > 1:
+        if len(json.loads(request_file.read_text(encoding="utf-8")).get("tools") or []) > 1:
             return request_file
     return None
 
@@ -193,7 +245,11 @@ def capture(proxy, model, wait):
     for command in ("node", "claude"):
         if not shutil.which(command):
             fail(f"`{command}` is not on PATH")
+    stop_behind_gateway()
 
+    # Python skips `finally` on these signals, and the raw log would stay on disk.
+    for number in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(number, lambda received, _frame: sys.exit(128 + received))
     folder = Path(tempfile.mkdtemp(prefix="tool-description-graph-"))  # mode 0700: the raw log holds CLAUDE.md
     session_id = str(uuid.uuid4())
     proxy_process = claude_pid = terminal = None
@@ -212,12 +268,11 @@ def capture(proxy, model, wait):
                     fail(f"claude exited early: {plain(screen)[-300:]}")
             elapsed = time.monotonic() - started
             if not typed and elapsed > wait:
-                # Enter would accept the trust dialog, and that choice belongs to the user.
-                if re.search(r"trustthisfolder", plain(screen).replace(" ", ""), re.I):
-                    fail(f"Claude Code does not trust {os.getcwd()} yet. Open it once with `claude`, then run this again")
+                stop_at_startup_dialog(screen)
                 os.write(terminal, PROMPT.encode())
                 typed = True
             elif typed and not entered and elapsed > wait + 0.5:
+                stop_at_startup_dialog(screen)  # again: one can open after the prompt was typed
                 os.write(terminal, b"\r")  # apart from the text, or the input box takes both as one paste
                 entered = True
             request_file = first_logged_request(folder / "logs")
@@ -266,14 +321,16 @@ def main():
     if not request.get("tools"):
         fail("this request carries no tools")
     data = summarize(request, input_tokens, captured_at.isoformat(timespec="seconds"))
+    data["fromLog"] = bool(options.log)  # a logged request need not be the first one of its session
 
     out = options.out.expanduser()
     out.mkdir(parents=True, exist_ok=True)
     base = out / now.strftime("%Y-%m-%d_%H%M%S")
-    base.with_suffix(".json").write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+    base.with_suffix(".json").write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     # `<` escaped so that a description holding `</script>` cannot end the data block.
     embedded = json.dumps(data, ensure_ascii=False).replace("<", "\\u003c")
-    base.with_suffix(".html").write_text(TEMPLATE.read_text().replace("__DATA__", embedded))
+    page = TEMPLATE.read_text(encoding="utf-8").replace("__DATA__", embedded)
+    base.with_suffix(".html").write_text(page, encoding="utf-8")
 
     total = round(sum(tool["bytes"] for tool in data["tools"]) / data["bytesPerToken"])
     print(f"{len(data['tools'])} tools in full, about {total:,} tokens; {len(data['deferred'])} by name only")

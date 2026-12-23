@@ -171,7 +171,7 @@
   const ranked = [...sources.values()].sort((a, b) => b.bytes - a.bytes);
   const toolBytes = ranked.reduce((sum, source) => sum + source.bytes, 0);
 
-  byId("about").textContent = `${data.model} · first request of a new session · ${data.capturedAt.replace("T", " ")}`;
+  byId("about").textContent = `${data.model} · ${data.fromLog ? "logged request" : "first request of a new session"} · ${data.capturedAt.replace("T", " ")}`;
   const request = data.inputTokens ? `${number(data.inputTokens)} input tokens` : `${number(data.requestBytes)} bytes`;
   for (const [value, label] of [
     [`≈ ${number(tokens(toolBytes))}`, "tokens of tool definitions"],
