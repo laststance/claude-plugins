@@ -58,6 +58,9 @@ LIST_HEADERS = {
     "The following skills are available for use with the Skill tool:": "skill",
 }
 LIST_HEADER = re.compile(rf"^({'|'.join(map(re.escape, LIST_HEADERS))})$", re.M)
+DEFERRED_HEADER = "The following deferred tools are now available via ToolSearch."
+# A reminder that is one of Claude Code's lists. CLAUDE.md arrives in a reminder too, after a line of its own.
+LIST_REMINDER = re.compile(rf"<system-reminder>\n(?:{'|'.join(map(re.escape, [*LIST_HEADERS, DEFERRED_HEADER]))})")
 # An agent or a skill: `- name:`, `- name (alias):` or `- name`. A plugin's own reads `plugin:name`.
 LIST_ENTRY = re.compile(r"^- ([\w./-]+(?::[\w./-]+)*)(?: \([^)\n]*\))?(?::(?=\s|$)|$)", re.M)
 
@@ -79,18 +82,19 @@ def source_of(tool_name):
 
 
 def claude_code_texts(request):
-    """Yield the message texts that Claude Code itself wrote.
+    """Yield the message texts that hold Claude Code's own lists.
 
     `deferred_names` and `plugin_sizes` read their lists from these alone: a user
-    can quote such a list, and only Claude Code's own one may reach the saved files.
+    can quote such a list, in a message or in CLAUDE.md, and only Claude Code's
+    own one may reach the saved files.
     """
     for message in request.get("messages", []):
         content = message.get("content")
         blocks = content if isinstance(content, list) else [{"text": content}]
         for block in blocks:
             text = (block.get("text") if isinstance(block, dict) else None) or ""
-            # Newer versions send the lists in a system message, older ones in a system reminder.
-            if message.get("role") == "system" or text.startswith("<system-reminder>"):
+            # Newer versions send the lists in a system message, older ones each in a reminder.
+            if message.get("role") == "system" or LIST_REMINDER.match(text):
                 yield text
 
 
@@ -103,7 +107,7 @@ def deferred_names(request):
     """
     names = []
     for text in claude_code_texts(request):
-        found = re.search(r"deferred tools are now available via ToolSearch\.[^\n]*\n(.+?)(?:\n\n|\n</|\Z)", text, re.S)
+        found = re.search(rf"{re.escape(DEFERRED_HEADER)}[^\n]*\n(.+?)(?:\n\n|\n</|\Z)", text, re.S)
         if found:
             names += re.findall(r"^\s*([\w-]+)\s*(?::|$)", found[1], re.M | re.A)
     return list(dict.fromkeys(names))
@@ -206,8 +210,8 @@ def split_at(matches, text):
         yield match, text[match.start():following.start() if following else len(text)]
 
 
-def list_entries(text):
-    """Yield (name, whole entry, description) for each agent or skill in one list.
+def list_entries(text, kind):
+    """Yield (name, whole entry, description) for each entry in one list of agents or skills.
 
     `plugin_sizes` calls it. An entry runs to the next one, blank lines included,
     because an agent's description keeps them.
@@ -216,7 +220,9 @@ def list_entries(text):
     for start, entry in split_at(starts, text):
         # Other text follows the last entry, such as `When you launch multiple agents`.
         if start is starts[-1]:
-            entry = re.split(r"\n\n|\n</", entry)[0]
+            # An agent closes with its tools, after any blank line of its own.
+            closing = re.search(r"\(Tools: [^\n]*\)(?=\n\n|\n</|\Z)", entry) if kind == "agent" else None
+            entry = entry[:closing.end()] if closing else re.split(r"\n\n|\n</", entry)[0]
         entry = entry.rstrip()
         yield start[1], entry, entry[start.end() - start.start():].strip()
 
@@ -265,7 +271,7 @@ def plugin_sizes(request, data, installed):
         for header, listing in split_at(list(LIST_HEADER.finditer(text)), text):
             kind = LIST_HEADERS[header[1]]
             if kind != "mcp server instructions":
-                entries += [(kind, *entry) for entry in list_entries(listing)]
+                entries += [(kind, *entry) for entry in list_entries(listing, kind)]
                 continue
             for server, block in server_blocks(listing, sources):
                 if plugin := plugin_of_server(as_in_tool_names(server), installed):
@@ -354,14 +360,17 @@ def start_proxy(proxy, folder):
         ["node", "proxy.mjs"], cwd=folder, env={**os.environ, "PORT": str(port)},
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
-    for _ in range(50):
-        try:
-            socket.create_connection(("localhost", port), 0.2).close()
-            return process, port
-        except OSError:
-            time.sleep(0.1)
-    process.kill()
-    fail(f"agent-proxy did not start: node {proxy}")
+    try:
+        for _ in range(50):
+            try:
+                socket.create_connection(("localhost", port), 0.2).close()
+                return process, port
+            except OSError:
+                time.sleep(0.1)
+        fail(f"agent-proxy did not start: node {proxy}")
+    except BaseException:  # a signal too: `capture` does not hold the process yet, so it cannot stop it
+        process.kill()
+        raise
 
 
 def start_claude(port, model, session_id):

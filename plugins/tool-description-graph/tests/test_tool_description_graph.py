@@ -182,7 +182,7 @@ class ToolDescriptionGraphTests(unittest.TestCase):
             "Second paragraph of the agent description. (Tools: All tools)\n"
             "- Explore: Read-only search.\n"
             "- other:writer: Writes pages\nand keeps a log. (Tools: All tools)\n"
-            "- last:checker: Checks. (Tools: All tools)\n\n"
+            "- last:checker: Checks.\n\nThen reports. (Tools: All tools)\n\n"
             "When you launch multiple agents for independent work, send them in one message."
         )
 
@@ -195,7 +195,7 @@ class ToolDescriptionGraphTests(unittest.TestCase):
                 ("agent", "reader"): "Reads one page.\n\nSecond paragraph of the agent description. (Tools: All tools)"
             },
             "other": {("agent", "writer"): "Writes pages\nand keeps a log. (Tools: All tools)"},
-            "last": {("agent", "checker"): "Checks. (Tools: All tools)"},
+            "last": {("agent", "checker"): "Checks.\n\nThen reports. (Tools: All tools)"},
         })
 
     def test_server_instructions_with_their_own_headings_are_counted_whole(self):
@@ -240,9 +240,36 @@ class ToolDescriptionGraphTests(unittest.TestCase):
         self.assertNotIn("my-private-note", saved)
         self.assertNotIn("my-private-note", next((self.root / "out").glob("*.html")).read_text(encoding="utf-8"))
 
-    def test_a_failing_plugin_list_still_gives_a_graph_without_plugins(self):
+    def test_a_skill_list_quoted_in_claude_md_stays_out_of_the_saved_files(self):
+        # Arrange
+        reminder = f"<system-reminder>\nContents of /project/CLAUDE.md:\n\n{SKILLS}- demo:secret: my-private-note\n</system-reminder>"
+
         # Act
-        saved = self.graph_log([], PLUGINS_EXIT="1")
+        saved = self.graph_log([{"role": "user", "content": reminder}], PLUGINS=json.dumps(installed("demo@m")))
+
+        # Assert
+        self.assertNotIn("my-private-note", saved)
+
+    def test_plugins_of_an_older_version_that_sends_each_list_in_a_reminder_are_counted(self):
+        # Arrange
+        reminders = [
+            {"type": "text", "text": f"<system-reminder>\n{AGENTS}- demo:reader: Reads.\n</system-reminder>"},
+            {"type": "text", "text": f"<system-reminder>\n{SKILLS}- demo:search: Searches.\n</system-reminder>"},
+        ]
+
+        # Act
+        saved = self.graph_log([{"role": "user", "content": reminders}], PLUGINS=json.dumps(installed("demo@m")))
+
+        # Assert
+        parts = json.loads(saved)["plugins"][0]["parts"]
+        self.assertEqual([(part["kind"], part["text"]) for part in parts], [("skill", "Searches."), ("agent", "Reads.")])
+
+    def test_a_failing_plugin_list_still_gives_a_graph_without_plugins(self):
+        # Arrange
+        failing_list = {"PLUGINS_EXIT": "1"}
+
+        # Act
+        saved = self.graph_log([], **failing_list)
 
         # Assert
         data = json.loads(saved)
@@ -302,6 +329,26 @@ class ToolDescriptionGraphTests(unittest.TestCase):
         # Assert
         self.assertEqual(process.returncode, 143)
         self.assertEqual(list((self.root / "temp").iterdir()), [])
+
+    def test_a_capture_stopped_while_agent_proxy_starts_leaves_no_proxy_running(self):
+        # Arrange
+        never_ready = 'import fs from "node:fs"; fs.writeFileSync(process.env.RECEIVED, `${process.pid}\\n`); setInterval(() => {}, 1000);\n'
+        (self.root / "proxy.mjs").write_text(never_ready, encoding="utf-8")
+        process = self.start("--proxy", str(self.root / "proxy.mjs"))
+        deadline = time.monotonic() + 10
+        while not self.received.read_text().endswith("\n") and time.monotonic() < deadline:
+            time.sleep(0.05)
+        proxy_pid = int(self.received.read_text())
+
+        # Act
+        process.send_signal(signal.SIGTERM)
+        process.communicate(timeout=10)
+
+        # Assert
+        with self.assertRaises(ProcessLookupError):
+            while time.monotonic() < deadline:  # the system needs a moment to clear a killed process
+                os.kill(proxy_pid, 0)
+                time.sleep(0.05)
 
 
 if __name__ == "__main__":
