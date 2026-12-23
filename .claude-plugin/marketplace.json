@@ -51,7 +51,7 @@
     {
       "name": "tool-description-graph",
       "source": "./plugins/tool-description-graph",
-      "description": "Graphs the tool descriptions Claude Code sends to Anthropic, ranked by size, so you can see which tool or MCP server fills the context"
+      "description": "Graphs the tool descriptions Claude Code sends to Anthropic, ranked by size, so you can see which tool, MCP server or plugin fills the context"
     }
   ]
 }

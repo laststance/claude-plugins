@@ -1,6 +1,6 @@
 # tool-description-graph
 
-A Claude Code plugin that graphs the tool descriptions Claude Code sends to Anthropic. It captures the first request of a new session through a local logging proxy, ranks every tool and MCP server by size, and shows each full description.
+A Claude Code plugin that graphs the tool descriptions Claude Code sends to Anthropic. It captures the first request of a new session through a local logging proxy, ranks every tool and MCP server by size, and shows each full description. It also shows how much each installed plugin adds to the request through its skills, agents, MCP tools and MCP server instructions.
 
 ## Install
 
@@ -39,7 +39,7 @@ Run it in the project you want to look at. MCP servers, plugins and permissions 
 /tool-description-graph
 ```
 
-You can also ask in your own words, such as "which MCP server fills my context?". If another command already has that name, type `/tool-description-graph:tool-description-graph`.
+You can also ask in your own words, such as "which MCP server or plugin fills my context?". If another command already has that name, type `/tool-description-graph:tool-description-graph`.
 
 | Option | Does |
 | --- | --- |
@@ -55,8 +55,10 @@ The graph (HTML) and its data (JSON) land in `~/.claude/tool-description-graph/`
 ## What it sends and keeps
 
 - A capture sends one real request, `Reply with exactly: ok`, with your own login and model, so it counts toward your usage. `--from` sends nothing.
-- The raw log of a capture holds your `CLAUDE.md` and messages. It stays in a private temporary folder, and the script deletes it at the end. The two saved files hold tool names, descriptions and schemas only.
-- Tokens per tool are estimates, from the request's own bytes per billed token.
+- The raw log of a capture holds your `CLAUDE.md` and messages. It stays in a private temporary folder, and the script deletes it at the end. The two saved files hold tool names, descriptions and schemas. They also hold the names and versions of your plugins, and the text of their skills, agents and MCP server instructions.
+- The script runs `claude plugin list --json` to learn the plugin names. If that command fails, the graph has no **By plugin** card.
+- Text that a plugin's hook adds is not counted, because the request does not say which plugin it came from.
+- Tokens per tool and per plugin are estimates, from the request's own bytes per billed token.
 
 ## Verify a checkout
 

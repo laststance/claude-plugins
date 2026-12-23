@@ -14,7 +14,7 @@ Claude Code plugins and mods by [Laststance.io](https://github.com/laststance). 
 | [serena-activate](plugins/serena-activate) | Briefs Claude on Serena in the system prompt and puts its tools in front, so it is used without being asked | (mod) |
 | [syntax-highlight](plugins/syntax-highlight) | Colours Claude's Bash commands and what they print (Markdown, JSON, diffs, `ls -l`, `grep -n`, `plutil -p`) with your editor's theme | (mod) |
 | [thinking-log](plugins/thinking-log) | Shows Claude's thinking as dim lines in the normal transcript, above what it led to | (mod) |
-| [tool-description-graph](plugins/tool-description-graph) | Graphs the tool descriptions Claude Code sends to Anthropic, ranked by size, so you can see which tool or MCP server fills the context | `/tool-description-graph` |
+| [tool-description-graph](plugins/tool-description-graph) | Graphs the tool descriptions Claude Code sends to Anthropic, ranked by size, so you can see which tool, MCP server or plugin fills the context | `/tool-description-graph` |
 
 ## Install
 
