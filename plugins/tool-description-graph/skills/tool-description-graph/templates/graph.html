@@ -126,6 +126,14 @@
     { key: "agentBytes", label: "Agents", color: "var(--agents)" },
     { key: "mcpBytes", label: "MCP tools and server instructions", color: "var(--mcp)" },
   ];
+  // Every kind of part in the data: the bar segment it counts toward and its name in the table.
+  const KINDS = {
+    "skill": { key: "skillBytes", label: "Skill" },
+    "agent": { key: "agentBytes", label: "Agent" },
+    "mcp tool": { key: "mcpBytes", label: "MCP tool" },
+    "mcp tool name": { key: "mcpBytes", label: "MCP tool, sent by name only" },
+    "mcp server instructions": { key: "mcpBytes", label: "MCP server instructions" },
+  };
 
   /** Create an element. Text goes in as text, never as HTML: tool descriptions are untrusted. */
   function element(tag, className, text) {
@@ -219,10 +227,7 @@
     const counted = plugins.filter((plugin) => plugin.bytes > 0);
     for (const plugin of counted) {
       const item = { name: plugin.name, bytes: plugin.bytes, skillBytes: 0, agentBytes: 0, mcpBytes: 0 };
-      for (const part of plugin.parts) {
-        // The three MCP kinds share one color.
-        item[part.kind === "skill" ? "skillBytes" : part.kind === "agent" ? "agentBytes" : "mcpBytes"] += part.bytes;
-      }
+      for (const part of plugin.parts) item[KINDS[part.kind].key] += part.bytes;
       const head = element("tr");
       for (const title of ["Part", "Kind", "Tokens (estimate)"]) head.append(element("th", "", title));
       const table = element("table", "parts");
@@ -231,7 +236,7 @@
         const name = element("td");
         name.append(element("div", "", part.name), element("div", "muted text", part.text));
         const line = element("tr");
-        line.append(name, element("td", "", part.kind), element("td", "", number(tokens(part.bytes))));
+        line.append(name, element("td", "", KINDS[part.kind].label), element("td", "", number(tokens(part.bytes))));
         table.append(line);
       }
       const fold = element("details");
