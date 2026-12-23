@@ -64,3 +64,7 @@ Add a line here in the same pull request that bumps a version in `plugin.json`.
 ## thinking-log
 
 - **0.1.0** (2026-11-22): feat: add blackout and thinking-log mods
+
+## tool-description-graph
+
+- **0.1.0** (2026-12-23): Add the tool-description-graph plugin, moved from laststance/skills (#62)
