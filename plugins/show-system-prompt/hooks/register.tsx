@@ -39,7 +39,7 @@ async function showSystemPrompt($: EngineInterface): Promise<string> {
   const { isPlaced } = await $.ui.open({
     id: PANE_ID,
     title: 'System prompt',
-    // The whole window and the keyboard, so the arrow and page keys scroll at once
+    // The whole window where the layout allows it, and the keyboard, so the arrow and page keys scroll at once
     placement: 'full',
     focus: true,
     closeOnEscape: true,
@@ -56,7 +56,7 @@ async function showSystemPrompt($: EngineInterface): Promise<string> {
  * @returns Nothing; the hooks it adds are the mod.
  * @example
  * // typing `/show-system-prompt`
- * // => a pane titled "System prompt" fills the window with the prompt's text; Esc closes it
+ * // => a pane shows the prompt's text; Esc closes it
  */
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {

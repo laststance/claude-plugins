@@ -55,7 +55,7 @@ Add a line here in the same pull request that bumps a version in `plugin.json`.
 
 ## show-system-prompt
 
-- **0.1.0** (2026-12-24): Add the show-system-prompt mod
+- **0.1.0** (2026-12-24): Add the show-system-prompt mod (#65)
 
 ## syntax-highlight
 

@@ -20,7 +20,7 @@ Tested with Claude Code 2.1.357.
 
 ## Use
 
-- `/show-system-prompt` opens a pane titled **System prompt** over the whole window.
+- `/show-system-prompt` opens a pane with the system prompt. It fills the window in the terminal's fullscreen layout, and sits above the prompt box otherwise.
 - The arrow keys and page keys scroll it. **Esc** closes it.
 - Run the command again to see the prompt as it is then, with the sections that other mods add.
 - Where no pane can be drawn, as under `claude -p "/show-system-prompt"`, the command prints the prompt instead. Claude Code puts `show-system-prompt: ` in front of it.
