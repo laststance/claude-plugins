@@ -47,6 +47,11 @@
       "name": "thinking-log",
       "source": "./plugins/thinking-log",
       "description": "Shows Claude's streamed thinking summary as dim lines in the session transcript"
+    },
+    {
+      "name": "tool-description-graph",
+      "source": "./plugins/tool-description-graph",
+      "description": "Graphs the tool descriptions Claude Code sends to Anthropic, ranked by size, so you can see which tool or MCP server fills the context"
     }
   ]
 }
