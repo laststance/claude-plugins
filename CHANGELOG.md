@@ -67,4 +67,5 @@ Add a line here in the same pull request that bumps a version in `plugin.json`.
 
 ## tool-description-graph
 
+- **0.2.0** (2026-12-24): tool-description-graph 0.2.0: show how much each plugin adds to the request (#64)
 - **0.1.0** (2026-12-23): Add the tool-description-graph plugin, moved from laststance/skills (#62)

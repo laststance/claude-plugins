@@ -9,12 +9,14 @@
     color-scheme: light;
     --page: #f9f9f9; --surface: #ffffff; --text: #191919; --text-2: #666666;
     --line: #e7e7e7; --axis: #c2c2c2; --description: #257de0; --parameters: #f47230;
+    --skills: #00b894; --agents: #6a4ce2; --mcp: #ee7fac;
   }
   @media (prefers-color-scheme: dark) {
     :root {
       color-scheme: dark;
       --page: #0b0b0b; --surface: #191919; --text: #efefef; --text-2: #9c9c9c;
       --line: #303030; --axis: #474747; --description: #338ced; --parameters: #e76624;
+      --skills: #00a888; --agents: #9887ef; --mcp: #e24d8b;
     }
   }
   * { box-sizing: border-box; }
@@ -54,6 +56,9 @@
   th, td { padding: 5px 10px 5px 0; border-bottom: 1px solid var(--line); text-align: right; font-variant-numeric: tabular-nums; }
   th { color: var(--text-2); font-weight: 500; }
   th:nth-child(-n+2), td:nth-child(-n+2) { text-align: left; }
+  .parts td { vertical-align: top; }
+  .parts td:first-child { overflow-wrap: anywhere; }
+  #plugin-notes { margin-top: 10px; }
   .names { margin-top: 12px; display: grid; gap: 10px; }
   #tip { position: fixed; z-index: 1; display: none; max-width: 320px; padding: 8px 12px; pointer-events: none;
     background: var(--surface); border: 1px solid var(--axis); border-radius: 8px; box-shadow: 0 4px 16px rgb(0 0 0 / .18); }
@@ -77,6 +82,13 @@
     <p class="muted">Estimated tokens of all tools from Claude Code itself (built-in) and from each MCP server</p>
     <div class="legend"></div>
     <div id="sources"></div>
+  </section>
+  <section class="card" id="plugin-card">
+    <h2>By plugin</h2>
+    <p class="muted">Estimated tokens each plugin adds to this request. Click a plugin to see its parts. Its MCP tools also count under By source.</p>
+    <div class="legend" id="plugin-legend"></div>
+    <div id="plugins"></div>
+    <div id="plugin-notes"></div>
   </section>
   <section class="card">
     <h2>By tool</h2>
@@ -109,6 +121,19 @@
     { key: "descriptionBytes", label: "Description", color: "var(--description)" },
     { key: "parametersBytes", label: "Name and input_schema", color: "var(--parameters)" },
   ];
+  const PLUGIN_PARTS = [
+    { key: "skillBytes", label: "Skills", color: "var(--skills)" },
+    { key: "agentBytes", label: "Agents", color: "var(--agents)" },
+    { key: "mcpBytes", label: "MCP tools and server instructions", color: "var(--mcp)" },
+  ];
+  // Every kind of part in the data: the bar segment it counts toward and its name in the table.
+  const KINDS = {
+    "skill": { key: "skillBytes", label: "Skill" },
+    "agent": { key: "agentBytes", label: "Agent" },
+    "mcp tool": { key: "mcpBytes", label: "MCP tool" },
+    "mcp tool name": { key: "mcpBytes", label: "MCP tool, sent by name only" },
+    "mcp server instructions": { key: "mcpBytes", label: "MCP server instructions" },
+  };
 
   /** Create an element. Text goes in as text, never as HTML: tool descriptions are untrusted. */
   function element(tag, className, text) {
@@ -119,10 +144,10 @@
   }
 
   const tip = byId("tip");
-  /** Show the two parts of a bar next to the pointer or, on keyboard focus, below the row. */
-  function showTip(item, x, y) {
+  /** Show the parts of a bar next to the pointer or, on keyboard focus, below the row. */
+  function showTip(item, parts, x, y) {
     tip.replaceChildren(element("strong", "", `${number(tokens(item.bytes))} tokens`), element("div", "muted", item.name));
-    for (const part of PARTS) {
+    for (const part of parts) {
       const line = element("div");
       const key = element("i");
       key.style.background = part.color;
@@ -135,14 +160,15 @@
   }
   const hideTip = () => { tip.style.display = "none"; };
 
-  /** Build one bar row. Both charts use it, so a color means the same in each. */
-  function row(tag, item, largest) {
+  /** Build one bar row. Every chart uses it; `parts` names the colors the bar is made of. */
+  function row(tag, item, largest, parts = PARTS) {
     const node = element(tag, "row");
     if (tag === "div") node.tabIndex = 0;
     const plot = element("div", "plot");
     const bar = element("div", "bar");
     bar.style.width = `${(item.bytes / largest) * 100}%`;
-    for (const part of PARTS) {
+    // An empty segment would still take 1px and a gap, and the rounded end with it.
+    for (const part of parts.filter((part) => item[part.key] > 0)) {
       const segment = element("span");
       segment.style.background = part.color;
       segment.style.flex = `${item[part.key]} 0 0`;
@@ -150,13 +176,13 @@
     }
     plot.append(bar);
     node.append(element("span", "name", item.name), plot, element("span", "value", number(tokens(item.bytes))));
-    node.addEventListener("pointermove", (event) => showTip(item, event.clientX, event.clientY));
+    node.addEventListener("pointermove", (event) => showTip(item, parts, event.clientX, event.clientY));
     node.addEventListener("pointerleave", hideTip);
     node.addEventListener("focus", () => {
       // A click also focuses the row; the pointer already placed the tooltip then.
       if (!node.matches(":focus-visible")) return;
       const box = node.getBoundingClientRect();
-      showTip(item, box.left + box.width / 2, box.bottom - 10);
+      showTip(item, parts, box.left + box.width / 2, box.bottom - 10);
     });
     node.addEventListener("blur", hideTip);
     return node;
@@ -185,7 +211,7 @@
   }
 
   for (const legend of document.querySelectorAll(".legend")) {
-    for (const part of PARTS) {
+    for (const part of legend.id === "plugin-legend" ? PLUGIN_PARTS : PARTS) {
       const entry = element("span");
       const swatch = element("i");
       swatch.style.background = part.color;
@@ -195,6 +221,43 @@
   }
 
   for (const source of ranked) byId("sources").append(row("div", source, ranked[0].bytes));
+
+  /** Draw one row per plugin with its parts in a table below, then what the rows leave out. */
+  function drawPlugins(plugins) {
+    const counted = plugins.filter((plugin) => plugin.bytes > 0);
+    for (const plugin of counted) {
+      const item = { name: plugin.name, bytes: plugin.bytes, skillBytes: 0, agentBytes: 0, mcpBytes: 0 };
+      for (const part of plugin.parts) item[KINDS[part.kind].key] += part.bytes;
+      const head = element("tr");
+      for (const title of ["Part", "Kind", "Tokens (estimate)"]) head.append(element("th", "", title));
+      const table = element("table", "parts");
+      table.append(head);
+      for (const part of plugin.parts) {
+        const name = element("td");
+        name.append(element("div", "", part.name), element("div", "muted text", part.text));
+        const line = element("tr");
+        line.append(name, element("td", "", KINDS[part.kind].label), element("td", "", number(tokens(part.bytes))));
+        table.append(line);
+      }
+      const fold = element("details");
+      const detail = element("div", "detail");
+      detail.append(table);
+      // `counted` keeps the order of `plugins`, largest first.
+      fold.append(row("summary", item, counted[0].bytes, PLUGIN_PARTS), detail);
+      byId("plugins").append(fold);
+    }
+
+    const empty = plugins.filter((plugin) => plugin.bytes === 0).map((plugin) => plugin.name);
+    const notes = [
+      empty.length ? `Enabled, with nothing to count: ${empty.join(", ")}.` : "",
+      "Text that a plugin's hook adds is not counted: the request does not say which plugin it came from.",
+      data.fromLog ? "Plugin names are those installed now, not when the log was written." : "",
+    ];
+    for (const note of notes.filter(Boolean)) byId("plugin-notes").append(element("p", "muted", note));
+  }
+  // `plugins` is null when `claude plugin list` could not run.
+  if (data.plugins) drawPlugins(data.plugins);
+  byId("plugin-card").hidden = !data.plugins;
 
   for (const tool of data.tools) {
     const fold = element("details");
