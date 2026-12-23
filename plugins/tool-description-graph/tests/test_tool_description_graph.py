@@ -202,7 +202,7 @@ class ToolDescriptionGraphTests(unittest.TestCase):
         # Arrange
         system = (
             f"{SERVERS}## plugin:demo-docs:docs_api\nDemo server.\n\n## Usage\n\nCall find first.\n\n"
-            "## Limits\n\nTen calls.\n\n## serena\nSymbol tools."
+            "## plugin_setup\n\nTen calls.\n\n## serena\nSymbol tools."
         )
         tools = [tool("mcp__plugin_demo-docs_docs_api__find", "Finds."), tool("mcp__serena__find", "Finds.")]
 
@@ -212,7 +212,7 @@ class ToolDescriptionGraphTests(unittest.TestCase):
         # Assert
         self.assertEqual(
             plugins["demo-docs"][("mcp server instructions", "plugin:demo-docs:docs_api")],
-            "Demo server.\n\n## Usage\n\nCall find first.\n\n## Limits\n\nTen calls.",
+            "Demo server.\n\n## Usage\n\nCall find first.\n\n## plugin_setup\n\nTen calls.",
         )
 
     def test_a_plugin_that_claude_does_not_list_is_found_through_its_mcp_server(self):

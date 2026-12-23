@@ -85,8 +85,9 @@ def claude_code_texts(request):
     """Yield the message texts that hold Claude Code's own lists.
 
     `deferred_names` and `plugin_sizes` read their lists from these alone: a user
-    can quote such a list, in a message or in CLAUDE.md, and only Claude Code's
-    own one may reach the saved files.
+    can quote such a list, in a message or in CLAUDE.md, and that text must stay
+    out of the saved files. A person who types a whole reminder that opens with
+    one of these lists still passes, because the request looks the same.
     """
     for message in request.get("messages", []):
         content = message.get("content")
@@ -237,7 +238,7 @@ def server_blocks(text, sources):
     """
     headings = [
         heading for heading in re.finditer(r"^## (.+)$", text, re.M)
-        if as_in_tool_names(heading[1]) in sources or as_in_tool_names(heading[1]).startswith("plugin_")
+        if as_in_tool_names(heading[1]) in sources or heading[1].startswith("plugin:")
     ]
     for heading, block in split_at(headings, text):
         # An older version closes its reminder right after the last server.
