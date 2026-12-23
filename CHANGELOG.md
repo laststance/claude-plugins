@@ -53,6 +53,10 @@ Add a line here in the same pull request that bumps a version in `plugin.json`.
 - **0.1.1** (2026-11-22): fix(serena-activate): confirm with a one-time toast instead of a ⚠-pinned status line
 - **0.1.0** (2026-11-22): feat: add serena-activate mod and desktop-notification hook plugin
 
+## show-system-prompt
+
+- **0.1.0** (2026-12-24): Add the show-system-prompt mod
+
 ## syntax-highlight
 
 - **0.1.4** (2026-12-03): syntax-highlight 0.1.4: worker failure notice and retry, Claude Code upgrade check, resumed-session colouring (#38)
