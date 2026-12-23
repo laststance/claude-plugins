@@ -1,0 +1,11 @@
+{
+  "name": "show-system-prompt",
+  "version": "0.1.0",
+  "description": "/show-system-prompt shows the system prompt of the running session, without tool definitions or skill descriptions",
+  "author": { "name": "Laststance.io", "url": "https://github.com/laststance" },
+  "homepage": "https://github.com/laststance/claude-plugins/tree/main/plugins/show-system-prompt",
+  "repository": "https://github.com/laststance/claude-plugins",
+  "license": "MIT",
+  "keywords": ["claude-code-mod", "system-prompt", "prompt", "pane"],
+  "types": "./types/index.d.ts"
+}
