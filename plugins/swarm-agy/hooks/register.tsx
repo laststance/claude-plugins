@@ -15,6 +15,7 @@ import {
   layoutRows,
   questionIn,
   refusalOf,
+  refusedTitle,
   reportText,
   statusText,
   summaryRow,
@@ -200,7 +201,7 @@ async function openChild($: EngineInterface) {
       const worker = bySession(sessionId)
       if (isAllowed(call)) return true
       if (worker !== undefined) {
-        worker.refused.push(call.title ?? call.name ?? 'an unnamed action')
+        worker.refused.push(refusedTitle(call))
         worker.isCutOff = true
       }
       return false

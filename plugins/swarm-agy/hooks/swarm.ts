@@ -16,8 +16,8 @@ export const MAX_CONTINUATIONS = 3
 
 const MAX_REPORT_CHARACTERS = 8_000
 
-/** The keys a shell request of a worker inside the sandbox has. `BypassSandbox` is the one that must not pass. */
-const SANDBOXED_COMMAND_KEYS = ['CommandLine', 'WaitMsBeforeAsync', 'toolSummary']
+/** The keys a shell request inside the sandbox has (agy 1.6.4). `BypassSandbox` is the one that must not pass. */
+const SANDBOXED_COMMAND_KEYS = ['CommandLine', 'WaitMsBeforeAsync', 'NotificationTimeoutSeconds', 'toolSummary']
 
 /** The control characters the engine refuses a drawing over, and the line breaks a one-line row cannot hold. */
 const UNDRAWABLE_CHARACTERS = /\p{Cc}+/gu
@@ -54,8 +54,24 @@ export type WorkerRequest = { name: string; prompt: string; model?: string; leve
  * isAllowed({ name: 'run_command', rawInput: { CommandLine: 'ls', BypassSandbox: true } }) // => false
  */
 export function isAllowed(call: PermissionCall): boolean {
-  if (call.name !== 'run_command' || call.rawInput === undefined) return false
-  return Object.keys(call.rawInput).every(key => SANDBOXED_COMMAND_KEYS.includes(key))
+  return call.name === 'run_command' && call.rawInput !== undefined && unknownKeys(call).length === 0
+}
+
+/** The keys of a request that no sandboxed shell command has. */
+const unknownKeys = (call: PermissionCall) => Object.keys(call.rawInput ?? {}).filter(key => !SANDBOXED_COMMAND_KEYS.includes(key))
+
+/**
+ * Names a refused action for the worker and for Claude. For a shell command it also says which key was the reason, so
+ * that a harmless key of a later `agy` can be told from a command that wanted to leave the sandbox.
+ *
+ * @param call - The refused request.
+ * @example
+ * refusedTitle({ name: 'run_command', title: 'touch a', rawInput: { CommandLine: 'touch a', BypassSandbox: true } })
+ * // => 'touch a (BypassSandbox)'
+ */
+export function refusedTitle(call: PermissionCall): string {
+  const title = call.title ?? call.name ?? 'an unnamed action'
+  return call.name === 'run_command' ? `${title} (${unknownKeys(call).join(', ')})` : title
 }
 
 /**

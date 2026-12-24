@@ -241,7 +241,7 @@ describe('workers and their reports', () => {
     // Assert
     expect(seen.permissionAnswers).toEqual(['no'])
     expect(seen.delivered[0]?.includes('The rest is done.')).toBe(true)
-    expect(seen.delivered[0]?.includes('[refused by policy]\necho X &gt; a.txt')).toBe(true)
+    expect(seen.delivered[0]?.includes('[refused by policy]\necho X &gt; a.txt (BypassSandbox)')).toBe(true)
   })
 
   test('a worker that only tries refused actions is stopped after three more tries', async ($, on) => {

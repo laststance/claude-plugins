@@ -33,6 +33,10 @@ describe('what a worker may do', () => {
     expect(isAllowed({ name: 'run_command', kind: 'execute', title: 'ls', rawInput: { CommandLine: 'ls', WaitMsBeforeAsync: 5000, toolSummary: 'List files' } })).toBe(true)
   })
 
+  test('a slow shell command in the sandbox runs too', () => {
+    expect(isAllowed({ name: 'run_command', kind: 'execute', title: 'sleep 14', rawInput: { CommandLine: 'sleep 14', WaitMsBeforeAsync: 10_000, NotificationTimeoutSeconds: 30 } })).toBe(true)
+  })
+
   for (const [what, call] of [
     ['the same command outside the sandbox', { name: 'run_command', kind: 'execute', title: 'ls', rawInput: { CommandLine: 'ls', BypassSandbox: true } }],
     ['a command with a key a later agy adds', { name: 'run_command', kind: 'execute', title: 'ls', rawInput: { CommandLine: 'ls', Unsandboxed: true } }],
