@@ -34,6 +34,8 @@ function world(on: On, script: Script) {
     /** Worktrees that are there before the test starts one. */
     earlier: [] as string[],
     fiveHourLeft: 0.82,
+    /** How long `git status` takes. */
+    statusMs: 0,
     opened: 0,
     closed: 0,
     /** Set to a reason to refuse the next prompts, as the engine does after the person stopped Claude. */
@@ -101,7 +103,7 @@ function world(on: On, script: Script) {
     return { value: undefined }
   })
 
-  on('process.run', (_, e) => {
+  on('process.run', async (_, e) => {
     const [program, ...args] = e.argv
     const answer = (stdout: string, exitCode = 0, stderr = '') => ({ value: { exitCode, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false } }) as never
     if (program === 'agy') {
@@ -109,6 +111,7 @@ function world(on: On, script: Script) {
     }
     seen.git.push(args.join(' '))
     if (args[0] === 'rev-parse') return answer(`${e.init?.cwd}\n`)
+    if (args[0] === 'status' && seen.statusMs > 0) await clock.sleep(seen.statusMs)
     if (args[0] === 'status') return answer(seen.changes[e.init?.cwd ?? ''] ?? '')
     if (args[0] === 'worktree' && args[1] === 'list') return answer(['/work/app', ...seen.earlier].map(path => `worktree ${path}\nHEAD abc\nbranch refs/heads/${path === '/work/app' ? 'main' : 'swarm-agy/fixer'}\n`).join('\n'))
     if (args[0] === 'merge-base') return answer('', seen.isMerged ? 0 : 1)
@@ -325,8 +328,10 @@ describe('when something goes wrong', () => {
     const { seen } = world(on, () => ({ never: true }))
     await start($)
     await type($)
-    await call($, 'spawn', { workers: [{ name: 'a', prompt: 'p' }, { name: 'b', prompt: 'p' }] })
+    await call($, 'spawn', { workers: [{ name: 'a', prompt: 'p' }, { name: 'b', prompt: 'p', access: 'write' }] })
     await seen.clock.advance(400)
+    // The write worker's report comes a little later: git lists its changes first
+    seen.statusMs = 100
 
     // Act
     seen.exit(1)

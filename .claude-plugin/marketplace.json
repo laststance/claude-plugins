@@ -39,6 +39,11 @@
       "description": "/show-system-prompt shows the system prompt of the running session, without tool definitions or skill descriptions"
     },
     {
+      "name": "swarm-agy",
+      "source": "./plugins/swarm-agy",
+      "description": "/swarm-agy hands parallel work to Antigravity CLI workers on Gemini models, shows them under the prompt and brings their reports back to Claude"
+    },
+    {
       "name": "syntax-highlight",
       "source": "./plugins/syntax-highlight",
       "description": "Syntax-highlights Claude's Bash commands and what they print (Markdown, JSON, diffs, ls -l, grep -n, plutil -p) with your editor's theme and TextMate grammars"
