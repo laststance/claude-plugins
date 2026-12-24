@@ -1,9 +1,10 @@
 import type { EngineInterface, Register } from 'claude-code'
-import type { SwarmView, WorkerState } from '../types'
+import type { SwarmView, WorkerRequest, WorkerState } from '../types'
 import { createAcpClient, type AcpClient } from './acp'
 import { changesIn, leftWorktrees, makeWorktree, removeWorktree, type Worktree } from './git'
 import {
   BROWSER_SERVER,
+  COLLECT_MS,
   DEFAULT_LEVEL,
   DEFAULT_MAX_WORKERS,
   DEFAULT_MODEL,
@@ -27,7 +28,6 @@ import {
   type Limit,
   type Report,
   type Rights,
-  type WorkerRequest,
 } from './swarm'
 
 /** Where the rows read the swarm from. */
@@ -131,12 +131,18 @@ async function publish($: EngineInterface) {
 
 /** Sends the held reports to Claude in one message, when they are due. */
 async function deliver($: EngineInterface) {
-  // One delivery at a time: a second one would put the reports in two requests
-  while (!isPaused && !isDelivering && isDeliveryDue(held, [...workers.values()].some(isBusy), await $.clock.now())) {
-    const batch = held
-    held = []
+  for (;;) {
+    const now = await $.clock.now()
+    // One delivery at a time: a second one would put the reports in two requests
+    if (isPaused || isDelivering || !isDeliveryDue(held, [...workers.values()].some(isBusy), now)) break
     isDelivering = true
+    let batch: Report[] = []
     try {
+      await $.clock.sleep(COLLECT_MS)
+      // Stopped by the person, or dropped by /swarm-agy stop, in the meantime
+      if (isPaused || held.length === 0) continue
+      batch = held
+      held = []
       const answer = await $.prompt.submit({ text: batch.map(reportText).join('\n\n'), wait: false })
       if (answer.drop === undefined) continue
       // The person stopped Claude and has typed nothing since
@@ -186,16 +192,18 @@ async function refreshLimits($: EngineInterface) {
 async function failWorker($: EngineInterface, worker: Worker, reason: string) {
   // Stopped or failed already: its end has been told
   if (worker.state === 'stopped' || worker.state === 'failed') return
-  const now = await $.clock.now()
-  const unsent = worker.queue.length
+  // Before anything is awaited: a time limit and a lost child may both come here
   worker.state = 'failed'
   worker.detail = reason
+  const now = await $.clock.now()
+  const unsent = worker.queue.length
   worker.seconds = Math.round((now - worker.startedAt) / 1000)
   worker.queue = []
   const empty = usedUp(limits, now)
   const notes = [reason, ...(unsent > 0 ? [`${unsent} queued message(s) never reached it.`] : []), ...(empty === undefined ? [] : [`Also: ${empty}.`])]
   await hold($, worker, now, notes.join('\n'))
   if (worker.sessionId !== undefined && client !== undefined) inBackground($, client.closeWorker(worker.sessionId))
+  if (alive().length === 0) await closeChild($)
   await deliver($)
 }
 
@@ -306,8 +314,10 @@ async function tick($: EngineInterface) {
 async function takeTurn($: EngineInterface, worker: Worker, message: string) {
   let next: string | undefined = message
   while (next !== undefined) {
+    // Before anything is awaited, so that a second message sent now is queued
+    Object.assign(worker, { state: 'running', detail: 'thinking', text: '', refused: [] })
     const startedAt = await $.clock.now()
-    Object.assign(worker, { state: 'running', detail: 'thinking', startedAt, heardAt: startedAt, text: '', refused: [] })
+    Object.assign(worker, { startedAt, heardAt: startedAt })
     worker.turn += 1
     startTicker($)
     await publish($)
@@ -510,13 +520,15 @@ export const register: Register = (on, options) => {
   on('tool.run', { tool: 'mcp__swarm-agy__spawn' }, async ($, e) => {
     // Its report would go to the main conversation, which did not ask for it
     if (e.agentId !== undefined) return { deny: 'Only the main conversation can use swarm-agy workers.' }
-    const requests = (e as unknown as { workers?: WorkerRequest[] }).workers ?? []
+    const requests = e.workers ?? []
     if (requests.length === 0) return { deny: 'Name at least one worker.' }
 
     const now = await $.clock.now()
     const empty = usedUp(limits, now)
     if (empty !== undefined) return { deny: `No worker started: ${empty}.` }
 
+    // The person works with the swarm again, so its reports may come
+    isPaused = false
     const cwd = await $.session.cwd()
     const answers: string[] = []
     const accepted: { request: WorkerRequest; worktree?: Worktree }[] = []
@@ -560,9 +572,10 @@ export const register: Register = (on, options) => {
 
   on('tool.run', { tool: 'mcp__swarm-agy__send' }, async ($, e) => {
     if (e.agentId !== undefined) return { deny: 'Only the main conversation can use swarm-agy workers.' }
-    const { to, text } = e as unknown as { to: string; text: string }
+    const { to, text } = e
     const worker = workers.get(to)
     if (worker === undefined) return { deny: `No worker is named ${to}. Alive: ${alive().map(each => each.name).join(', ') || 'none'}.` }
+    isPaused = false
     if (worker.state === 'failed') return { deny: `${to} has failed: ${worker.detail}. Start a new worker.` }
     if (isBusy(worker)) {
       worker.queue.push(text)
@@ -574,7 +587,7 @@ export const register: Register = (on, options) => {
 
   on('tool.run', { tool: 'mcp__swarm-agy__stop' }, async ($, e) => {
     if (e.agentId !== undefined) return { deny: 'Only the main conversation can use swarm-agy workers.' }
-    const { to } = e as unknown as { to: string }
+    const { to } = e
     const names = to === 'all' ? [...workers.keys()] : [to]
     if (to !== 'all' && !workers.has(to)) return { deny: `No worker is named ${to}.` }
     const notes = await stopWorkers($, names)

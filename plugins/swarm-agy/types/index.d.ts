@@ -29,7 +29,25 @@ export type SwarmView = {
   now: number
 }
 
+/** One worker as Claude asks for it in a `spawn` call. */
+export type WorkerRequest = {
+  name: string
+  prompt: string
+  model?: string
+  level?: string
+  access?: 'read' | 'write'
+  /** `HEAD`: a `write` worker may miss the session's uncommitted changes. */
+  base?: string
+  browser?: boolean
+}
+
 declare module 'claude-code' {
+  interface McpToolInputs {
+    'mcp__swarm-agy__spawn': { workers: WorkerRequest[] }
+    'mcp__swarm-agy__send': { to: string; text: string }
+    'mcp__swarm-agy__stop': { to: string }
+  }
+
   interface PluginState {
     'swarm-agy': {
       /** The workers as the rows draw them. It survives a reload of the mod, the workers do not. */

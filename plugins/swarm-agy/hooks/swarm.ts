@@ -1,4 +1,4 @@
-import type { SwarmView, WorkerState, WorkerView } from '../types'
+import type { SwarmView, WorkerRequest, WorkerState, WorkerView } from '../types'
 import type { McpServer, PermissionCall } from './acp'
 
 export const DEFAULT_MODEL = 'gemini-4-neon'
@@ -11,6 +11,8 @@ export const START_LIMIT_MS = 60_000
 export const SILENCE_LIMIT_MS = 10 * 60_000
 /** How long a report waits for the reports of the other workers. */
 export const HOLD_LIMIT_MS = 10 * 60_000
+/** How long a delivery waits for reports that come at the same moment, as when `agy` ends under several workers. */
+export const COLLECT_MS = 300
 /** How often a worker is told to go on after a refused action, for each message it got. */
 export const MAX_CONTINUATIONS = 3
 
@@ -55,17 +57,6 @@ export type Report = {
   worktree?: { path: string; branch: string; changed: string[] }
   error?: string
   heldSince: number
-}
-
-/** One worker as Claude asks for it in a `spawn` call. */
-export type WorkerRequest = {
-  name: string
-  prompt: string
-  model?: string
-  level?: string
-  access?: 'read' | 'write'
-  base?: string
-  browser?: boolean
 }
 
 /**

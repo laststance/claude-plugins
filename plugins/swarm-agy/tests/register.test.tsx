@@ -31,6 +31,8 @@ function world(on: On, script: Script) {
     changes: {} as Record<string, string>,
     /** Whether the workers' branches are part of the session's commit. */
     isMerged: false,
+    /** Worktrees that are there before the test starts one. */
+    earlier: [] as string[],
     fiveHourLeft: 0.82,
     opened: 0,
     closed: 0,
@@ -108,7 +110,7 @@ function world(on: On, script: Script) {
     seen.git.push(args.join(' '))
     if (args[0] === 'rev-parse') return answer(`${e.init?.cwd}\n`)
     if (args[0] === 'status') return answer(seen.changes[e.init?.cwd ?? ''] ?? '')
-    if (args[0] === 'worktree' && args[1] === 'list') return answer('worktree /work/app\nHEAD abc\nbranch refs/heads/main\n')
+    if (args[0] === 'worktree' && args[1] === 'list') return answer(['/work/app', ...seen.earlier].map(path => `worktree ${path}\nHEAD abc\nbranch refs/heads/${path === '/work/app' ? 'main' : 'swarm-agy/fixer'}\n`).join('\n'))
     if (args[0] === 'merge-base') return answer('', seen.isMerged ? 0 : 1)
     return answer('')
   })
@@ -203,7 +205,7 @@ describe('workers and their reports', () => {
 
     // Act
     const answer = await call($, 'spawn', { workers: [{ name: 'routes', prompt: 'Count the routes.' }, { name: 'forms', prompt: 'Count the forms.' }] })
-    await seen.clock.settle()
+    await seen.clock.advance(400)
 
     // Assert
     expect(answer.result).toBe('routes: started\nforms: started\nTheir reports arrive as messages. End your turn now.')
@@ -222,11 +224,11 @@ describe('workers and their reports', () => {
     await start($)
     await type($)
     await call($, 'spawn', { workers: [{ name: 'scout', prompt: 'Pick a fruit.' }, { name: 'slow', prompt: 'slow' }] })
-    await seen.clock.settle()
+    await seen.clock.advance(400)
 
     // Act
     const answer = await call($, 'send', { to: 'scout', text: 'plum' })
-    await seen.clock.settle()
+    await seen.clock.advance(400)
 
     // Assert
     expect(seen.delivered.length).toBe(1)
@@ -244,10 +246,27 @@ describe('workers and their reports', () => {
     // Act: both calls before the worker's turn can end
     await call($, 'spawn', { workers: [{ name: 'scout', prompt: 'Look around.' }] })
     const answer = await call($, 'send', { to: 'scout', text: 'and count the files' })
-    await seen.clock.settle()
+    await seen.clock.advance(400)
 
     // Assert
     expect(answer.result).toBe('queued: scout reads it after the turn it is in')
+  })
+
+  test('two messages sent to a resting worker at once make one turn after the other', async ($, on) => {
+    // Arrange
+    const { seen } = world(on, () => ({ text: 'ok' }))
+    await start($)
+    await type($)
+    await call($, 'spawn', { workers: [{ name: 'scout', prompt: 'p' }] })
+    await seen.clock.advance(400)
+
+    // Act
+    const answers = await Promise.all([call($, 'send', { to: 'scout', text: 'one' }), call($, 'send', { to: 'scout', text: 'two' })])
+    await seen.clock.advance(400)
+
+    // Assert
+    expect(answers.map(answer => String(answer.result).split(/[.:]/)[0]).sort()).toEqual(['queued', 'sent'])
+    expect(seen.prompts.slice(1)).toEqual(['one', 'two'])
   })
 
   test('a refused action is named in the report, and the worker goes on without it', async ($, on) => {
@@ -260,7 +279,7 @@ describe('workers and their reports', () => {
 
     // Act
     await call($, 'spawn', { workers: [{ name: 'scout', prompt: 'Change a.txt.' }] })
-    await seen.clock.settle()
+    await seen.clock.advance(400)
 
     // Assert
     expect(seen.permissionAnswers).toEqual(['no'])
@@ -276,7 +295,7 @@ describe('workers and their reports', () => {
 
     // Act
     await call($, 'spawn', { workers: [{ name: 'scout', prompt: 'Delete a.txt.' }] })
-    await seen.clock.settle()
+    await seen.clock.advance(400)
 
     // Assert
     expect(seen.permissionAnswers).toEqual(['no', 'no', 'no', 'no'])
@@ -301,20 +320,21 @@ describe('when something goes wrong', () => {
     expect(answer.text?.includes('run `agy` once in a terminal to sign in')).toBe(true)
   })
 
-  test('an agy that ends takes its workers with it, and Claude is told', async ($, on) => {
+  test('an agy that ends takes its workers with it, and Claude hears it once for all of them', async ($, on) => {
     // Arrange
     const { seen } = world(on, () => ({ never: true }))
     await start($)
     await type($)
     await call($, 'spawn', { workers: [{ name: 'a', prompt: 'p' }, { name: 'b', prompt: 'p' }] })
-    await seen.clock.settle()
+    await seen.clock.advance(400)
 
     // Act
     seen.exit(1)
-    await seen.clock.settle()
+    await seen.clock.advance(400)
 
     // Assert
-    expect(seen.delivered.every(message => message.includes('agy ended (exit code 1)'))).toBe(true)
+    expect(seen.delivered.length).toBe(1)
+    expect(seen.delivered[0]?.split('agy ended (exit code 1)').length).toBe(3)
   })
 
   test('a silent worker is given up after ten minutes', async ($, on) => {
@@ -323,14 +343,14 @@ describe('when something goes wrong', () => {
     await start($)
     await type($)
     await call($, 'spawn', { workers: [{ name: 'scout', prompt: 'p' }] })
-    await seen.clock.settle()
+    await seen.clock.advance(400)
 
     // Act
     await seen.clock.advance(599_000)
-    await seen.clock.settle()
+    await seen.clock.advance(400)
     const before = seen.delivered.length
     await seen.clock.advance(3_000)
-    await seen.clock.settle()
+    await seen.clock.advance(400)
 
     // Assert
     expect(before).toBe(0)
@@ -344,19 +364,40 @@ describe('when something goes wrong', () => {
     await type($)
     seen.stop = 'the session was stopped and nobody has sent input since'
     await call($, 'spawn', { workers: [{ name: 'scout', prompt: 'Count the routes.' }] })
-    await seen.clock.settle()
+    await seen.clock.advance(400)
 
     // Act
     seen.stop = undefined
-    await seen.clock.settle()
+    await seen.clock.advance(400)
     const whilePaused = [...seen.delivered]
     await type($)
-    await seen.clock.advance(100)
+    await seen.clock.advance(500)
 
     // Assert
     expect(whilePaused).toEqual([])
     expect(seen.delivered.length).toBe(1)
     expect(seen.delivered[0]?.includes('Six routes.')).toBe(true)
+  })
+
+  test('when Claude uses the workers again after a stop, reports come again by themselves', async ($, on) => {
+    // Arrange
+    const { seen, view } = world(on, () => ({ text: 'Six routes.' }))
+    await start($)
+    await type($)
+    seen.stop = 'the session was stopped and nobody has sent input since'
+    await call($, 'spawn', { workers: [{ name: 'scout', prompt: 'p' }] })
+    await seen.clock.advance(400)
+    const heldCount = view()?.heldCount
+
+    // Act
+    seen.stop = undefined
+    await call($, 'send', { to: 'scout', text: 'again' })
+    await seen.clock.advance(400)
+
+    // Assert
+    expect(heldCount).toBe(1)
+    expect(seen.delivered.length).toBe(1)
+    expect(seen.delivered[0]?.split('</agy-report>').length).toBe(3)
   })
 
   test("a Claude Code subagent cannot start workers, whose reports it would never see", async ($, on) => {
@@ -384,7 +425,7 @@ describe('write workers', () => {
 
     // Act
     const answer = await call($, 'spawn', FIXER)
-    await seen.clock.settle()
+    await seen.clock.advance(400)
 
     // Assert
     expect(String(answer.result).startsWith(`fixer: started in ${TREE}`)).toBe(true)
@@ -414,7 +455,7 @@ describe('write workers', () => {
     await start($)
     await type($)
     await call($, 'spawn', FIXER)
-    await seen.clock.settle()
+    await seen.clock.advance(400)
     seen.changes[TREE] = ' M src/a.ts\n'
     seen.isMerged = true
 
@@ -431,7 +472,7 @@ describe('write workers', () => {
     await start($)
     await type($)
     await call($, 'spawn', FIXER)
-    await seen.clock.settle()
+    await seen.clock.advance(400)
 
     await call($, 'stop', { to: 'fixer' })
 
@@ -443,13 +484,54 @@ describe('write workers', () => {
     await start($)
     await type($)
     await call($, 'spawn', FIXER)
-    await seen.clock.settle()
+    await seen.clock.advance(400)
     seen.isMerged = true
 
     const answer = await call($, 'stop', { to: 'fixer' })
 
     expect(answer.result).toBe('stopped: fixer')
     expect(seen.git.slice(-2)).toEqual([`worktree remove ${TREE}`, 'branch -d swarm-agy/fixer'])
+  })
+})
+
+describe('what earlier write workers left', () => {
+  const TREE = '/work/app/.claude/worktrees/swarm-agy-fixer'
+  const FIXER = { workers: [{ name: 'fixer', prompt: 'p', access: 'write' }] }
+
+  test('/swarm-agy status names a worktree that still holds work', async ($, on) => {
+    const { seen } = world(on, () => ({ text: 'ok' }))
+    seen.earlier = [TREE]
+    seen.changes[TREE] = ' M a.ts\n'
+    await start($)
+
+    const answer = await type($, 'status')
+
+    expect(answer.text?.includes(`left over: ${TREE} (swarm-agy/fixer, 1 uncommitted file(s))`)).toBe(true)
+  })
+
+  test('its name cannot be used again while its work is not merged', async ($, on) => {
+    const { seen } = world(on, () => ({ text: 'ok' }))
+    seen.earlier = [TREE]
+    await start($)
+    await type($)
+
+    const answer = await call($, 'spawn', FIXER)
+
+    expect(answer.result).toBe(`fixer: refused: an earlier worker of that name left unmerged work in ${TREE}. Merge it or use another name`)
+    expect(seen.git.some(command => command.startsWith('worktree remove'))).toBe(false)
+  })
+
+  test('once merged, the name is free again', async ($, on) => {
+    const { seen } = world(on, () => ({ text: 'ok' }))
+    seen.earlier = [TREE]
+    seen.isMerged = true
+    await start($)
+    await type($)
+
+    const answer = await call($, 'spawn', FIXER)
+
+    expect(String(answer.result).startsWith(`fixer: started in ${TREE}`)).toBe(true)
+    expect(seen.git.includes(`worktree remove ${TREE}`)).toBe(true)
   })
 })
 
@@ -460,7 +542,7 @@ describe('browser workers', () => {
     await type($)
 
     await call($, 'spawn', { workers: [{ name: 'qa', prompt: 'Open http://localhost:3000.', browser: true }, { name: 'reader', prompt: 'Read.' }] })
-    await seen.clock.settle()
+    await seen.clock.advance(400)
 
     expect(seen.sessions.map(session => session.mcpServers.map(server => server.name))).toEqual([['swarm-browser'], []])
   })
@@ -474,7 +556,7 @@ describe('the Gemini quota', () => {
     await start($)
     await type($)
     await call($, 'spawn', { workers: [{ name: 'first', prompt: 'p' }] })
-    await seen.clock.advance(1000)
+    await seen.clock.advance(1400)
 
     // Act
     const answer = await call($, 'spawn', { workers: [{ name: 'second', prompt: 'p' }] })
@@ -521,7 +603,7 @@ describe('the rows under the prompt', () => {
     await start($)
     await type($)
     await call($, 'spawn', { workers: [{ name: 'scout', prompt: 'p' }] })
-    await seen.clock.settle()
+    await seen.clock.advance(400)
 
     // Act
     const during = await $.ui.mount(STATUS_LINE as never)
@@ -546,7 +628,7 @@ describe('a reload of the mod', () => {
 
     // Act
     await start($)
-    await seen.clock.settle()
+    await seen.clock.advance(400)
 
     // Assert
     expect(seen.tools).toEqual(['spawn', 'send', 'stop'])

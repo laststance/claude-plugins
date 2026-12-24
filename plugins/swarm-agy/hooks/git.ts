@@ -54,6 +54,12 @@ export async function makeWorktree(
   const root = list.out.split('\n')[0]?.replace(/^worktree /, '') || folder
   const path = `${root}/.claude/worktrees/swarm-agy-${name}`
   const branch = branchOf(name)
+
+  // An earlier worker of this name: its worktree goes when its work is merged, and stays when it is not
+  if (list.out.includes(`worktree ${path}\n`) && !(await removeWorktree($, folder, { path, branch, links: [] }))) {
+    return { refusal: `an earlier worker of that name left unmerged work in ${path}. Merge it or use another name` }
+  }
+
   const added = await git($, folder, ['worktree', 'add', '-b', branch, path, 'HEAD'])
   if (!added.isOk) return { refusal: `git could not make its worktree: ${added.why}` }
 
