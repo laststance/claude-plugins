@@ -81,6 +81,16 @@ class ToolDescriptionGraphTests(unittest.TestCase):
         _, errors = process.communicate(timeout=30)
         return process.returncode, errors
 
+    def keys_until_enter(self, **variables):
+        """Run a capture until it presses Enter or 10 seconds pass, stop it, and return the keys it sent."""
+        process = self.start("--proxy", str(self.root / "proxy.mjs"), "--wait", "1", **variables)
+        deadline = time.monotonic() + 10
+        while b"\r" not in self.received.read_bytes() and process.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        process.terminate()
+        process.communicate(timeout=10)
+        return self.received.read_bytes()
+
     def graph_log(self, messages, tools=(), **variables):
         log = self.root / "one.request.txt"
         tools = [tool("Bash", "Runs a command — 実行"), *tools]
@@ -313,6 +323,38 @@ class ToolDescriptionGraphTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("does not trust", errors)
         self.assertNotIn(b"\r", self.received.read_bytes())
+
+    def test_an_offer_that_opens_after_typing_is_not_accepted(self):
+        # Arrange
+        offer = "Turn on cloud memory for local sessions?\r\n\x1b[36m❯ \x1b[3GYes, turn on\x1b[m\r\n  Not now"
+
+        # Act
+        code, errors = self.capture(DIALOG=offer, LATE="1")
+
+        # Assert
+        self.assertEqual(code, 1)
+        self.assertIn("Enter would have picked an option", errors)
+        self.assertNotIn(b"\r", self.received.read_bytes())
+
+    def test_an_offer_that_was_open_before_typing_does_not_stop_the_capture(self):
+        # Arrange
+        offer = "Turn on cloud memory for local sessions?\r\n❯ Yes, turn on\r\n  Not now"
+
+        # Act
+        keys = self.keys_until_enter(DIALOG=offer)
+
+        # Assert
+        self.assertEqual(keys, b"Reply with exactly: ok\r")
+
+    def test_a_question_that_leaves_the_keys_to_the_prompt_box_does_not_stop_the_capture(self):
+        # Arrange
+        question = "Which one?\r\n  1. First\r\nSend or clear your message to answer\r\n❯\u00a0Reply with exactly: ok"
+
+        # Act
+        keys = self.keys_until_enter(DIALOG=question, LATE="1")
+
+        # Assert
+        self.assertEqual(keys, b"Reply with exactly: ok\r")
 
     def test_a_terminated_capture_leaves_no_raw_log_behind(self):
         # Arrange
