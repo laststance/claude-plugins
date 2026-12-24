@@ -1,6 +1,6 @@
 {
   "name": "tool-description-graph",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Graphs the tool descriptions Claude Code sends to Anthropic, ranked by size, so you can see which tool, MCP server or plugin fills the context",
   "author": { "name": "Laststance.io", "url": "https://github.com/laststance" },
   "homepage": "https://github.com/laststance/claude-plugins/tree/main/plugins/tool-description-graph",

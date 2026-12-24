@@ -43,6 +43,8 @@ MANAGED_SETTINGS = (
 STARTUP_APPROVALS = re.compile(
     r"newmcpservers?foundinthisproject|allowexternalclaude\.mdfileimports|detectedacustomapikey", re.I
 )
+# The mark on the selected option of a menu, read without spaces. The prompt box has the same mark before its text.
+MENU_MARK = re.compile(rf"❯(?!{re.escape(PROMPT.replace(' ', ''))})")
 # Variables a running Claude Code session hands to its child processes. A capture
 # that kept them would describe a child session, not the one the user opens.
 SESSION_VARIABLES = {
@@ -347,6 +349,21 @@ def stop_at_startup_dialog(screen):
         fail(f"Claude Code asks for an approval in {os.getcwd()}. Answer it in `claude`, then run this again")
 
 
+def stop_at_open_menu(drawn):
+    """Stop when Claude Code drew a menu after the prompt was typed. `capture` calls it before Enter.
+
+    Enter would pick the marked option, such as "Yes, turn on" of the cloud memory offer.
+    It looks for the mark and not for a wording, so it stops at offers this script does not know.
+
+    @param drawn - What Claude Code drew since the typing. The first letter closes an offer that was open before.
+    """
+    if MENU_MARK.search(plain(drawn).replace(" ", "")):
+        fail(
+            "Claude Code opened a menu after the prompt was typed, and Enter would have picked an option. "
+            f"Run this again. If it stops here again, open `claude` in {os.getcwd()} and answer the menu"
+        )
+
+
 def start_proxy(proxy, folder):
     """Run a private copy of agent-proxy on a free port and return (process, port).
 
@@ -440,9 +457,10 @@ def capture(proxy, model, wait):
             if not typed and elapsed > wait:
                 stop_at_startup_dialog(screen)
                 os.write(terminal, PROMPT.encode())
-                typed = True
+                typed, drawn_before = True, len(screen)
             elif typed and not entered and elapsed > wait + 0.5:
                 stop_at_startup_dialog(screen)  # again: one can open after the prompt was typed
+                stop_at_open_menu(screen[drawn_before:])
                 os.write(terminal, b"\r")  # apart from the text, or the input box takes both as one paste
                 entered = True
             request_file = first_logged_request(folder / "logs")
