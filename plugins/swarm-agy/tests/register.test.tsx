@@ -1,0 +1,420 @@
+import { describe, expect, mock, test } from 'claude-code/testing'
+import type { Engine } from 'claude-code/testing'
+import type { On } from 'claude-code'
+import type { SwarmView } from '../types'
+
+/** What a fake worker does with one message: it answers, or asks to do something first. */
+type Script = (message: string, turn: number) => { text?: string; asks?: { title: string; rawInput: object }; never?: true; error?: string }
+
+/**
+ * Stands for everything beneath the mod: an `agy acp` child that follows a script, and the engine calls the mod makes.
+ *
+ * @param on - The test's `on`.
+ * @param script - What the workers answer.
+ */
+function world(on: On, script: Script) {
+  const clock = mock.clock(on)
+  const state = new Map<string, unknown>()
+  const seen = {
+    clock,
+    /** The messages Claude got, in order. */
+    delivered: [] as string[],
+    /** Every message a worker got. */
+    prompts: [] as string[],
+    tools: [] as string[],
+    permissionAnswers: [] as string[],
+    opened: 0,
+    closed: 0,
+    /** Set to a reason to refuse the next prompts, as the engine does after the person stopped Claude. */
+    stop: undefined as string | undefined,
+    openFailure: undefined as string | undefined,
+    exit: (code: number) => print({ exit: { code, signal: null } }),
+  }
+
+  // The child's stdout: pieces that wait for a read, or reads that wait for a piece
+  const pieces: object[] = []
+  const reads: ((piece: object) => void)[] = []
+  const print = (piece: object) => {
+    const read = reads.shift()
+    if (read) read(piece)
+    else pieces.push(piece)
+  }
+  const say = (message: object) => print({ stream: 'stdout', text: `${JSON.stringify({ jsonrpc: '2.0', ...message })}\n` })
+
+  let sessions = 0
+  const turns = new Map<string, number>()
+  const open = new Map<number, { id: number; sessionId: string }>()
+  const finish = (id: number, sessionId: string, text: string | undefined) => {
+    if (text !== undefined) say({ method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } } })
+    say({ id, result: { stopReason: 'end_turn', usage: { inputTokens: 1000, outputTokens: 100 } } })
+  }
+
+  on('process.open', () => {
+    if (seen.openFailure !== undefined) return { deny: seen.openFailure }
+    seen.opened += 1
+    return { value: { token: 'child' as never, pid: 1 } }
+  })
+  on('process.close', () => {
+    seen.closed += 1
+    return { value: undefined }
+  })
+  on('process.read', async () => ({ value: (pieces.shift() ?? (await new Promise<object>(resolve => reads.push(resolve)))) as never }))
+  on('process.send', (_, e) => {
+    const { id, method, params, result } = JSON.parse(e.text)
+    if (method === undefined) {
+      // The mod's answer to a permission request: a refusal ends the turn with nothing said, as agy does it
+      seen.permissionAnswers.push(result.outcome.optionId)
+      const turn = open.get(id)
+      if (turn) finish(turn.id, turn.sessionId, result.outcome.optionId === 'no' ? undefined : 'done')
+    } else if (method === 'session/new') {
+      sessions += 1
+      say({ id, result: { sessionId: `s${sessions}` } })
+    } else if (method === 'session/prompt') {
+      const message: string = params.prompt[0].text
+      const turn = (turns.get(params.sessionId) ?? 0) + 1
+      turns.set(params.sessionId, turn)
+      seen.prompts.push(message)
+      const { text, asks, never, error } = script(message, turn)
+      if (error !== undefined) say({ id, error: { code: -32000, message: error } })
+      else if (asks !== undefined) {
+        const requestId = 9000 + id
+        open.set(requestId, { id, sessionId: params.sessionId })
+        say({
+          id: requestId,
+          method: 'session/request_permission',
+          params: { sessionId: params.sessionId, toolCall: { name: 'run_command', kind: 'execute', ...asks }, options: [{ optionId: 'yes', kind: 'allow_once' }, { optionId: 'no', kind: 'reject_once' }] },
+        })
+      } else if (never !== true) finish(id, params.sessionId, text)
+    } else if (id !== undefined) say({ id, result: {} })
+    return { value: undefined }
+  })
+
+  on('state.get', (_, e) => ({ value: { value: state.get(e.key) as never, version: 1 } }))
+  on('state.set', (_, e) => {
+    state.set(e.key, e.value)
+    return { value: { isSet: true, version: 1 } }
+  })
+  on('session.cwd', () => ({ value: '/work/app' }))
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
+  on('tool.register', (_, e) => {
+    seen.tools.push(e.name)
+    return { value: { tool: `mcp__swarm-agy__${e.name}` } }
+  })
+  on('prompt.submit', (_, e) => {
+    if (seen.stop !== undefined) return { drop: seen.stop }
+    seen.delivered.push(e.text)
+    return { text: e.text }
+  })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.end', (_, e) => ({ sessionId: e.sessionId }))
+  on('turn.complete', () => ({}) as never)
+  return { seen, state, view: () => state.get('view') as SwarmView | undefined }
+}
+
+const start = ($: Engine) => $.session.start({ cwd: '/work/app', surface: 'terminal', isInteractive: true })
+
+/** The person types the command. */
+const type = ($: Engine, args = '') =>
+  $.command.run({ command: 'swarm-agy', args, origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 120 } } as never)
+
+/** Claude calls one of the mod's tools. */
+const call = ($: Engine, tool: string, input: object) =>
+  $.tool.call({ tool: `mcp__swarm-agy__${tool}`, ...input } as never) as Promise<{ result?: unknown; isError?: true; text?: string }>
+
+const STATUS_LINE = { plugin: 'swarm-agy', surface: 'terminal', component: 'StatusLine', requestId: 'status-line', props: { text: null, isManaged: false, isWorking: false, maxRows: 5, columns: 100 } } as const
+
+describe('/swarm-agy', () => {
+  test('a conversation that never types it has none of its tools', async ($, on) => {
+    const { seen } = world(on, () => ({ text: 'ok' }))
+
+    await start($)
+
+    expect(seen.tools).toEqual([])
+  })
+
+  test('typing it gives Claude the tools', async ($, on) => {
+    const { seen } = world(on, () => ({ text: 'ok' }))
+    await start($)
+
+    await type($)
+
+    expect(seen.tools).toEqual(['spawn', 'send', 'stop'])
+  })
+
+  // The test kit types for nobody, so the engine refuses the prompt here; that a task reaches Claude is a live check
+  test('a task that begins with "stop" stops no worker, and a task Claude cannot get is said to the person', async ($, on) => {
+    // Arrange
+    const { seen } = world(on, () => ({ never: true }))
+    await start($)
+    await type($)
+    await call($, 'spawn', { workers: [{ name: 'scout', prompt: 'p' }] })
+
+    // Act
+    const answer = await type($, 'stop the flaky test from failing')
+
+    // Assert
+    expect(seen.closed).toBe(0)
+    expect(answer.text?.startsWith('Could not hand the task to Claude: ')).toBe(true)
+  })
+
+  test('/swarm-agy stop ends the workers and says how many', async ($, on) => {
+    const { seen } = world(on, () => ({ never: true }))
+    await start($)
+    await type($)
+    await call($, 'spawn', { workers: [{ name: 'a', prompt: 'p' }, { name: 'b', prompt: 'p' }] })
+
+    const answer = await type($, 'stop')
+
+    expect(answer.text).toBe('Stopped 2 worker(s), dropped 0 report(s).')
+    expect(seen.closed).toBe(1)
+  })
+})
+
+describe('workers and their reports', () => {
+  test('two workers share one agy, and Claude gets both reports in one message', async ($, on) => {
+    // Arrange
+    const { seen } = world(on, message => ({ text: message.includes('routes') ? 'Six routes.' : 'Two forms.' }))
+    await start($)
+    await type($)
+
+    // Act
+    const answer = await call($, 'spawn', { workers: [{ name: 'routes', prompt: 'Count the routes.' }, { name: 'forms', prompt: 'Count the forms.' }] })
+    await seen.clock.settle()
+
+    // Assert
+    expect(answer.result).toBe('routes: started\nforms: started\nTheir reports arrive as messages. End your turn now.')
+    expect(seen.opened).toBe(1)
+    expect(seen.delivered.length).toBe(1)
+    expect(seen.delivered[0]?.includes('Six routes.')).toBe(true)
+    expect(seen.delivered[0]?.includes('Two forms.')).toBe(true)
+  })
+
+  test("a worker's question reaches Claude while another works, and the answer goes to the same worker", async ($, on) => {
+    // Arrange
+    const { seen } = world(on, (message, turn) => {
+      if (message.includes('slow')) return { never: true }
+      return turn === 1 ? { text: 'Two candidates.\nQUESTION: which fruit?' } : { text: `You said ${message}.` }
+    })
+    await start($)
+    await type($)
+    await call($, 'spawn', { workers: [{ name: 'scout', prompt: 'Pick a fruit.' }, { name: 'slow', prompt: 'slow' }] })
+    await seen.clock.settle()
+
+    // Act
+    const answer = await call($, 'send', { to: 'scout', text: 'plum' })
+    await seen.clock.settle()
+
+    // Assert
+    expect(seen.delivered.length).toBe(1)
+    expect(seen.delivered[0]?.includes('QUESTION: which fruit?')).toBe(true)
+    expect(answer.result).toBe('sent. Its answer arrives as a message.')
+    expect(seen.prompts.at(-1)).toBe('plum')
+  })
+
+  test('a message to a worker in a turn is read after that turn, not lost', async ($, on) => {
+    // Arrange
+    const { seen } = world(on, (_, turn) => (turn === 1 ? { asks: { title: 'ls', rawInput: { CommandLine: 'ls' } } } : { text: 'second' }))
+    await start($)
+    await type($)
+
+    // Act: both calls before the worker's turn can end
+    await call($, 'spawn', { workers: [{ name: 'scout', prompt: 'Look around.' }] })
+    const answer = await call($, 'send', { to: 'scout', text: 'and count the files' })
+    await seen.clock.settle()
+
+    // Assert
+    expect(answer.result).toBe('queued: scout reads it after the turn it is in')
+  })
+
+  test('a refused action is named in the report, and the worker goes on without it', async ($, on) => {
+    // Arrange
+    const { seen } = world(on, message =>
+      message.startsWith('Policy refused') ? { text: 'The rest is done.' } : { asks: { title: 'echo X > a.txt', rawInput: { CommandLine: 'echo X > a.txt', BypassSandbox: true } } },
+    )
+    await start($)
+    await type($)
+
+    // Act
+    await call($, 'spawn', { workers: [{ name: 'scout', prompt: 'Change a.txt.' }] })
+    await seen.clock.settle()
+
+    // Assert
+    expect(seen.permissionAnswers).toEqual(['no'])
+    expect(seen.delivered[0]?.includes('The rest is done.')).toBe(true)
+    expect(seen.delivered[0]?.includes('[refused by policy]\necho X &gt; a.txt')).toBe(true)
+  })
+
+  test('a worker that only tries refused actions is stopped after three more tries', async ($, on) => {
+    // Arrange
+    const { seen } = world(on, () => ({ asks: { title: 'rm a.txt', rawInput: { CommandLine: 'rm a.txt', BypassSandbox: true } } }))
+    await start($)
+    await type($)
+
+    // Act
+    await call($, 'spawn', { workers: [{ name: 'scout', prompt: 'Delete a.txt.' }] })
+    await seen.clock.settle()
+
+    // Assert
+    expect(seen.permissionAnswers).toEqual(['no', 'no', 'no', 'no'])
+    expect(seen.delivered.length).toBe(1)
+    expect(seen.delivered[0]?.includes('(empty)')).toBe(true)
+  })
+})
+
+describe('when something goes wrong', () => {
+  test('without agy on the machine, Claude reads what to do about it', async ($, on) => {
+    // Arrange
+    const { seen } = world(on, () => ({ text: 'ok' }))
+    seen.openFailure = 'spawn agy ENOENT'
+    await start($)
+    await type($)
+
+    // Act
+    const answer = await call($, 'spawn', { workers: [{ name: 'scout', prompt: 'Look.' }] })
+
+    // Assert
+    expect(answer.text?.includes('spawn agy ENOENT')).toBe(true)
+    expect(answer.text?.includes('run `agy` once in a terminal to sign in')).toBe(true)
+  })
+
+  test('an agy that ends takes its workers with it, and Claude is told', async ($, on) => {
+    // Arrange
+    const { seen } = world(on, () => ({ never: true }))
+    await start($)
+    await type($)
+    await call($, 'spawn', { workers: [{ name: 'a', prompt: 'p' }, { name: 'b', prompt: 'p' }] })
+    await seen.clock.settle()
+
+    // Act
+    seen.exit(1)
+    await seen.clock.settle()
+
+    // Assert
+    expect(seen.delivered.every(message => message.includes('agy ended (exit code 1)'))).toBe(true)
+  })
+
+  test('a silent worker is given up after ten minutes', async ($, on) => {
+    // Arrange
+    const { seen } = world(on, () => ({ never: true }))
+    await start($)
+    await type($)
+    await call($, 'spawn', { workers: [{ name: 'scout', prompt: 'p' }] })
+    await seen.clock.settle()
+
+    // Act
+    await seen.clock.advance(599_000)
+    await seen.clock.settle()
+    const before = seen.delivered.length
+    await seen.clock.advance(3_000)
+    await seen.clock.settle()
+
+    // Assert
+    expect(before).toBe(0)
+    expect(seen.delivered[0]?.includes('sent nothing for 10 minutes')).toBe(true)
+  })
+
+  test('after the person stops Claude, reports wait until /swarm-agy is typed', async ($, on) => {
+    // Arrange
+    const { seen, view } = world(on, () => ({ text: 'Six routes.' }))
+    await start($)
+    await type($)
+    seen.stop = 'the session was stopped and nobody has sent input since'
+    await call($, 'spawn', { workers: [{ name: 'scout', prompt: 'Count the routes.' }] })
+    await seen.clock.settle()
+
+    // Act
+    seen.stop = undefined
+    await seen.clock.settle()
+    const whilePaused = [...seen.delivered]
+    await type($)
+    await seen.clock.advance(100)
+
+    // Assert
+    expect(whilePaused).toEqual([])
+    expect(seen.delivered.length).toBe(1)
+    expect(seen.delivered[0]?.includes('Six routes.')).toBe(true)
+  })
+
+  test("a Claude Code subagent cannot start workers, whose reports it would never see", async ($, on) => {
+    const { seen } = world(on, () => ({ text: 'ok' }))
+    await start($)
+    await type($)
+
+    const answer = await call($, 'spawn', { workers: [{ name: 'scout', prompt: 'p' }], agentId: 'agent-1' })
+
+    expect(answer.text).toBe('Only the main conversation can use swarm-agy workers.')
+    expect(seen.opened).toBe(0)
+  })
+})
+
+describe('no agy is left behind', () => {
+  test('stopping the last worker closes it', async ($, on) => {
+    const { seen } = world(on, () => ({ never: true }))
+    await start($)
+    await type($)
+    await call($, 'spawn', { workers: [{ name: 'a', prompt: 'p' }, { name: 'b', prompt: 'p' }] })
+
+    await call($, 'stop', { to: 'a' })
+    expect(seen.closed).toBe(0)
+    await call($, 'stop', { to: 'b' })
+
+    expect(seen.closed).toBe(1)
+  })
+
+  test('/clear closes it, though no new session starts', async ($, on) => {
+    const { seen } = world(on, () => ({ never: true }))
+    await start($)
+    await type($)
+    await call($, 'spawn', { workers: [{ name: 'a', prompt: 'p' }] })
+
+    await $.session.end({ reason: 'clear', sessionId: 'one', resume: { id: 'one' } } as never)
+
+    expect(seen.closed).toBe(1)
+  })
+})
+
+describe('the rows under the prompt', () => {
+  test('a running worker has a row, and the last stop takes it away', async ($, on) => {
+    // Arrange
+    const { seen } = world(on, () => ({ never: true }))
+    on('ui.render', (inner, e) => {
+      const { Text } = inner.ui.resolve(e)
+      return <Text>nothing of the mod</Text>
+    })
+    await start($)
+    await type($)
+    await call($, 'spawn', { workers: [{ name: 'scout', prompt: 'p' }] })
+    await seen.clock.settle()
+
+    // Act
+    const during = await $.ui.mount(STATUS_LINE as never)
+    const row = await during.find({ type: 'Text', text: /scout/ })
+    await during.unmount()
+    await call($, 'stop', { to: 'all' })
+    const after = await $.ui.mount(STATUS_LINE as never)
+    const rest = await after.find({ type: 'Text', text: /nothing of the mod/ })
+    await after.unmount()
+
+    // Assert
+    expect(row?.text.startsWith(' ● scout  neon  thinking')).toBe(true)
+    expect(rest?.text).toBe('nothing of the mod')
+  })
+})
+
+describe('a reload of the mod', () => {
+  test('Claude hears that its workers are gone, instead of waiting for them', async ($, on) => {
+    // Arrange: what the copy before the reload left in the session
+    const { seen, state } = world(on, () => ({ text: 'ok' }))
+    state.set('view', { isOn: true, heldCount: 0, now: 0, workers: [{ name: 'scout', model: 'gemini-4-neon', state: 'running', detail: 'ls', startedAt: 0, seconds: 0, tokens: 0 }] })
+
+    // Act
+    await start($)
+    await seen.clock.settle()
+
+    // Assert
+    expect(seen.tools).toEqual(['spawn', 'send', 'stop'])
+    expect(seen.delivered.length).toBe(1)
+    expect(seen.delivered[0]?.includes('worker="scout"')).toBe(true)
+    expect(seen.delivered[0]?.includes('was reloaded, which ended this worker')).toBe(true)
+  })
+})

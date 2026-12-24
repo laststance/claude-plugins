@@ -1,0 +1,19 @@
+{
+  "name": "swarm-agy",
+  "version": "0.1.0",
+  "description": "/swarm-agy hands parallel work to Antigravity CLI workers on Gemini models, shows them under the prompt and brings their reports back to Claude",
+  "author": { "name": "Laststance.io", "url": "https://github.com/laststance" },
+  "homepage": "https://github.com/laststance/claude-plugins/tree/main/plugins/swarm-agy",
+  "repository": "https://github.com/laststance/claude-plugins",
+  "license": "MIT",
+  "keywords": ["claude-code-mod", "antigravity", "gemini", "subagent", "orchestration"],
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "maxWorkers": {
+      "type": "number",
+      "title": "Workers at once",
+      "description": "How many workers may live at the same time. Each takes about 290 MB of memory.",
+      "default": 6
+    }
+  }
+}
