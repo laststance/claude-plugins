@@ -836,8 +836,9 @@ export const register: Register = (on, options) => {
     const { Box, Text } = $.ui.resolve(e)
     return (
       <Box flexDirection="column">
-        {/* The person's own status line keeps its place */}
-        {e.props.text === null ? null : <Text dimColor>{e.props.text}</Text>}
+        {/* The person's own status line, and rows of other mods, as Claude Code draws them: a colour in the text is an escape
+            sequence, and the engine refuses a mod's whole drawing over one */}
+        {await next(e)}
         {rows.map(({ text, state }) => (
           <Text
             wrap="truncate"

@@ -791,6 +791,31 @@ describe('the rows under the prompt', () => {
   })
 })
 
+describe("beside the person's own status line", () => {
+  test('a coloured status line keeps its place, and the worker rows stand under it', async ($, on) => {
+    // Arrange: Claude Code draws the coloured text itself; a mod may not draw its escape sequences
+    const { seen } = world(on, () => ({ never: true }))
+    on('ui.render', (engine, e) => {
+      const { Text } = engine.ui.resolve(e)
+      return <Text>main ✔ (drawn by Claude Code)</Text>
+    })
+    await start($)
+    await type($)
+    await call($, 'spawn', { workers: [{ name: 'scout', prompt: 'p' }] })
+    await seen.clock.advance(400)
+
+    // Act
+    const drawing = await $.ui.mount({ ...STATUS_LINE, props: { ...STATUS_LINE.props, text: '\u001b[32mmain ✔\u001b[0m' } } as never)
+    const ownLine = await drawing.find({ type: 'Text', text: /drawn by Claude Code/ })
+    const workerLine = await drawing.find({ type: 'Text', text: /scout/ })
+    await drawing.unmount()
+
+    // Assert
+    expect(ownLine?.text).toBe('main ✔ (drawn by Claude Code)')
+    expect(workerLine?.text.startsWith(' ● scout  neon')).toBe(true)
+  })
+})
+
 describe('a reload of the mod', () => {
   test('Claude hears that its workers are gone, instead of waiting for them', async ($, on) => {
     // Arrange: what the copy before the reload left in the session
