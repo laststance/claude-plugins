@@ -352,14 +352,14 @@ def stop_at_startup_dialog(screen):
 def stop_at_open_menu(drawn):
     """Stop when Claude Code drew a menu after the prompt was typed. `capture` calls it before Enter.
 
-    Enter would pick the marked option, such as "Yes, turn on" of the cloud memory offer.
+    Enter could pick the marked option, such as "Yes, turn on" of the cloud memory offer.
     It looks for the mark and not for a wording, so it stops at offers this script does not know.
 
     @param drawn - What Claude Code drew since the typing. The first letter closes an offer that was open before.
     """
     if MENU_MARK.search(plain(drawn).replace(" ", "")):
         fail(
-            "Claude Code opened a menu after the prompt was typed, and Enter would have picked an option. "
+            "Claude Code opened a menu after the prompt was typed, and Enter could have picked an option. "
             f"Run this again. If it stops here again, open `claude` in {os.getcwd()} and answer the menu"
         )
 

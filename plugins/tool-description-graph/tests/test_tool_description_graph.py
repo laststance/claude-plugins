@@ -333,7 +333,7 @@ class ToolDescriptionGraphTests(unittest.TestCase):
 
         # Assert
         self.assertEqual(code, 1)
-        self.assertIn("Enter would have picked an option", errors)
+        self.assertIn("Enter could have picked an option", errors)
         self.assertNotIn(b"\r", self.received.read_bytes())
 
     def test_an_offer_that_was_open_before_typing_does_not_stop_the_capture(self):
