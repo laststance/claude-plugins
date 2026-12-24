@@ -8,6 +8,7 @@ SKILL.md of tool-description-graph runs it. Standard library only.
 """
 
 import argparse
+import codecs
 import datetime
 import fcntl
 import json
@@ -444,10 +445,11 @@ def capture(proxy, model, wait):
         proxy_process, port = start_proxy(proxy, folder)
         claude_pid, terminal = start_claude(port, model, session_id)
         started, screen, typed, entered = time.monotonic(), "", False, False
+        decoder = codecs.getincrementaldecoder("utf-8")("replace")  # keeps a character whose bytes come in two reads
         while time.monotonic() - started < wait + 60:
             if select.select([terminal], [], [], 0.2)[0]:
                 try:
-                    screen += os.read(terminal, 65536).decode(errors="replace")
+                    screen += decoder.decode(os.read(terminal, 65536))
                 except OSError:  # Linux raises EIO here when the session ends
                     fail(f"claude exited early: {plain(screen)[-300:]}")
                 if os.waitpid(claude_pid, os.WNOHANG)[0]:

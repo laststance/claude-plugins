@@ -18,13 +18,17 @@ SCRIPT = Path(__file__).resolve().parents[1] / "skills/tool-description-graph/sc
 PROXY = 'import http from "node:http"; http.createServer().listen(Number(process.env.PORT));\n'
 # Answers `plugin list --json` with $PLUGINS and exits with $PLUGINS_EXIT. Otherwise it acts as a session:
 # writes every key it gets to $RECEIVED and shows $DIALOG at once, or after the first key when $LATE is set.
+# It shows it byte by byte, because a read of the real screen can end inside a character.
 CLAUDE = f"""#!{sys.executable}
-import os, sys, tty
+import os, sys, time, tty
 if sys.argv[1:] == ["plugin", "list", "--json"]:
     print(os.environ.get("PLUGINS", "[]"))
     sys.exit(int(os.environ.get("PLUGINS_EXIT", "0")))
 tty.setraw(0)
-show = lambda: os.write(1, os.environ.get("DIALOG", "").encode())
+def show():
+    for byte in os.environ.get("DIALOG", "").encode():
+        os.write(1, bytes([byte]))
+        time.sleep(0.001)
 late = "LATE" in os.environ
 late or show()
 with open(os.environ["RECEIVED"], "ab", buffering=0) as received:
