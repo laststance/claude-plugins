@@ -18,13 +18,17 @@ SCRIPT = Path(__file__).resolve().parents[1] / "skills/tool-description-graph/sc
 PROXY = 'import http from "node:http"; http.createServer().listen(Number(process.env.PORT));\n'
 # Answers `plugin list --json` with $PLUGINS and exits with $PLUGINS_EXIT. Otherwise it acts as a session:
 # writes every key it gets to $RECEIVED and shows $DIALOG at once, or after the first key when $LATE is set.
+# It shows it byte by byte, because a read of the real screen can end inside a character.
 CLAUDE = f"""#!{sys.executable}
-import os, sys, tty
+import os, sys, time, tty
 if sys.argv[1:] == ["plugin", "list", "--json"]:
     print(os.environ.get("PLUGINS", "[]"))
     sys.exit(int(os.environ.get("PLUGINS_EXIT", "0")))
 tty.setraw(0)
-show = lambda: os.write(1, os.environ.get("DIALOG", "").encode())
+def show():
+    for byte in os.environ.get("DIALOG", "").encode():
+        os.write(1, bytes([byte]))
+        time.sleep(0.001)
 late = "LATE" in os.environ
 late or show()
 with open(os.environ["RECEIVED"], "ab", buffering=0) as received:
@@ -80,6 +84,16 @@ class ToolDescriptionGraphTests(unittest.TestCase):
         process = self.start("--proxy", str(self.root / "proxy.mjs"), "--wait", "1", **variables)
         _, errors = process.communicate(timeout=30)
         return process.returncode, errors
+
+    def keys_until_enter(self, **variables):
+        """Run a capture until it presses Enter or 10 seconds pass, stop it, and return the keys it sent."""
+        process = self.start("--proxy", str(self.root / "proxy.mjs"), "--wait", "1", **variables)
+        deadline = time.monotonic() + 10
+        while b"\r" not in self.received.read_bytes() and process.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        process.terminate()
+        process.communicate(timeout=10)
+        return self.received.read_bytes()
 
     def graph_log(self, messages, tools=(), **variables):
         log = self.root / "one.request.txt"
@@ -313,6 +327,38 @@ class ToolDescriptionGraphTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("does not trust", errors)
         self.assertNotIn(b"\r", self.received.read_bytes())
+
+    def test_an_offer_that_opens_after_typing_is_not_accepted(self):
+        # Arrange
+        offer = "Turn on cloud memory for local sessions?\r\n\x1b[36m❯ \x1b[3GYes, turn on\x1b[m\r\n  Not now"
+
+        # Act
+        code, errors = self.capture(DIALOG=offer, LATE="1")
+
+        # Assert
+        self.assertEqual(code, 1)
+        self.assertIn("Enter could have picked an option", errors)
+        self.assertNotIn(b"\r", self.received.read_bytes())
+
+    def test_an_offer_that_was_open_before_typing_does_not_stop_the_capture(self):
+        # Arrange
+        offer = "Turn on cloud memory for local sessions?\r\n❯ Yes, turn on\r\n  Not now"
+
+        # Act
+        keys = self.keys_until_enter(DIALOG=offer)
+
+        # Assert
+        self.assertEqual(keys, b"Reply with exactly: ok\r")
+
+    def test_a_question_that_leaves_the_keys_to_the_prompt_box_does_not_stop_the_capture(self):
+        # Arrange
+        question = "Which one?\r\n  1. First\r\nSend or clear your message to answer\r\n❯\u00a0Reply with exactly: ok"
+
+        # Act
+        keys = self.keys_until_enter(DIALOG=question, LATE="1")
+
+        # Assert
+        self.assertEqual(keys, b"Reply with exactly: ok\r")
 
     def test_a_terminated_capture_leaves_no_raw_log_behind(self):
         # Arrange

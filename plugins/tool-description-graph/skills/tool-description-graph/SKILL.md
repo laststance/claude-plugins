@@ -34,7 +34,7 @@ It opens the graph in the browser and prints the ten largest tools, the five lar
 | `--wait <seconds>` | Gives slow MCP servers more than 12 seconds to connect |
 | `--no-open` | Leaves the browser closed |
 
-When it stops with a message, do what the message says. For an untrusted folder or an open approval, ask the user to open `claude` there once: the answer is their choice.
+When it stops with a message, do what the message says. For an untrusted folder, an open approval or a menu that opens again, ask the user to open `claude` there once: the answer is their choice.
 
 ## 2. Report
 
