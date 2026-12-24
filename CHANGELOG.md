@@ -57,6 +57,10 @@ Add a line here in the same pull request that bumps a version in `plugin.json`.
 
 - **0.1.0** (2026-12-24): Add the show-system-prompt mod (#65)
 
+## swarm-agy
+
+- **0.1.0** (2026-12-24): Add the swarm-agy mod (#70)
+
 ## syntax-highlight
 
 - **0.1.4** (2026-12-03): syntax-highlight 0.1.4: worker failure notice and retry, Claude Code upgrade check, resumed-session colouring (#38)
