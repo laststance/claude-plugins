@@ -24,11 +24,6 @@
       "description": "Refuses writes to TODOS.md and TODO.md (Write, Edit, MultiEdit, NotebookEdit, MCP file tools and shell commands) and tells Claude to file each follow-up item as an issue in the project's tracker instead"
     },
     {
-      "name": "move-project",
-      "source": "./plugins/move-project",
-      "description": "Open another project in the same terminal with the original conversation and tool results"
-    },
-    {
       "name": "open-in-editor",
       "source": "./plugins/open-in-editor",
       "description": "/vscode /cursor /devin-desktop /webstorm /phpstorm /zed open the session's project root in that editor (macOS)"

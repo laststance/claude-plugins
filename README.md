@@ -9,7 +9,6 @@ Claude Code plugins and mods by [Laststance.io](https://github.com/laststance). 
 | [always-expand](plugins/always-expand) | `/expand` toggles always-expanded tool output and thinking, as ctrl+o shows them | `/expand` |
 | [desktop-notification](plugins/desktop-notification) | macOS notification when Claude Code needs you; a click brings your terminal forward | (hook) |
 | [disallow-todos-md](plugins/disallow-todos-md) | Refuses writes to `TODOS.md` and `TODO.md`, by file tools, MCP tools and shell commands, and tells Claude to file each follow-up item as an issue in the project's tracker instead | (mod) |
-| [move-project](plugins/move-project) | Opens another project in the same terminal with the conversation and tool results. Requires the bundled launcher. | `/move-project <directory>` |
 | [open-in-editor](plugins/open-in-editor) | Opens the session's project root in your editor of choice (macOS) | `/vscode` `/cursor` `/devin-desktop` `/webstorm` `/phpstorm` `/zed` |
 | [serena-activate](plugins/serena-activate) | Briefs Claude on Serena in the system prompt and puts its tools in front, so it is used without being asked | (mod) |
 | [show-system-prompt](plugins/show-system-prompt) | Shows the system prompt of the running session, and nothing else | `/show-system-prompt` |
