@@ -1,7 +1,16 @@
 import { describe, expect, test } from 'claude-code/testing'
-import { createAcpClient, type PermissionCall } from '../hooks/acp'
 
-/** A client whose lines to the child are kept, with a policy that allows what the test says. */
+import { createAcpClient } from '../hooks/acp'
+import type { PermissionCall } from '../hooks/types'
+
+/**
+ * Makes a client whose lines to the child are kept; every test of this file starts with it.
+ *
+ * @param isAllowed - The policy, for every request.
+ * @returns The client, and what it sent and heard.
+ * @example
+ * const { client, sent } = startClient(() => true)
+ */
 function startClient(isAllowed: (call: PermissionCall) => boolean = () => false) {
   const sent: any[] = []
   const texts: string[] = []
@@ -15,14 +24,16 @@ function startClient(isAllowed: (call: PermissionCall) => boolean = () => false)
   return { client, sent, texts, steps }
 }
 
-/** Lets the client's pending promises run. */
+/** Lets the client's pending promises run; a request needs a few rounds to reach the child. */
 const settle = async () => {
-  for (let i = 0; i < 20; i += 1) await Promise.resolve()
+  for (let round = 0; round < 20; round += 1) await Promise.resolve()
 }
 
+/** The line `agy` prints for a piece of an answer. */
 const chunk = (text: string) =>
   `${JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 's1', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } } })}\n`
 
+/** The line `agy` prints when a worker wants to run a shell command. */
 const permission = (rawInput: object) =>
   `${JSON.stringify({
     jsonrpc: '2.0',
@@ -65,6 +76,20 @@ describe('what the child prints', () => {
   })
 })
 
+describe('lines that are no message', () => {
+  test('null, a list and a broken request do not end the workers', () => {
+    // Arrange
+    const { client, texts } = startClient()
+
+    // Act
+    client.receive('null\n[1]\n42\n{"method":"session/update"}\n{"method":"session/request_permission","params":null}\n')
+    client.receive(chunk('still here'))
+
+    // Assert
+    expect(texts).toEqual(['still here'])
+  })
+})
+
 describe('permission requests', () => {
   test('an allowed action is allowed once, never for the rest of the session', async () => {
     // Arrange
@@ -97,7 +122,8 @@ describe('requests to the child', () => {
     const { client, sent } = startClient()
 
     // Act
-    const started = client.startWorker('/work/app', { model: 'gemini-4-neon', level: 'low' })
+    const started = client.startWorker('/work/app', { model: 'gemini-4-neon', level: 'low' }, [])
+    // The child answers each request before the next one comes
     for (let answered = 0; answered < 5; answered += 1) {
       await settle()
       const { id, method } = sent[answered]

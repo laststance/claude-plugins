@@ -1,6 +1,7 @@
+import type { On } from 'claude-code'
 import { describe, expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
-import type { On } from 'claude-code'
+
 import type { SwarmView } from '../types'
 
 /** What a fake worker does with one message: it answers, or asks to do something first. */
@@ -33,6 +34,14 @@ function world(on: On, script: Script) {
     isMerged: false,
     /** Worktrees that are there before the test starts one. */
     earlier: [] as string[],
+    /** How long `git worktree add` takes. */
+    addMs: 0,
+    /** Whether the symbolic links of a worktree can be listed. */
+    canListLinks: true,
+    /** How long Claude Code takes to answer a prompt of the mod. */
+    submitMs: 0,
+    /** Whether `agy` answers when a worker is to end. */
+    isCloseAnswered: true,
     fiveHourLeft: 0.82,
     /** How long `git status` takes. */
     statusMs: 0,
@@ -49,6 +58,7 @@ function world(on: On, script: Script) {
   const reads: ((piece: object) => void)[] = []
   const print = (piece: object) => {
     const read = reads.shift()
+    // The mod's read loop is usually waiting already
     if (read) read(piece)
     else pieces.push(piece)
   }
@@ -58,11 +68,13 @@ function world(on: On, script: Script) {
   const turns = new Map<string, number>()
   const open = new Map<number, { id: number; sessionId: string }>()
   const finish = (id: number, sessionId: string, text: string | undefined) => {
+    // After a refusal agy ends the turn with nothing said
     if (text !== undefined) say({ method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } } })
     say({ id, result: { stopReason: 'end_turn', usage: { inputTokens: 1000, outputTokens: 100 } } })
   }
 
   on('process.open', () => {
+    // As when agy is not installed
     if (seen.openFailure !== undefined) return { deny: seen.openFailure }
     seen.opened += 1
     return { value: { token: 'child' as never, pid: 1 } }
@@ -75,10 +87,12 @@ function world(on: On, script: Script) {
   on('process.send', (_, e) => {
     const { id, method, params, result } = JSON.parse(e.text)
     if (method === undefined) {
-      // The mod's answer to a permission request: a refusal ends the turn with nothing said, as agy does it
+      // No method: the mod's answer to a permission request: a refusal ends the turn with nothing said, as agy does it
       seen.permissionAnswers.push(result.outcome.optionId)
       const turn = open.get(id)
       if (turn) finish(turn.id, turn.sessionId, result.outcome.optionId === 'no' ? undefined : 'done')
+    } else if (method === 'session/close' && !seen.isCloseAnswered) {
+      // agy hangs: nothing comes back
     } else if (method === 'session/new') {
       sessions += 1
       seen.sessions.push(params)
@@ -89,6 +103,7 @@ function world(on: On, script: Script) {
       turns.set(params.sessionId, turn)
       seen.prompts.push(message)
       const { text, asks, never, error } = script(message, turn)
+      // One of the four things a script can make the worker do
       if (error !== undefined) say({ id, error: { code: -32000, message: error } })
       else if (asks !== undefined) {
         const requestId = 9000 + id
@@ -99,6 +114,7 @@ function world(on: On, script: Script) {
           params: { sessionId: params.sessionId, toolCall: { name: 'run_command', kind: 'execute', ...asks }, options: [{ optionId: 'yes', kind: 'allow_once' }, { optionId: 'no', kind: 'reject_once' }] },
         })
       } else if (never !== true) finish(id, params.sessionId, text)
+      // Every other request succeeds; what is in its answer the mod does not read
     } else if (id !== undefined) say({ id, result: {} })
     return { value: undefined }
   })
@@ -106,10 +122,14 @@ function world(on: On, script: Script) {
   on('process.run', async (_, e) => {
     const [program, ...args] = e.argv
     const answer = (stdout: string, exitCode = 0, stderr = '') => ({ value: { exitCode, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false } }) as never
+    // `agy usage --json`
     if (program === 'agy') {
       return answer(JSON.stringify({ command: { data: { groups: [{ name: 'Gemini Models', buckets: [{ window: 'weekly', remaining_fraction: 0.99, reset_time: '2099-01-02T00:00:00Z' }, { window: '5h', remaining_fraction: seen.fiveHourLeft, reset_time: '2099-01-01T00:00:00Z' }] }] } } }))
     }
+    // `find` lists the symbolic links of a new worktree
+    if (program === 'find') return answer('', seen.canListLinks ? 0 : 1)
     seen.git.push(args.join(' '))
+    if (args[0] === 'worktree' && args[1] === 'add' && seen.addMs > 0) await clock.sleep(seen.addMs)
     if (args[0] === 'rev-parse') return answer(`${e.init?.cwd}\n`)
     if (args[0] === 'status' && seen.statusMs > 0) await clock.sleep(seen.statusMs)
     if (args[0] === 'status') return answer(seen.changes[e.init?.cwd ?? ''] ?? '')
@@ -129,7 +149,8 @@ function world(on: On, script: Script) {
     seen.tools.push(e.name)
     return { value: { tool: `mcp__swarm-agy__${e.name}` } }
   })
-  on('prompt.submit', (_, e) => {
+  on('prompt.submit', async (_, e) => {
+    if (seen.submitMs > 0) await clock.sleep(seen.submitMs)
     if (seen.stop !== undefined) return { drop: seen.stop }
     seen.delivered.push(e.text)
     return { text: e.text }
@@ -154,19 +175,25 @@ const STATUS_LINE = { plugin: 'swarm-agy', surface: 'terminal', component: 'Stat
 
 describe('/swarm-agy', () => {
   test('a conversation that never types it has none of its tools', async ($, on) => {
+    // Arrange
     const { seen } = world(on, () => ({ text: 'ok' }))
 
+    // Act
     await start($)
 
+    // Assert
     expect(seen.tools).toEqual([])
   })
 
   test('typing it gives Claude the tools', async ($, on) => {
+    // Arrange
     const { seen } = world(on, () => ({ text: 'ok' }))
     await start($)
 
+    // Act
     await type($)
 
+    // Assert
     expect(seen.tools).toEqual(['spawn', 'send', 'stop'])
   })
 
@@ -187,13 +214,16 @@ describe('/swarm-agy', () => {
   })
 
   test('/swarm-agy stop ends the workers and says how many', async ($, on) => {
+    // Arrange
     const { seen } = world(on, () => ({ never: true }))
     await start($)
     await type($)
     await call($, 'spawn', { workers: [{ name: 'a', prompt: 'p' }, { name: 'b', prompt: 'p' }] })
 
+    // Act
     const answer = await type($, 'stop')
 
+    // Assert
     expect(answer.text).toBe('Stopped 2 worker(s), dropped 0 report(s).')
     expect(seen.closed).toBe(1)
   })
@@ -253,6 +283,8 @@ describe('workers and their reports', () => {
 
     // Assert
     expect(answer.result).toBe('queued: scout reads it after the turn it is in')
+    expect(seen.prompts.at(-1)?.endsWith('and count the files')).toBe(true)
+    expect(seen.delivered.at(-1)?.includes('second')).toBe(true)
   })
 
   test('two messages sent to a resting worker at once make one turn after the other', async ($, on) => {
@@ -406,12 +438,15 @@ describe('when something goes wrong', () => {
   })
 
   test("a Claude Code subagent cannot start workers, whose reports it would never see", async ($, on) => {
+    // Arrange
     const { seen } = world(on, () => ({ text: 'ok' }))
     await start($)
     await type($)
 
+    // Act
     const answer = await call($, 'spawn', { workers: [{ name: 'scout', prompt: 'p' }], agentId: 'agent-1' })
 
+    // Assert
     expect(answer.text).toBe('Only the main conversation can use swarm-agy workers.')
     expect(seen.opened).toBe(0)
   })
@@ -473,18 +508,22 @@ describe('write workers', () => {
   })
 
   test('stop keeps a branch whose commits are not in the session yet', async ($, on) => {
+    // Arrange
     const { seen } = world(on, () => ({ text: 'Renamed.' }))
     await start($)
     await type($)
     await call($, 'spawn', FIXER)
     await seen.clock.advance(400)
 
+    // Act
     await call($, 'stop', { to: 'fixer' })
 
+    // Assert
     expect(seen.git.some(command => command.startsWith('worktree remove'))).toBe(false)
   })
 
   test('once its work is merged, stop takes the worktree and the branch away', async ($, on) => {
+    // Arrange
     const { seen } = world(on, () => ({ text: 'Renamed.' }))
     await start($)
     await type($)
@@ -492,63 +531,184 @@ describe('write workers', () => {
     await seen.clock.advance(400)
     seen.isMerged = true
 
+    // Act
     const answer = await call($, 'stop', { to: 'fixer' })
 
+    // Assert
     expect(answer.result).toBe('stopped: fixer')
     expect(seen.git.slice(-2)).toEqual([`worktree remove ${TREE}`, 'branch -d swarm-agy/fixer'])
   })
 })
 
-describe('what earlier write workers left', () => {
-  const TREE = '/work/app/.claude/worktrees/swarm-agy-fixer'
-  const FIXER = { workers: [{ name: 'fixer', prompt: 'p', access: 'write' }] }
-
-  test('/swarm-agy status names a worktree that still holds work', async ($, on) => {
+describe('a worktree that is there already', () => {
+  test('/swarm-agy status names it, with what is not committed in it', async ($, on) => {
+    // Arrange
     const { seen } = world(on, () => ({ text: 'ok' }))
-    seen.earlier = [TREE]
-    seen.changes[TREE] = ' M a.ts\n'
+    seen.earlier = ['/work/app/.claude/worktrees/swarm-agy-fixer']
+    seen.changes['/work/app/.claude/worktrees/swarm-agy-fixer'] = ' M a.ts\n'
     await start($)
 
+    // Act
     const answer = await type($, 'status')
 
-    expect(answer.text?.includes(`left over: ${TREE} (swarm-agy/fixer, 1 uncommitted file(s))`)).toBe(true)
+    // Assert
+    expect(answer.text?.split('\n').at(-1)).toBe('worktree of no worker here: /work/app/.claude/worktrees/swarm-agy-fixer (swarm-agy/fixer, 1 uncommitted file(s))')
   })
 
-  test('its name cannot be used again while its work is not merged', async ($, on) => {
+  test('a new worker never takes it over, since another session may have a worker in it', async ($, on) => {
+    // Arrange: clean and merged, as a worker of another session has it before its first change
     const { seen } = world(on, () => ({ text: 'ok' }))
-    seen.earlier = [TREE]
-    await start($)
-    await type($)
-
-    const answer = await call($, 'spawn', FIXER)
-
-    expect(answer.result).toBe(`fixer: refused: an earlier worker of that name left unmerged work in ${TREE}. Merge it or use another name`)
-    expect(seen.git.some(command => command.startsWith('worktree remove'))).toBe(false)
-  })
-
-  test('once merged, the name is free again', async ($, on) => {
-    const { seen } = world(on, () => ({ text: 'ok' }))
-    seen.earlier = [TREE]
+    seen.earlier = ['/work/app/.claude/worktrees/swarm-agy-fixer']
     seen.isMerged = true
     await start($)
     await type($)
 
-    const answer = await call($, 'spawn', FIXER)
+    // Act
+    const answer = await call($, 'spawn', { workers: [{ name: 'fixer', prompt: 'p', access: 'write' }] })
 
-    expect(String(answer.result).startsWith(`fixer: started in ${TREE}`)).toBe(true)
-    expect(seen.git.includes(`worktree remove ${TREE}`)).toBe(true)
+    // Assert
+    expect(answer.result).toBe(
+      'fixer: refused: a worktree of that name is there already: /work/app/.claude/worktrees/swarm-agy-fixer. Take another name, or remove it with git worktree remove when nobody needs it',
+    )
+    expect(seen.git.some(command => command.startsWith('worktree remove'))).toBe(false)
+  })
+
+  test('no worker writes in a worktree whose symbolic links nobody could list', async ($, on) => {
+    // Arrange
+    const { seen } = world(on, () => ({ text: 'ok' }))
+    seen.canListLinks = false
+    seen.isMerged = true
+    await start($)
+    await type($)
+
+    // Act
+    const answer = await call($, 'spawn', { workers: [{ name: 'fixer', prompt: 'p', access: 'write' }] })
+
+    // Assert
+    expect(answer.result).toBe('fixer: refused: its worktree could not be checked for symbolic links')
+    expect(seen.opened).toBe(0)
+    expect(seen.git.at(-1)).toBe('branch -d swarm-agy/fixer')
+  })
+})
+
+describe('stopping in the middle of something', () => {
+  test('/swarm-agy stop also stops a worker whose worktree is still being made', async ($, on) => {
+    // Arrange
+    const { seen } = world(on, () => ({ text: 'ok' }))
+    seen.addMs = 1_000
+    seen.isMerged = true
+    await start($)
+    await type($)
+    const spawning = call($, 'spawn', { workers: [{ name: 'fixer', prompt: 'p', access: 'write' }] })
+    await seen.clock.advance(500)
+
+    // Act
+    const stopped = await type($, 'stop')
+    await seen.clock.advance(2_000)
+    const spawned = await spawning
+
+    // Assert
+    expect(stopped.text).toBe('Stopped 1 worker(s), dropped 0 report(s).')
+    expect(spawned.result).toBe('fixer: stopped by the person before it started')
+    expect(seen.opened).toBe(0)
+    expect(seen.git.at(-1)).toBe('branch -d swarm-agy/fixer')
+  })
+
+  test('/swarm-agy stop drops the report of a worker whose changes git is still listing', async ($, on) => {
+    // Arrange
+    const { seen } = world(on, () => ({ text: 'Renamed.' }))
+    await start($)
+    await type($)
+    await call($, 'spawn', { workers: [{ name: 'fixer', prompt: 'p', access: 'write' }] })
+    seen.statusMs = 1_000
+    await seen.clock.advance(500)
+
+    // Act
+    const stopping = type($, 'stop')
+    await seen.clock.advance(5_000)
+    await stopping
+    await type($)
+    await seen.clock.advance(1_000)
+
+    // Assert
+    expect(seen.delivered).toEqual([])
+  })
+
+  test('/swarm-agy stop drops a message that Claude Code refuses only afterwards', async ($, on) => {
+    // Arrange: the person has pressed Esc, and the answer to the delivery takes a second
+    const { seen, view } = world(on, () => ({ text: 'Six routes.' }))
+    seen.submitMs = 1_000
+    seen.stop = 'the session was stopped and nobody has sent input since'
+    await start($)
+    await type($)
+    await call($, 'spawn', { workers: [{ name: 'scout', prompt: 'p' }] })
+    await seen.clock.advance(600)
+
+    // Act
+    await type($, 'stop')
+    await seen.clock.advance(2_000)
+    seen.stop = undefined
+    await type($)
+    await seen.clock.advance(2_000)
+
+    // Assert
+    expect(view()?.heldCount).toBe(0)
+    expect(seen.delivered).toEqual([])
+  })
+
+  test('a message sent while git lists the changes of a worker does not start a second turn', async ($, on) => {
+    // Arrange
+    const { seen } = world(on, () => ({ text: 'Renamed.' }))
+    await start($)
+    await type($)
+    await call($, 'spawn', { workers: [{ name: 'fixer', prompt: 'p', access: 'write' }] })
+    seen.statusMs = 1_000
+    await seen.clock.advance(500)
+
+    // Act
+    const answer = await call($, 'send', { to: 'fixer', text: 'and the tests' })
+    const promptsMeanwhile = seen.prompts.length
+    await seen.clock.advance(5_000)
+
+    // Assert
+    expect(answer.result).toBe('queued: fixer reads it after the turn it is in')
+    expect(promptsMeanwhile).toBe(1)
+    expect(seen.prompts.slice(1)).toEqual(['and the tests'])
+  })
+
+  test('the worktree of a worker stays while agy does not confirm that the worker has ended', async ($, on) => {
+    // Arrange
+    const { seen } = world(on, () => ({ text: 'ok' }))
+    seen.isMerged = true
+    await start($)
+    await type($)
+    await call($, 'spawn', { workers: [{ name: 'fixer', prompt: 'p', access: 'write' }, { name: 'reader', prompt: 'p' }] })
+    await seen.clock.advance(400)
+    seen.isCloseAnswered = false
+
+    // Act
+    const stopping = call($, 'stop', { to: 'fixer' })
+    await seen.clock.advance(6_000)
+    const answer = await stopping
+
+    // Assert
+    expect(answer.result).toBe('stopped: fixer\nKept, because agy did not confirm that fixer has ended: /work/app/.claude/worktrees/swarm-agy-fixer (swarm-agy/fixer)')
+    expect(seen.git.some(command => command.startsWith('worktree remove'))).toBe(false)
   })
 })
 
 describe('browser workers', () => {
   test('only the worker that asks for a browser gets one', async ($, on) => {
+    // Arrange
     const { seen } = world(on, () => ({ text: 'ok' }))
     await start($)
     await type($)
 
+    // Act
     await call($, 'spawn', { workers: [{ name: 'qa', prompt: 'Open http://localhost:3000.', browser: true }, { name: 'reader', prompt: 'Read.' }] })
     await seen.clock.advance(400)
 
+    // Assert
     expect(seen.sessions.map(session => session.mcpServers.map(server => server.name))).toEqual([['swarm-browser'], []])
   })
 })
@@ -573,26 +733,32 @@ describe('the Gemini quota', () => {
 
 describe('no agy is left behind', () => {
   test('stopping the last worker closes it', async ($, on) => {
+    // Arrange
     const { seen } = world(on, () => ({ never: true }))
     await start($)
     await type($)
     await call($, 'spawn', { workers: [{ name: 'a', prompt: 'p' }, { name: 'b', prompt: 'p' }] })
 
+    // Act
     await call($, 'stop', { to: 'a' })
     expect(seen.closed).toBe(0)
     await call($, 'stop', { to: 'b' })
 
+    // Assert
     expect(seen.closed).toBe(1)
   })
 
   test('/clear closes it, though no new session starts', async ($, on) => {
+    // Arrange
     const { seen } = world(on, () => ({ never: true }))
     await start($)
     await type($)
     await call($, 'spawn', { workers: [{ name: 'a', prompt: 'p' }] })
 
+    // Act
     await $.session.end({ reason: 'clear', sessionId: 'one', resume: { id: 'one' } } as never)
 
+    // Assert
     expect(seen.closed).toBe(1)
   })
 })

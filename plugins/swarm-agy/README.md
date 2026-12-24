@@ -48,7 +48,7 @@ Say in the task what you want: how many workers, which Gemini model, whether the
 
 **After you stop Claude** (Esc), reports are held, so that none lands in another task. The first row says how many; `/swarm-agy` delivers them.
 
-**Write workers** never commit, merge or delete anything. Claude reads the diff in the worktree, runs your checks there, commits and merges. Stopping the worker then removes its worktree and branch (`swarm-agy/<name>`), but only when the worktree is clean and the branch is merged. Otherwise both stay.
+**Write workers** never commit, merge or delete anything. Claude reads the diff in the worktree, runs your checks there, commits and merges. Stopping the worker then removes its worktree and branch (`swarm-agy/<name>`), but only when the worktree is clean and the branch is merged. Otherwise both stay, and `/swarm-agy status` names them. A new worker never takes over a worktree that is there, since another session may use it.
 
 The number of workers at once is a setting of the plugin (default 6).
 
@@ -61,7 +61,8 @@ Every worker runs `agy` in its sandbox, in the mode that asks before each risky 
 | Shell commands in the sandbox (they cannot write) | ✅ | ✅ | ✅ |
 | Web search | ✅ | ✅ | ✅ |
 | Create and edit files in its own worktree | – | ✅ | – |
-| Its own headless browser, with an empty profile | – | – | ✅ |
+| Its own headless browser with an empty profile, for the addresses Claude wrote to it | – | – | ✅ |
+| Browser tools that read or write files on your machine | – | – | – |
 | Commands outside the sandbox | – | – | – |
 | Change files anywhere else, in `.git`, or through symbolic links | – | – | – |
 | The MCP servers you set up in `agy` | – | – | – |
@@ -71,7 +72,7 @@ A report lists every refused action.
 What this does not cover:
 
 - It limits what a worker changes, not what it reads. A worker can read what `agy`'s sandbox lets it read.
-- A browser worker can click anything on the page it opens. Point it at a test environment.
+- A browser worker can click anything on the pages it opens, and a page can load or link to other addresses by itself. Point it at a test environment.
 - Workers cannot run tests or builds, and cannot delete or move files. Claude does that.
 
 ## Does it save Claude quota?
@@ -101,8 +102,8 @@ The mod holds one `agy acp` process open for each Claude Code session and speaks
 | --- | --- |
 | [`hooks/register.tsx`](hooks/register.tsx) | the command, the tools, the rows, and the life of the workers |
 | [`hooks/acp.ts`](hooks/acp.ts) | the protocol |
-| [`hooks/swarm.ts`](hooks/swarm.ts) | the decisions: what is allowed, when reports go out, what the rows say |
-| [`hooks/git.ts`](hooks/git.ts) | the worktrees |
+| [`hooks/constants.ts`](hooks/constants.ts) | every limit and time, and the browser tools a worker may use |
+| [`hooks/utils/`](hooks/utils) | the decisions, one for each file: [`isAllowed`](hooks/utils/isAllowed.ts) for what a worker may do, [`isDeliveryDue`](hooks/utils/isDeliveryDue.ts) for when reports go out, [`layoutRows`](hooks/utils/layoutRows.ts) for the rows, [`makeWorktree`](hooks/utils/makeWorktree.ts) for the worktrees |
 
 ## Limits
 

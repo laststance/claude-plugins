@@ -59,7 +59,7 @@ Add a line here in the same pull request that bumps a version in `plugin.json`.
 
 ## swarm-agy
 
-- **0.1.0** (2026-12-24): Add the swarm-agy mod
+- **0.1.0** (2026-12-24): Add the swarm-agy mod (#70)
 
 ## syntax-highlight
 
