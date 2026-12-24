@@ -1,6 +1,6 @@
 {
   "name": "swarm-agy",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "/swarm-agy hands parallel work to Antigravity CLI workers on Gemini models, shows them under the prompt and brings their reports back to Claude",
   "author": { "name": "Laststance.io", "url": "https://github.com/laststance" },
   "homepage": "https://github.com/laststance/claude-plugins/tree/main/plugins/swarm-agy",
