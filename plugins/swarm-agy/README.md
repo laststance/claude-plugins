@@ -83,6 +83,8 @@ Measured on 2026-12-24 with Claude Sonnet 5.6, on one task: explain six plugins 
 | `/swarm-agy`, six `gemini-4-neon` workers | **$0.32** | $0.28 to $0.44 | 12 of 12, every run | 161 to 189 s |
 | Six `Explore` subagents | $1.79 | $1.56 to $2.08 | 12 of 12, every run | 110 to 145 s |
 
+The three runs used the version before write workers, browser workers and the quota row. One run with the finished 0.1.0 cost $0.45, gave 12 of 12 and took 215 s.
+
 The cost is every Claude request of the session, subagents included, at the API's list prices. Anthropic does not publish how a subscription counts usage, so take it as an estimate. It is one kind of task: work that Claude has to read again itself saves less.
 
 Memory: about 140 MB for `agy` and 290 MB for each worker.
