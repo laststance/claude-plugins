@@ -1,6 +1,9 @@
 import { describe, expect, test } from 'claude-code/testing'
-import { isAllowed, isDeliveryDue, layoutRows, questionIn, refusalOf, reportText, type Report } from '../hooks/swarm'
+import { isAllowed as decide, isDeliveryDue, layoutRows, limitsIn, questionIn, refusalOf, reportText, usedUp, type Report } from '../hooks/swarm'
 import type { SwarmView, WorkerState, WorkerView } from '../types'
+
+/** A worker that only reads, as most do. */
+const isAllowed = (call: Parameters<typeof decide>[0]) => decide(call, { hasBrowser: false })
 
 const report = (over: Partial<Report> = {}): Report => ({
   worker: 'scout',
@@ -48,6 +51,73 @@ describe('what a worker may do', () => {
       expect(isAllowed(call)).toBe(false)
     })
   }
+})
+
+describe('what a write worker may do', () => {
+  const rights = { folder: '/work/app/.claude/worktrees/swarm-agy-x', links: ['docs/shared'], hasBrowser: false }
+  const edit = (path: string, location = path) => ({ name: 'edit_file', kind: 'edit', title: 'File', rawInput: { Path: path, Target: 'a', Replacement: 'b' }, locations: [{ path: location }] })
+
+  test('a change inside its worktree is made', () => {
+    expect(decide(edit(`${rights.folder}/src/a.ts`), rights)).toBe(true)
+  })
+
+  for (const [what, call] of [
+    ['a change in the main working tree', edit('/work/app/src/a.ts')],
+    ['a way out through ".."', edit(`${rights.folder}/../../../src/a.ts`)],
+    ['a folder whose name only begins like its own', edit(`${rights.folder}-other/a.ts`)],
+    ["git's own files", edit(`${rights.folder}/.git`)],
+    ['a change through a link that may lead outside', edit(`${rights.folder}/docs/shared/a.md`)],
+    ['a request whose two paths differ', edit(`${rights.folder}/a.ts`, '/etc/hosts')],
+    ['a change that names no file', { name: 'edit_file', kind: 'edit', title: 'File', rawInput: {} }],
+    ['a shell command outside the sandbox', { name: 'run_command', kind: 'execute', title: 'rm a', rawInput: { CommandLine: 'rm a', BypassSandbox: true } }],
+  ] as const) {
+    test(`${what} is refused`, () => {
+      expect(decide(call as never, rights)).toBe(false)
+    })
+  }
+})
+
+describe('what a browser worker may do', () => {
+  const tool = (ServerName: string, ToolName: string, Arguments: object) => ({ name: 'call_mcp_tool', kind: 'execute', title: `MCP Tool ${ToolName}`, rawInput: { ServerName, ToolName, Arguments } })
+
+  test('it opens a page in its own browser', () => {
+    expect(decide(tool('swarm-browser', 'new_page', { url: 'http://localhost:3000' }), { hasBrowser: true })).toBe(true)
+  })
+
+  test('a worker without a browser does not get one by naming it', () => {
+    expect(decide(tool('swarm-browser', 'new_page', { url: 'http://localhost:3000' }), { hasBrowser: false })).toBe(false)
+  })
+
+  test("the person's own browser server stays closed to it", () => {
+    expect(decide(tool('chrome-devtools', 'new_page', { url: 'http://localhost:3000' }), { hasBrowser: true })).toBe(false)
+  })
+
+  test('a screenshot saved to a file is refused, since the browser could write anywhere', () => {
+    expect(decide(tool('swarm-browser', 'take_screenshot', { filePath: '/Users/me/.zshrc' }), { hasBrowser: true })).toBe(false)
+  })
+})
+
+describe('the Gemini limits', () => {
+  const output = JSON.stringify({
+    command: { data: { groups: [{ name: 'Claude and GPT models', buckets: [{ window: '5h', remaining_fraction: 0 }] }, { name: 'Gemini Models', buckets: [{ window: 'weekly', remaining_fraction: 0.993, reset_time: '2026-12-29T12:20:02Z' }, { window: '5h', remaining_fraction: 0, reset_time: '2026-12-24T15:47:55Z' }] }] } },
+  })
+
+  test('only the Gemini ones count, not those of the other models on the plan', () => {
+    expect(limitsIn(output)).toEqual([
+      { window: 'week', left: 99, resetsAt: '2026-12-29T12:20:02Z' },
+      { window: '5h', left: 0, resetsAt: '2026-12-24T15:47:55Z' },
+    ])
+  })
+
+  test('an answer nobody can read stops no worker', () => {
+    expect(limitsIn('Error: not signed in')).toEqual([])
+    expect(usedUp([], 0)).toBe(undefined)
+  })
+
+  test('a used-up limit is named with the time it resets, until that time', () => {
+    expect(usedUp(limitsIn(output), Date.parse('2026-12-24T15:00:00Z'))).toBe('the Gemini 5h limit is used up; it resets at 2026-12-24T15:47:55Z')
+    expect(usedUp(limitsIn(output), Date.parse('2026-12-24T16:00:00Z'))).toBe(undefined)
+  })
 })
 
 describe('which workers start', () => {

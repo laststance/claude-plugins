@@ -23,6 +23,15 @@ function world(on: On, script: Script) {
     prompts: [] as string[],
     tools: [] as string[],
     permissionAnswers: [] as string[],
+    /** The folder and the extra programs each worker started with. */
+    sessions: [] as { cwd: string; mcpServers: { name: string }[] }[],
+    /** The git commands that ran, without `git`. */
+    git: [] as string[],
+    /** What `git status` prints for a folder. */
+    changes: {} as Record<string, string>,
+    /** Whether the workers' branches are part of the session's commit. */
+    isMerged: false,
+    fiveHourLeft: 0.82,
     opened: 0,
     closed: 0,
     /** Set to a reason to refuse the next prompts, as the engine does after the person stopped Claude. */
@@ -68,6 +77,7 @@ function world(on: On, script: Script) {
       if (turn) finish(turn.id, turn.sessionId, result.outcome.optionId === 'no' ? undefined : 'done')
     } else if (method === 'session/new') {
       sessions += 1
+      seen.sessions.push(params)
       say({ id, result: { sessionId: `s${sessions}` } })
     } else if (method === 'session/prompt') {
       const message: string = params.prompt[0].text
@@ -89,6 +99,20 @@ function world(on: On, script: Script) {
     return { value: undefined }
   })
 
+  on('process.run', (_, e) => {
+    const [program, ...args] = e.argv
+    const answer = (stdout: string, exitCode = 0, stderr = '') => ({ value: { exitCode, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false } }) as never
+    if (program === 'agy') {
+      return answer(JSON.stringify({ command: { data: { groups: [{ name: 'Gemini Models', buckets: [{ window: 'weekly', remaining_fraction: 0.99, reset_time: '2099-01-02T00:00:00Z' }, { window: '5h', remaining_fraction: seen.fiveHourLeft, reset_time: '2099-01-01T00:00:00Z' }] }] } } }))
+    }
+    seen.git.push(args.join(' '))
+    if (args[0] === 'rev-parse') return answer(`${e.init?.cwd}\n`)
+    if (args[0] === 'status') return answer(seen.changes[e.init?.cwd ?? ''] ?? '')
+    if (args[0] === 'worktree' && args[1] === 'list') return answer('worktree /work/app\nHEAD abc\nbranch refs/heads/main\n')
+    if (args[0] === 'merge-base') return answer('', seen.isMerged ? 0 : 1)
+    return answer('')
+  })
+  on('ui.log', () => ({ value: undefined }))
   on('state.get', (_, e) => ({ value: { value: state.get(e.key) as never, version: 1 } }))
   on('state.set', (_, e) => {
     state.set(e.key, e.value)
@@ -344,6 +368,119 @@ describe('when something goes wrong', () => {
 
     expect(answer.text).toBe('Only the main conversation can use swarm-agy workers.')
     expect(seen.opened).toBe(0)
+  })
+})
+
+describe('write workers', () => {
+  const TREE = '/work/app/.claude/worktrees/swarm-agy-fixer'
+  const FIXER = { workers: [{ name: 'fixer', prompt: 'Rename b to total.', access: 'write' }] }
+
+  test('it works in a worktree of its own, and the report names what it changed', async ($, on) => {
+    // Arrange
+    const { seen } = world(on, () => ({ text: 'Renamed.' }))
+    await start($)
+    await type($)
+    seen.changes[TREE] = ' M src/a.ts\n?? src/b.ts\n'
+
+    // Act
+    const answer = await call($, 'spawn', FIXER)
+    await seen.clock.settle()
+
+    // Assert
+    expect(String(answer.result).startsWith(`fixer: started in ${TREE}`)).toBe(true)
+    expect(seen.sessions[0]?.cwd).toBe(TREE)
+    expect(seen.delivered[0]?.includes(`[worktree] ${TREE} on branch swarm-agy/fixer, 2 uncommitted file(s)\nsrc/a.ts\nsrc/b.ts`)).toBe(true)
+  })
+
+  test('it does not start on older code without a word', async ($, on) => {
+    // Arrange
+    const { seen } = world(on, () => ({ text: 'ok' }))
+    await start($)
+    await type($)
+    seen.changes['/work/app'] = ' M src/a.ts\n'
+
+    // Act
+    const refused = await call($, 'spawn', FIXER)
+    const meant = await call($, 'spawn', { workers: [{ ...FIXER.workers[0], base: 'HEAD' }] })
+
+    // Assert
+    expect(refused.result).toBe('fixer: refused: the worker would not see 1 uncommitted file(s): src/a.ts. Pass base: "HEAD" if that does not matter')
+    expect(String(meant.result).startsWith('fixer: started in ')).toBe(true)
+  })
+
+  test('stop never throws away work: changed files keep the worktree', async ($, on) => {
+    // Arrange
+    const { seen } = world(on, () => ({ text: 'Renamed.' }))
+    await start($)
+    await type($)
+    await call($, 'spawn', FIXER)
+    await seen.clock.settle()
+    seen.changes[TREE] = ' M src/a.ts\n'
+    seen.isMerged = true
+
+    // Act
+    const answer = await call($, 'stop', { to: 'fixer' })
+
+    // Assert
+    expect(String(answer.result).includes(`Kept, because the work in it is not merged: ${TREE} (swarm-agy/fixer)`)).toBe(true)
+    expect(seen.git.some(command => command.startsWith('worktree remove'))).toBe(false)
+  })
+
+  test('stop keeps a branch whose commits are not in the session yet', async ($, on) => {
+    const { seen } = world(on, () => ({ text: 'Renamed.' }))
+    await start($)
+    await type($)
+    await call($, 'spawn', FIXER)
+    await seen.clock.settle()
+
+    await call($, 'stop', { to: 'fixer' })
+
+    expect(seen.git.some(command => command.startsWith('worktree remove'))).toBe(false)
+  })
+
+  test('once its work is merged, stop takes the worktree and the branch away', async ($, on) => {
+    const { seen } = world(on, () => ({ text: 'Renamed.' }))
+    await start($)
+    await type($)
+    await call($, 'spawn', FIXER)
+    await seen.clock.settle()
+    seen.isMerged = true
+
+    const answer = await call($, 'stop', { to: 'fixer' })
+
+    expect(answer.result).toBe('stopped: fixer')
+    expect(seen.git.slice(-2)).toEqual([`worktree remove ${TREE}`, 'branch -d swarm-agy/fixer'])
+  })
+})
+
+describe('browser workers', () => {
+  test('only the worker that asks for a browser gets one', async ($, on) => {
+    const { seen } = world(on, () => ({ text: 'ok' }))
+    await start($)
+    await type($)
+
+    await call($, 'spawn', { workers: [{ name: 'qa', prompt: 'Open http://localhost:3000.', browser: true }, { name: 'reader', prompt: 'Read.' }] })
+    await seen.clock.settle()
+
+    expect(seen.sessions.map(session => session.mcpServers.map(server => server.name))).toEqual([['swarm-browser'], []])
+  })
+})
+
+describe('the Gemini quota', () => {
+  test('a used-up limit starts no worker, and says when it resets', async ($, on) => {
+    // Arrange: the first worker makes the mod read the limits
+    const { seen } = world(on, () => ({ text: 'ok' }))
+    seen.fiveHourLeft = 0
+    await start($)
+    await type($)
+    await call($, 'spawn', { workers: [{ name: 'first', prompt: 'p' }] })
+    await seen.clock.advance(1000)
+
+    // Act
+    const answer = await call($, 'spawn', { workers: [{ name: 'second', prompt: 'p' }] })
+
+    // Assert
+    expect(answer.text).toBe('No worker started: the Gemini 5h limit is used up; it resets at 2099-01-01T00:00:00Z.')
   })
 })
 

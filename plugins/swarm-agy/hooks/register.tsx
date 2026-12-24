@@ -1,7 +1,9 @@
 import type { EngineInterface, Register } from 'claude-code'
 import type { SwarmView, WorkerState } from '../types'
 import { createAcpClient, type AcpClient } from './acp'
+import { changesIn, leftWorktrees, makeWorktree, removeWorktree, type Worktree } from './git'
 import {
+  BROWSER_SERVER,
   DEFAULT_LEVEL,
   DEFAULT_MAX_WORKERS,
   DEFAULT_MODEL,
@@ -13,6 +15,7 @@ import {
   isAllowed,
   isDeliveryDue,
   layoutRows,
+  limitsIn,
   questionIn,
   refusalOf,
   refusedTitle,
@@ -20,7 +23,10 @@ import {
   statusText,
   summaryRow,
   workerText,
+  usedUp,
+  type Limit,
   type Report,
+  type Rights,
   type WorkerRequest,
 } from './swarm'
 
@@ -56,7 +62,13 @@ type Worker = {
   isCutOff: boolean
   /** Messages for after the turn that runs. */
   queue: string[]
+  rights: Rights
+  /** Where a `write` worker works. Its changes stay there until Claude has merged them. */
+  worktree?: Worktree
 }
+
+/** How old the Gemini limits on the rows may get while workers run. */
+const LIMITS_AGE_MS = 5 * 60_000
 
 // The swarm of this session. The engine loads the module once for each session, so these are never shared.
 let maxWorkers = DEFAULT_MAX_WORKERS
@@ -70,6 +82,8 @@ let isPaused = false
 let isDelivering = false
 let isOnTerminal = true
 let ticker: { cancel: () => void } | undefined
+let limits: Limit[] = []
+let limitsReadAt = Number.NEGATIVE_INFINITY
 
 const isBusy = (worker: Worker) => worker.state === 'running' || worker.state === 'starting'
 const alive = () => [...workers.values()].filter(worker => worker.state !== 'failed')
@@ -105,6 +119,8 @@ async function publish($: EngineInterface) {
     })),
     // While workers run, reports are held for each other and that needs nobody's attention
     heldCount: isPaused ? held.length : 0,
+    // The limit that runs out first is the one to know about
+    quota: [...limits].sort((a, b) => a.left - b.left).map(({ window, left }) => ({ window, left }))[0],
     now: await $.clock.now(),
   }
   await $.state.set(VIEW, view)
@@ -137,9 +153,33 @@ async function deliver($: EngineInterface) {
 }
 
 /** Puts a turn's outcome on hold for Claude. */
-function hold(worker: Worker, now: number, error?: string) {
-  const { name, model, turn, seconds, tokens, text, refused } = worker
-  held.push({ worker: name, model, state: worker.state as WorkerState, turn, seconds, tokens, text, refused, error, heldSince: now })
+async function hold($: EngineInterface, worker: Worker, now: number, error?: string) {
+  const { name, model, turn, seconds, tokens, text, refused, state, worktree } = worker
+  const changed = worktree === undefined ? [] : await changesIn($, worktree)
+  held.push({
+    worker: name,
+    model,
+    state: state as WorkerState,
+    turn,
+    seconds,
+    tokens,
+    text,
+    refused,
+    worktree: worktree && { path: worktree.path, branch: worktree.branch, changed },
+    error,
+    heldSince: now,
+  })
+}
+
+/** Reads the Gemini limits again when they are old. It takes seconds, so nothing waits for it. */
+async function refreshLimits($: EngineInterface) {
+  const now = await $.clock.now()
+  if (now - limitsReadAt < LIMITS_AGE_MS) return
+  // Before the call, so that the next tick does not ask a second time
+  limitsReadAt = now
+  const { stdout } = await $.process.run(['agy', 'usage', '--json'], { timeoutMs: 30_000 })
+  limits = limitsIn(stdout)
+  await publish($)
 }
 
 /** Ends a worker that cannot go on, and tells Claude why. */
@@ -152,7 +192,9 @@ async function failWorker($: EngineInterface, worker: Worker, reason: string) {
   worker.detail = reason
   worker.seconds = Math.round((now - worker.startedAt) / 1000)
   worker.queue = []
-  hold(worker, now, unsent > 0 ? `${reason}\n${unsent} queued message(s) never reached it.` : reason)
+  const empty = usedUp(limits, now)
+  const notes = [reason, ...(unsent > 0 ? [`${unsent} queued message(s) never reached it.`] : []), ...(empty === undefined ? [] : [`Also: ${empty}.`])]
+  await hold($, worker, now, notes.join('\n'))
   if (worker.sessionId !== undefined && client !== undefined) inBackground($, client.closeWorker(worker.sessionId))
   await deliver($)
 }
@@ -199,7 +241,7 @@ async function openChild($: EngineInterface) {
     write: text => $.process.send({ token, text }),
     isAllowed: (sessionId, call) => {
       const worker = bySession(sessionId)
-      if (isAllowed(call)) return true
+      if (isAllowed(call, worker?.rights ?? { hasBrowser: false })) return true
       if (worker !== undefined) {
         worker.refused.push(refusedTitle(call))
         worker.isCutOff = true
@@ -243,6 +285,7 @@ function startTicker($: EngineInterface) {
 /** One second of the ticker. */
 async function tick($: EngineInterface) {
   const now = await $.clock.now()
+  inBackground($, refreshLimits($))
   for (const worker of [...workers.values()].filter(isBusy)) {
     if (worker.hasSpoken) Object.assign(worker, { hasSpoken: false, heardAt: now })
     if (worker.state === 'starting' && now - worker.startedAt > START_LIMIT_MS) {
@@ -285,7 +328,9 @@ async function takeTurn($: EngineInterface, worker: Worker, message: string) {
     worker.state = question === undefined ? 'idle' : 'waiting'
     worker.detail = question === undefined ? 'reported' : `QUESTION: ${question}`
     worker.seconds = Math.round((now - worker.startedAt) / 1000)
-    hold(worker, now)
+    await hold($, worker, now)
+    // Stopped while git listed its changes
+    if (workers.get(worker.name) !== worker) return
     next = worker.queue.length > 0 ? worker.queue.splice(0).join('\n\n') : undefined
   }
   await deliver($)
@@ -293,7 +338,8 @@ async function takeTurn($: EngineInterface, worker: Worker, message: string) {
 
 /** Starts one accepted worker; it runs on after the `spawn` call has answered. */
 async function runWorker($: EngineInterface, worker: Worker, prompt: string, cwd: string) {
-  const started = await client?.startWorker(cwd, { model: worker.model, level: worker.level })
+  const servers = worker.rights.hasBrowser ? [BROWSER_SERVER] : []
+  const started = await client?.startWorker(worker.worktree?.path ?? cwd, { model: worker.model, level: worker.level }, servers)
   if (started === undefined || started.error !== undefined) return failWorker($, worker, started?.error ?? 'agy ended')
   // Stopped, or out of time, while it started
   if (worker.state !== 'starting') {
@@ -301,23 +347,34 @@ async function runWorker($: EngineInterface, worker: Worker, prompt: string, cwd
     return
   }
   worker.sessionId = started.sessionId
-  await takeTurn($, worker, [workerText(prompt), ...worker.queue.splice(0)].join('\n\n'))
+  await takeTurn($, worker, [workerText(prompt, worker.rights), ...worker.queue.splice(0)].join('\n\n'))
 }
 
 /** Ends workers by name for `stop` and `/swarm-agy stop`; the last one takes the child with it. */
 async function stopWorkers($: EngineInterface, names: readonly string[]) {
   let unsent = 0
+  const stopped: Worker[] = []
   for (const name of names) {
     const worker = workers.get(name)
     if (worker === undefined) continue
     worker.state = 'stopped'
     unsent += worker.queue.length
     workers.delete(name)
+    stopped.push(worker)
     if (worker.sessionId !== undefined && client !== undefined) inBackground($, client.closeWorker(worker.sessionId))
   }
   if (alive().length === 0) await closeChild($)
+
+  const kept: string[] = []
+  const cwd = await $.session.cwd()
+  for (const { worktree } of stopped) {
+    if (worktree !== undefined && !(await removeWorktree($, cwd, worktree))) kept.push(`${worktree.path} (${worktree.branch})`)
+  }
   await deliver($)
-  return unsent
+  return [
+    ...(unsent > 0 ? [`${unsent} queued message(s) never reached them.`] : []),
+    ...(kept.length > 0 ? [`Kept, because the work in it is not merged: ${kept.join(', ')}`] : []),
+  ].join('\n')
 }
 
 /** Forgets everything of this conversation: its workers cannot report to another one. */
@@ -337,7 +394,7 @@ async function registerTools($: EngineInterface) {
   await $.tool.register({
     name: 'spawn',
     description:
-      'Start background workers on Gemini models that read and search in this folder and on the web. Answers at once. Each report arrives later by itself as a message: end your turn, do not wait or poll. A worker sees nothing of this conversation.',
+      'Start background workers on Gemini models. They read and search in this folder and on the web, and on request change files in a worktree or look at a page in a browser. Answers at once. Each report arrives later by itself as a message: end your turn, do not wait or poll. A worker sees nothing of this conversation.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -350,6 +407,9 @@ async function registerTools($: EngineInterface) {
               prompt: { type: 'string', description: 'A brief that stands on its own.' },
               model: { type: 'string', description: `gemini-4-hydrogen (fast), ${DEFAULT_MODEL} (default), or another gemini-* id.` },
               level: { type: 'string', description: `Thinking: ${DEFAULT_LEVEL} (default), medium, high, xhigh.` },
+              access: { type: 'string', enum: ['read', 'write'], description: 'read (default), or write: change files in a git worktree of its own.' },
+              base: { type: 'string', enum: ['HEAD'], description: 'With write: "HEAD" says that the worker may miss uncommitted changes.' },
+              browser: { type: 'boolean', description: 'Gives it a headless browser, for a page the brief names.' },
             },
             required: ['name', 'prompt'],
           },
@@ -420,8 +480,8 @@ export const register: Register = (on, options) => {
       const count = workers.size
       const dropped = held.length
       held = []
-      await stopWorkers($, [...workers.keys()])
-      return { text: `Stopped ${count} worker(s), dropped ${dropped} report(s).`, isTextDisplayOnly: true }
+      const notes = await stopWorkers($, [...workers.keys()])
+      return { text: [`Stopped ${count} worker(s), dropped ${dropped} report(s).`, notes].filter(Boolean).join('\n'), isTextDisplayOnly: true }
     }
 
     if (!isOn) {
@@ -442,7 +502,9 @@ export const register: Register = (on, options) => {
 
     // After this hook has answered: the engine refuses a prompt that a command sends while it runs
     $.clock.after(100, () => inBackground($, deliver($)))
-    return { text: statusText(await publish($)), isTextDisplayOnly: true }
+    const inUse = [...workers.values()].flatMap(worker => worker.worktree?.path ?? [])
+    const left = await leftWorktrees($, await $.session.cwd(), inUse)
+    return { text: [statusText(await publish($)), ...left].join('\n'), isTextDisplayOnly: true }
   })
 
   on('tool.run', { tool: 'mcp__swarm-agy__spawn' }, async ($, e) => {
@@ -451,27 +513,40 @@ export const register: Register = (on, options) => {
     const requests = (e as unknown as { workers?: WorkerRequest[] }).workers ?? []
     if (requests.length === 0) return { deny: 'Name at least one worker.' }
 
+    const now = await $.clock.now()
+    const empty = usedUp(limits, now)
+    if (empty !== undefined) return { deny: `No worker started: ${empty}.` }
+
+    const cwd = await $.session.cwd()
     const answers: string[] = []
-    const accepted: WorkerRequest[] = []
+    const accepted: { request: WorkerRequest; worktree?: Worktree }[] = []
     for (const request of requests) {
-      const taken = [...alive().map(worker => worker.name), ...accepted.map(each => each.name)]
-      const refusal = refusalOf(request, taken, maxWorkers - taken.length)
-      answers.push(`${request.name}: ${refusal === undefined ? 'started' : `refused: ${refusal}`}`)
-      if (refusal === undefined) accepted.push(request)
+      const taken = [...alive().map(worker => worker.name), ...accepted.map(each => each.request.name)]
+      let refusal = refusalOf(request, taken, maxWorkers - taken.length)
+      let worktree: Worktree | undefined
+      if (refusal === undefined && request.access === 'write') {
+        const made = await makeWorktree($, cwd, request.name, request.base === 'HEAD')
+        refusal = made.refusal
+        if (made.refusal === undefined) worktree = made.worktree
+      }
+      if (refusal === undefined) accepted.push({ request, worktree })
+      answers.push(`${request.name}: ${refusal === undefined ? `started${worktree === undefined ? '' : ` in ${worktree.path}`}` : `refused: ${refusal}`}`)
     }
     if (accepted.length === 0) return { result: answers.join('\n') }
 
     try {
       await openChild($)
     } catch (error) {
+      // Nothing has been written in them yet
+      for (const { worktree } of accepted) if (worktree !== undefined) await removeWorktree($, cwd, worktree)
       const reason = error instanceof Error ? error.message : String(error)
       return { deny: `Could not start the Antigravity CLI: ${reason}. Install it, run \`agy\` once in a terminal to sign in, then try again.` }
     }
 
-    const cwd = await $.session.cwd()
-    const now = await $.clock.now()
-    const started = accepted.map(({ name, prompt, model = DEFAULT_MODEL, level = DEFAULT_LEVEL }) => {
-      const worker: Worker = { name, model, level, state: 'starting', detail: 'starting', startedAt: now, heardAt: now, hasSpoken: false, seconds: 0, tokens: 0, turn: 0, text: '', refused: [], isCutOff: false, queue: [] }
+    const started = accepted.map(({ request, worktree }) => {
+      const { name, prompt, model = DEFAULT_MODEL, level = DEFAULT_LEVEL, browser } = request
+      const rights: Rights = { folder: worktree?.path, links: worktree?.links, hasBrowser: browser === true }
+      const worker: Worker = { name, model, level, state: 'starting', detail: 'starting', startedAt: now, heardAt: now, hasSpoken: false, seconds: 0, tokens: 0, turn: 0, text: '', refused: [], isCutOff: false, queue: [], rights, worktree }
       workers.set(name, worker)
       return { worker, prompt }
     })
@@ -502,8 +577,8 @@ export const register: Register = (on, options) => {
     const { to } = e as unknown as { to: string }
     const names = to === 'all' ? [...workers.keys()] : [to]
     if (to !== 'all' && !workers.has(to)) return { deny: `No worker is named ${to}.` }
-    const unsent = await stopWorkers($, names)
-    return { result: `stopped: ${names.join(', ') || 'none were alive'}${unsent > 0 ? `; ${unsent} queued message(s) never reached them` : ''}` }
+    const notes = await stopWorkers($, names)
+    return { result: [`stopped: ${names.join(', ') || 'none were alive'}`, notes].filter(Boolean).join('\n') }
   })
 
   on('turn.complete', async ($, e, next) => {

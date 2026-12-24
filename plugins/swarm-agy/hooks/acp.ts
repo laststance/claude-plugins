@@ -4,7 +4,12 @@ export type PermissionCall = {
   kind?: string
   title?: string
   rawInput?: Record<string, unknown>
+  /** The files it touches. */
+  locations?: { path?: string }[]
 }
+
+/** A program that gives a worker more tools, as ACP takes it. */
+export type McpServer = { name: string; command: string; args: string[]; env: { name: string; value: string }[] }
 
 /** What a finished `session/prompt` says, or why it did not finish. */
 export type TurnAnswer = { tokens: number; error?: undefined } | { error: string }
@@ -127,17 +132,19 @@ export function createAcpClient(owner: AcpOwner) {
      *
      * @param cwd - The worker's folder, absolute.
      * @param choice - The model and its thinking level, by the names `agy` uses.
+     * @param mcpServers - Programs that give this worker more tools.
      * @returns Its session id, or the reason in `agy`'s own words.
      */
     async startWorker(
       cwd: string,
       choice: { model: string; level: string },
+      mcpServers: McpServer[] = [],
     ): Promise<{ sessionId: string; error?: undefined } | { error: string }> {
       greeting ??= request('initialize', { protocolVersion: 1, clientCapabilities: {} })
       const greeted = await greeting
       if (greeted.error) return { error: reasonOf(greeted) }
 
-      const made = await request('session/new', { cwd, mcpServers: [] })
+      const made = await request('session/new', { cwd, mcpServers })
       if (made.error) return { error: reasonOf(made) }
       const sessionId: string = made.result.sessionId
 

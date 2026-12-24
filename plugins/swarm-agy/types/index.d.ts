@@ -23,6 +23,8 @@ export type SwarmView = {
   workers: WorkerView[]
   /** Reports that wait for `/swarm-agy`, because the person stopped Claude. */
   heldCount: number
+  /** The Gemini limit with the least left, once `agy usage` has answered. */
+  quota?: { window: string; left: number }
   /** The clock the running times are counted against. */
   now: number
 }
