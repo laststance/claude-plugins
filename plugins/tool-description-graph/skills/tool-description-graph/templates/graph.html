@@ -56,6 +56,13 @@
   th, td { padding: 5px 10px 5px 0; border-bottom: 1px solid var(--line); text-align: right; font-variant-numeric: tabular-nums; }
   th { color: var(--text-2); font-weight: 500; }
   th:nth-child(-n+2), td:nth-child(-n+2) { text-align: left; }
+  th button { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: inherit; cursor: pointer; }
+  th button:hover, th[aria-sort] button { color: var(--text); }
+  /* One width for every mark, so that a click does not move the columns. The empty text keeps marks from screen readers. */
+  th button::after { content: "↕" / ""; display: inline-block; width: 1.2em; text-align: right; opacity: .5; }
+  th[aria-sort] button::after { opacity: 1; }
+  th[aria-sort="descending"] button::after { content: "▼" / ""; }
+  th[aria-sort="ascending"] button::after { content: "▲" / ""; }
   .parts td { vertical-align: top; }
   .parts td:first-child { overflow-wrap: anywhere; }
   #plugin-notes { margin-top: 10px; }
@@ -103,8 +110,9 @@
   </details>
   <details class="card fold">
     <summary>Table view</summary>
+    <p class="muted">Click a column name to sort by it. Click it again for the other order.</p>
     <div class="scroll"><table>
-      <thead><tr><th>Tool</th><th>Source</th><th>Description (bytes)</th><th>Name and input_schema (bytes)</th><th>Total (bytes)</th><th>Tokens (estimate)</th></tr></thead>
+      <thead><tr id="columns"></tr></thead>
       <tbody id="table"></tbody>
     </table></div>
   </details>
@@ -267,12 +275,43 @@
     detail.append(element("div", "text", tool.description || "(no description)"), schema);
     fold.append(row("summary", tool, data.tools[0].bytes), detail);
     byId("tools").append(fold);
+  }
 
+  const COLUMNS = [
+    { key: "name", label: "Tool" },
+    { key: "source", label: "Source" },
+    { key: "descriptionBytes", label: "Description (bytes)", numeric: true },
+    { key: "parametersBytes", label: "Name and input_schema (bytes)", numeric: true },
+    { key: "bytes", label: "Total (bytes)", numeric: true },
+    { key: "tokens", label: "Tokens (estimate)", numeric: true },
+  ];
+  const lines = data.tools.map((tool) => {
     const line = element("tr");
-    for (const cell of [tool.name, tool.source, number(tool.descriptionBytes), number(tool.parametersBytes), number(tool.bytes), number(tool.tokens)]) {
-      line.append(element("td", "", cell));
-    }
-    byId("table").append(line);
+    for (const { key, numeric } of COLUMNS) line.append(element("td", "", numeric ? number(tool[key]) : tool[key]));
+    return { tool, line };
+  });
+
+  /** Sort the table view by one column and mark its header. Runs once at load, then on each click on a column name. */
+  function sortTable({ key, numeric }, header, order) {
+    const sign = order === "ascending" ? 1 : -1;
+    const compare = numeric ? (a, b) => a[key] - b[key] : (a, b) => a[key].localeCompare(b[key]);
+    // `lines` keeps the order of `data.tools`, so equal values stay largest tool first.
+    const sorted = lines.toSorted((a, b) => sign * compare(a.tool, b.tool));
+    byId("table").replaceChildren(...sorted.map(({ line }) => line));
+    for (const other of byId("columns").children) other.removeAttribute("aria-sort");
+    header.setAttribute("aria-sort", order);
+  }
+
+  for (const column of COLUMNS) {
+    const header = element("th");
+    const button = element("button", "", column.label);
+    button.type = "button";
+    // The first click shows the largest number or the first name; the next one turns the order around.
+    const [first, second] = column.numeric ? ["descending", "ascending"] : ["ascending", "descending"];
+    button.addEventListener("click", () => sortTable(column, header, header.getAttribute("aria-sort") === first ? second : first));
+    header.append(button);
+    byId("columns").append(header);
+    if (column.key === "bytes") sortTable(column, header, "descending");
   }
 
   const deferred = new Map();
