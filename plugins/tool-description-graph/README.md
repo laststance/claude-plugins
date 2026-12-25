@@ -50,7 +50,7 @@ You can also ask in your own words, such as "which MCP server or plugin fills my
 | `--wait <seconds>` | Gives slow MCP servers more than 12 seconds to connect |
 | `--no-open` | Leaves the browser closed |
 
-In the graph, open **Table view** and click a column name to sort by it: largest first, then smallest first on the next click.
+In the graph, open **Table view** and click a column name to sort by it. Numbers start with the largest, Tool and Source with A. Click again for the other order.
 
 The graph (HTML) and its data (JSON) land in `~/.claude/tool-description-graph/`, or under `$CLAUDE_CONFIG_DIR` when you set it.
 

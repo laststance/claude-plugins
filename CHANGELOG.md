@@ -76,7 +76,7 @@ Add a line here in the same pull request that bumps a version in `plugin.json`.
 
 ## tool-description-graph
 
-- **0.3.0** (2026-12-25): tool-description-graph 0.3.0: Table view sorts by any column, largest or smallest first
+- **0.3.0** (2026-12-25): tool-description-graph 0.3.0: Table view sorts by any column, largest or smallest first (#73)
 - **0.2.1** (2026-12-24): tool-description-graph 0.2.1: a capture stops, and no longer presses Enter, when Claude Code opens a menu after the prompt was typed (#67)
 - **0.2.0** (2026-12-24): tool-description-graph 0.2.0: show how much each plugin adds to the request (#64)
 - **0.1.0** (2026-12-23): Add the tool-description-graph plugin, moved from laststance/skills (#62)
