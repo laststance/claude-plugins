@@ -1,0 +1,54 @@
+# The Serena context that ../.claude-plugin/plugin.json passes to `serena start-mcp-server --context`.
+# Keys: https://oraios.github.io/serena/02-usage/050_configuration.html#contexts
+description: Claude Code with Serena's language server tools only (no memory, file or text-search tools; single project)
+
+# The prompt becomes a part of the Serena Instructions Manual. It names only tools listed in fixed_tools.
+prompt: |
+  You are running in Claude Code. Its own tools cover reading and writing files, text search, line edits and shell commands.
+  Serena adds a language server: tools that find and change code by symbol. This Serena has no memory, file or text-search tools.
+
+  For code files, prefer Serena's tools over your own. If they are deferred, load them with ToolSearch before you read code.
+  - See what a file holds: `get_symbols_overview`. Read one symbol: `find_symbol` with `include_body=True`.
+  - Find callers, implementations or a declaration: `find_referencing_symbols`, `find_implementations`, `find_declaration`. Grep also hits comments, strings and other symbols of the same name.
+  - Rename a symbol: `rename_symbol`. It updates every reference, so never rename with Edit or a shell command.
+  - Delete a symbol: `safe_delete_symbol`. It refuses while the symbol is still used, and lists where.
+  - Replace or add a whole symbol: `replace_symbol_body`, `insert_before_symbol`, `insert_after_symbol`.
+  - Check for errors after a change: `get_diagnostics_for_file`.
+
+  Use your own tools for the rest:
+  - Change a few lines inside a symbol: Read those lines, then Edit. Edit refuses a file you saw only through Serena.
+  - Search for text that is not a symbol, and work on files that are not code: Grep, Read and Edit.
+
+# An allowlist: it replaces Serena's default tools and the global config's excluded_tools and included_optional_tools,
+# so no memory tool gets in, nor a tool that a later Serena version adds.
+fixed_tools:
+  # Read
+  - get_symbols_overview
+  - find_symbol
+  - find_referencing_symbols
+  - find_implementations
+  - find_declaration
+  - get_diagnostics_for_file
+  - get_diagnostics_for_symbol
+  # Write
+  - replace_symbol_body
+  - insert_before_symbol
+  - insert_after_symbol
+  - rename_symbol
+  - safe_delete_symbol
+  # Session
+  - restart_language_server
+  # Serena's connection text tells Claude to call this one, and serena-activate reads the manual from it
+  - initial_instructions
+  # Offered only when the session starts outside a project: with single_project, Serena drops it inside one
+  - activate_project
+
+# Keeps memory out of Serena's REPL interface too, which ignores fixed_tools and which a project's config can turn on
+excluded_apis:
+  - mem
+
+tool_description_overrides: {}
+
+# Both as in Serena's claude-code context: one project per session, and no structured output, which Claude Code does not unpack
+single_project: true
+structured_tool_output: false

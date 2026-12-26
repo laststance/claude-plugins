@@ -1,0 +1,40 @@
+{
+  "name": "lsp-serena",
+  "displayName": "LSP Serena",
+  "version": "0.1.0",
+  "description": "Connects Serena with its language server tools only: find, rename, replace and delete code by symbol. No memory, onboarding, file or text-search tools",
+  "author": {
+    "name": "Laststance.io",
+    "url": "https://github.com/laststance"
+  },
+  "homepage": "https://github.com/laststance/claude-plugins/tree/main/plugins/lsp-serena",
+  "repository": "https://github.com/laststance/claude-plugins",
+  "license": "MIT",
+  "keywords": [
+    "serena",
+    "mcp",
+    "lsp",
+    "refactoring"
+  ],
+  "mcpServers": {
+    "serena": {
+      "command": "serena",
+      "args": [
+        "start-mcp-server",
+        "--project-from-cwd",
+        "--context",
+        "${CLAUDE_PLUGIN_ROOT}/serena/lsp-serena.yml",
+        "--mode",
+        "editing",
+        "--mode",
+        "no-memories",
+        "--language-backend",
+        "LSP",
+        "--agent-interface",
+        "tools",
+        "--open-web-dashboard",
+        "False"
+      ]
+    }
+  }
+}

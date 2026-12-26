@@ -1,11 +1,19 @@
-/** Every Serena tool's name starts with this, as Claude Code names a configured MCP server's tools. */
-export const SERENA_TOOL_PREFIX = 'mcp__serena__'
+/**
+ * The name Claude Code gives a Serena tool. Group 1 is the server as `$.mcp.call` takes it, group 2 the tool's own name.
+ *
+ * - `mcp__serena__find_symbol`: a server the person configured as `serena`
+ * - `mcp__plugin_lsp-serena_serena__find_symbol`: a server named `serena` that a plugin bundles, here lsp-serena
+ */
+export const SERENA_TOOL_NAME = /^mcp__(serena|plugin_.+?_serena)__(.+)$/
 
-/** Only offered when Serena runs without `--project-from-cwd`; its presence means nothing is active yet. */
-export const ACTIVATE_PROJECT_TOOL = 'mcp__serena__activate_project'
+/** The server the person configured: the briefing is about this one when a plugin bundles another. */
+export const CONFIGURED_SERENA_SERVER = 'serena'
 
-/** The Serena context whose manual matches how Claude Code runs Serena (`--context claude-code`). */
-export const SERENA_CONTEXT = 'claude-code'
+/** Only offered when Serena started without a project; its presence means nothing is active yet. */
+export const ACTIVATE_PROJECT_TOOL = 'activate_project'
+
+/** The Serena tool that answers the Serena Instructions Manual. */
+export const INITIAL_INSTRUCTIONS_TOOL = 'initial_instructions'
 
 /**
  * What marks a project root, checked in every directory from the working directory up.
@@ -17,5 +25,9 @@ export const PROJECT_MARKERS = ['.serena/project.yml', '.git'] as const
 /** The system prompt section this mod adds; `<plugin>:<name>` as plugin sections are named. */
 export const BRIEFING_SECTION_ID = 'serena-activate:briefing'
 
-/** How long `serena print-system-prompt` may take; a cold start takes about a second. */
-export const PRINT_SYSTEM_PROMPT_TIMEOUT_MS = 30_000
+/**
+ * How long the running server may take to answer its manual, which it does in about 0.1 seconds.
+ *
+ * The first prompt waits on it, and the engine sets no limit of its own on `$.mcp.call`.
+ */
+export const READ_MANUAL_TIMEOUT_MS = 5_000

@@ -24,6 +24,11 @@
       "description": "Refuses writes to TODOS.md and TODO.md (Write, Edit, MultiEdit, NotebookEdit, MCP file tools and shell commands) and tells Claude to file each follow-up item as an issue in the project's tracker instead"
     },
     {
+      "name": "lsp-serena",
+      "source": "./plugins/lsp-serena",
+      "description": "Connects Serena with its language server tools only: find, rename, replace and delete code by symbol. No memory, onboarding, file or text-search tools"
+    },
+    {
       "name": "open-in-editor",
       "source": "./plugins/open-in-editor",
       "description": "/vscode /cursor /devin-desktop /webstorm /phpstorm /zed open the session's project root in that editor (macOS)"

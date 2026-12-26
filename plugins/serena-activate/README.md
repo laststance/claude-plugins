@@ -8,19 +8,21 @@ Serena's own SessionStart hook (`serena-hooks activate`) only *asks* Claude to c
 
 ## What it does
 
-- **Briefs Claude in the system prompt.** At session start it finds the project Serena activated (the nearest directory with `.serena/project.yml` or `.git`, the same rule as `--project-from-cwd`), reads Serena's instructions manual with `serena print-system-prompt`, and adds both as the system prompt's last section. Nothing depends on Claude calling a tool, and the section survives `/clear` and compaction.
+- **Briefs Claude in the system prompt.** At session start it finds the project Serena activated (the nearest directory with `.serena/project.yml` or `.git`, the same rule as `--project-from-cwd`). With the first prompt it reads Serena's instructions manual from the running server (its `initial_instructions` tool), and adds both as the system prompt's last section. Nothing depends on Claude calling a tool, and the section survives `/clear` and compaction.
 - **Puts Serena's tools in front.** Serena's tools are moved out from behind ToolSearch, so Claude can call them without loading them first (turn this off with the `loadTools` option).
-- **Shows it worked.** A toast reads `Serena ✓ <project>` once per session; if the manual cannot be read, the toast says why and Claude is told to call `initial_instructions` instead.
+- **Shows it worked.** A toast reads `Serena ✓ <project>` once per session; if the manual cannot be read (the server answers an error, or nothing within 5 seconds), the toast says why and Claude is told to call `initial_instructions` instead.
 
 Outside a project, or in a session without a Serena MCP server, it adds nothing.
 
 ## Requirements
 
-- Serena configured as an MCP server named `serena`, ideally as Serena's `serena setup claude-code` does:
-  `serena start-mcp-server --context claude-code --project-from-cwd`.
-  Without `--project-from-cwd`, the briefing tells Claude to call `activate_project` with the project root first.
-- The `serena` CLI on your `PATH` or at `~/.local/bin/serena` (where `uv tool install serena-agent` puts it).
-- Claude Code 2.1.287 or later (tested with 2.1.330).
+- One Serena MCP server named `serena`, either of these:
+  - [lsp-serena](../lsp-serena), which connects Serena with its language server tools only.
+  - Your own, ideally as Serena's `serena setup claude-code` configures it: `serena start-mcp-server --context claude-code --project-from-cwd`.
+    Without `--project-from-cwd`, the briefing tells Claude to call `activate_project` with the project root first.
+
+  With both connected, the briefing is about your own.
+- Claude Code 2.1.321 or later (tested with 2.1.358). Older versions may ask for permission when the mod reads the manual.
 
 ## Install
 

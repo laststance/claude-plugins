@@ -1,54 +1,54 @@
 import type { EngineInterface } from 'claude-code'
 
-import { PRINT_SYSTEM_PROMPT_TIMEOUT_MS, SERENA_CONTEXT } from '../constants'
+import { INITIAL_INSTRUCTIONS_TOOL, READ_MANUAL_TIMEOUT_MS } from '../constants'
+import type { SerenaServer } from './findSerenaServer'
 
 /** What loading the manual came to: the manual's text, or why there is none. */
 export type SerenaManualResult = { isLoaded: true; manual: string } | { isLoaded: false; failure: string }
 
 /**
- * Reads the Serena Instructions Manual for a project from Serena's own CLI, the text its `initial_instructions` tool answers; called by {@link register}'s briefing.
+ * Reads the Serena Instructions Manual from the running server, so it names the tools and the project that server really has; called by {@link register}'s `prompt.compose` hook, once per server and session.
  *
- * Tries `serena` on the PATH first, then `~/.local/bin/serena` (where `uv tool install` puts it).
- *
- * @param $ - The engine interface, for `$.process.run` and `$.env.get`.
- * @param projectRoot - The absolute project root Serena activated.
+ * @param $ - The engine interface, for `$.mcp.call` and `$.clock.sleep`.
+ * @param server - The connected Serena server to ask.
  * @returns
- * - `{ isLoaded: true, manual }` when `serena print-system-prompt` printed the manual
- * - `{ isLoaded: false, failure }` when Serena exited with an error, printed nothing, or was not found
+ * - `{ isLoaded: true, manual }` when the server's `initial_instructions` tool answered the manual
+ * - `{ isLoaded: false, failure }` when the server does not offer that tool, or the call failed, took too long or answered nothing
  * @example
- * await loadSerenaManual($, '/Users/me/work/app')
+ * await loadSerenaManual($, { name: 'serena', toolNames: ['initial_instructions', 'find_symbol'] })
  * // => { isLoaded: true, manual: '<serena>\nYou have semantic coding functions/tools...' }
- * await loadSerenaManual($, '/Users/me/work/app') // Serena not installed
- * // => { isLoaded: false, failure: 'serena was not found on the PATH or in ~/.local/bin' }
+ * await loadSerenaManual($, { name: 'serena', toolNames: ['find_symbol'] })
+ * // => { isLoaded: false, failure: 'the Serena server does not offer initial_instructions' }
  */
-export async function loadSerenaManual($: EngineInterface, projectRoot: string): Promise<SerenaManualResult> {
-  const homeDirectory = await $.env.get('HOME')
-  const serenaCommands = homeDirectory === undefined ? ['serena'] : ['serena', `${homeDirectory}/.local/bin/serena`]
-
-  for (const serenaCommand of serenaCommands) {
-    let exitCode: number
-    let stdout: string
-    let stderr: string
-    try {
-      ;({ exitCode, stdout, stderr } = await $.process.run(
-        [serenaCommand, 'print-system-prompt', '--only-instructions', '--context', SERENA_CONTEXT, projectRoot],
-        { cwd: projectRoot, timeoutMs: PRINT_SYSTEM_PROMPT_TIMEOUT_MS },
-      ))
-    } catch {
-      // This command could not start (not installed there); try the next place
-      continue
-    }
-
-    // Serena ran: its answer is final, whichever way it went
-    if (exitCode !== 0) {
-      return { isLoaded: false, failure: stderr.trim() || `serena exited with code ${exitCode}` }
-    }
-    const manual = stdout.trim()
-    if (manual === '') {
-      return { isLoaded: false, failure: 'serena printed an empty manual' }
-    }
-    return { isLoaded: true, manual }
+export async function loadSerenaManual($: EngineInterface, server: SerenaServer): Promise<SerenaManualResult> {
+  if (!server.toolNames.includes(INITIAL_INSTRUCTIONS_TOOL)) {
+    return { isLoaded: false, failure: 'the Serena server does not offer initial_instructions' }
   }
 
-  return { isLoaded: false, failure: 'serena was not found on the PATH or in ~/.local/bin' }
+  try {
+    // Whichever settles first: a server that hangs must not hold the person's prompt
+    const answer = await Promise.race([
+      $.mcp.call(server.name, INITIAL_INSTRUCTIONS_TOOL),
+      $.clock.sleep(READ_MANUAL_TIMEOUT_MS).then(() => undefined),
+    ])
+    if (answer === undefined) {
+      return { isLoaded: false, failure: `the Serena server did not answer within ${READ_MANUAL_TIMEOUT_MS / 1_000} seconds` }
+    }
+
+    const answeredText = answer.content
+      .map(block => block.text ?? '')
+      .join('\n')
+      .trim()
+    if (answer.isError) {
+      // The first line names the error; the rest can be a traceback, too long for a toast
+      return { isLoaded: false, failure: answeredText.split('\n')[0] || 'the Serena server answered with an error' }
+    }
+    if (answeredText === '') {
+      return { isLoaded: false, failure: 'the Serena server answered an empty manual' }
+    }
+    return { isLoaded: true, manual: answeredText }
+  } catch (error) {
+    // The server went away, or a hook or policy refused the call
+    return { isLoaded: false, failure: error instanceof Error ? error.message : String(error) }
+  }
 }

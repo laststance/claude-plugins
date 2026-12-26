@@ -24,6 +24,10 @@ Add a line here in the same pull request that bumps a version in `plugin.json`.
 
 - **0.1.0** (2026-12-03): Add the disallow-todos-md mod (#39)
 
+## lsp-serena
+
+- **0.1.0** (2026-12-26): Add the lsp-serena plugin: Serena with its language server tools only, no memory tools (#75)
+
 ## move-project
 
 - **0.1.1** (2026-12-10): move-project 0.1.1: fish shell integration (#54)
@@ -50,6 +54,7 @@ Add a line here in the same pull request that bumps a version in `plugin.json`.
 
 ## serena-activate
 
+- **0.2.0** (2026-12-26): Briefs Claude on a Serena server that a plugin bundles too, such as lsp-serena, and reads the manual from the running server, so the `serena` CLI no longer has to be on the `PATH` (#75)
 - **0.1.1** (2026-11-22): fix(serena-activate): confirm with a one-time toast instead of a ⚠-pinned status line
 - **0.1.0** (2026-11-22): feat: add serena-activate mod and desktop-notification hook plugin
 

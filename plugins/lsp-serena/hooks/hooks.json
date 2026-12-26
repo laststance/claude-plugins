@@ -1,0 +1,22 @@
+{
+  "description": "Has Serena wait for the language server before a rename: rename_symbol does not wait by itself, and the first one of a session then misses the files that are not loaded yet. find_referencing_symbols does wait",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "mcp__plugin_lsp-serena_serena__rename_symbol",
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "plugin:lsp-serena:serena",
+            "tool": "find_referencing_symbols",
+            "input": {
+              "name_path": "${tool_input.name_path}",
+              "relative_path": "${tool_input.relative_path}"
+            },
+            "statusMessage": "Loading every file that uses the symbol"
+          }
+        ]
+      }
+    ]
+  }
+}
