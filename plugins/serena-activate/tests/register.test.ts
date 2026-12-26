@@ -315,7 +315,16 @@ describe('register', () => {
     const composedLater = await $.prompt.compose({ ...ENGINE_COMPOSE_FIELDS, tools: [] })
 
     // Assert
-    expect(composedLater.sections).toEqual(composedFirst.sections)
+    expect(composedFirst.sections[1]?.text).toBe(
+      '# Serena\n\n' +
+        "Serena's MCP server activated the project at `/Users/me/work/app` when this session started, from the working directory. Nothing needs activating: there is no `activate_project` step to take.\n" +
+        "Serena's manual could not be read (the Serena server did not answer within 5 seconds): call `mcp__serena__initial_instructions` before using Serena's tools.",
+    )
+    expect(composedLater.sections[1]?.text).toBe(
+      '# Serena\n\n' +
+        "Serena's MCP server activated the project at `/Users/me/work/app` when this session started, from the working directory. Nothing needs activating: there is no `activate_project` step to take.\n" +
+        "Serena's manual could not be read (the Serena server did not answer within 5 seconds): call `mcp__serena__initial_instructions` before using Serena's tools.",
+    )
     expect(callCount).toBe(1)
   })
 
