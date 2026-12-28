@@ -292,3 +292,56 @@ test('Markdown fetched in a for loop keeps its frontmatter and headings coloured
   const headingRuns = lines[6]
   assert.equal(headingRuns.some(run => run.fg !== null), true)
 })
+
+/** The runs of one line as `[text, colour]`, for a line coloured by the grep shape. */
+const runsOf = line => line.map(({ t, fg }) => [t, fg])
+
+// Value: protects=the path of a hit ends at its first colon and the line number follows it; fails_when=a number inside the file's name (adr-0003-) is coloured as the line;
+//   no_claim=the bundled theme's colours stand in for the editor's
+test('a number inside a file name is part of the path, and the line number after it has the line colour', () => {
+  // Arrange
+  const command = 'grep -rn -A 1 text docs'
+  const output = 'docs/adr-0003-rows.md:5:text\ndocs/adr-0003-rows.md-6-text'
+
+  // Act
+  const [hit, context] = colourOutput(output, command)
+
+  // Assert: Dark+ draws a path in `#4ec9b0` and a line number in `#b5cea8`
+  assert.deepEqual(runsOf(hit), [['docs/adr-0003-rows.md', '#4ec9b0'], [':', null], ['5', '#b5cea8'], [':text', null]])
+  assert.deepEqual(runsOf(context), [['docs/adr-0003-rows.md', '#4ec9b0'], ['-', null], ['6', '#b5cea8'], ['-text', null]])
+})
+
+// Value: protects=a time or a date in the text of a hit is text, for a grep that prints line numbers alone, paths alone, or nothing; fails_when=`12:30` or `2026-12` is read as a path or a line;
+//   no_claim=as the test above
+test('a time in the text of a grep hit keeps the text colour', () => {
+  // Arrange
+  const numberedHit = '12:2026-12-16 12:30:45 ERROR x'
+  const namedHit = 'b.log:12:30:45 ERROR x'
+  const bareHit = '2026-12-16 12:30:45 ERROR x'
+
+  // Act
+  const [numbered] = colourOutput(numberedHit, 'grep -n ERROR app.log')
+  const [named] = colourOutput(namedHit, 'grep ERROR a.log b.log')
+  const [bare] = colourOutput(bareHit, 'grep ERROR app.log')
+
+  // Assert: Dark+ draws a path in `#4ec9b0`, a line number in `#b5cea8`, and the `:` in the text's colour
+  assert.deepEqual(runsOf(numbered), [['12', '#b5cea8'], [':2026-12-16 12:30:45 ERROR x', null]])
+  assert.deepEqual(runsOf(named), [['b.log', '#4ec9b0'], [':12:30:45 ERROR x', null]])
+  assert.deepEqual(runsOf(bare), [['2026-12-16 12:30:45 ERROR x', null]])
+})
+
+test('each Language a URL can name has a bundled grammar', () => {
+  // Arrange: one line of each that its grammar colours
+  const samples = {
+    'a.md': '## Title', 'a.json': '{"a": 1}', 'a.yaml': 'a: 1', 'a.yml': 'a: 1', 'a.xml': '<a b="c"/>', 'a.html': '<p class="x">y</p>', 'a.diff': '+added',
+    'a.patch': '+added', 'a.toml': 'a = 1', 'a.css': 'p { color: red }', 'a.js': 'const a = 1', 'a.ts': 'const a: number = 1', 'a.py': 'def f(): return 1', 'a.sh': 'if true; then echo x; fi',
+  }
+
+  for (const [file, text] of Object.entries(samples)) {
+    // Act
+    const [line] = colourOutput(text, `curl -s https://example.com/${file}`)
+
+    // Assert
+    assert.ok(line.some(({ fg }) => fg !== null), file)
+  }
+})

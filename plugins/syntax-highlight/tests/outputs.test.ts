@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 
-import { BLOCK, SHAPE_IDS, assignLines, hasColour, planOutput, sniffMarkdown } from '../outputs.mjs'
+import { BLOCK, SHAPE_IDS, assignLines, grammarScopeOf, hasColour, planOutput, sniffMarkdown } from '../outputs.mjs'
 
 describe('the Language of a whole Output block', () => {
   test('a Markdown file printed after cd is coloured as Markdown', () => {
@@ -11,7 +11,7 @@ describe('the Language of a whole Output block', () => {
     const plan = planOutput(command, '# Pitfalls from real runs')
 
     // Assert
-    expect(plan).toEqual({ language: 'md', shapes: [], counted: [], columns: [], grepped: [], context: false })
+    expect(plan).toEqual({ language: 'md', shapes: [], counted: [], columns: [], grepped: [], context: false, prefixes: [] })
   })
 
   test('a file printed through head keeps the file\'s Language', () => {
@@ -94,7 +94,7 @@ describe('the Language of a whole Output block', () => {
     const plan = planOutput(command, '{\n  "CFBundleName" => "Grok Bot"\n}')
 
     // Assert
-    expect(plan).toEqual({ language: null, shapes: ['plutil'], counted: [], columns: [], grepped: [], context: false })
+    expect(plan).toEqual({ language: null, shapes: ['plutil'], counted: [], columns: [], grepped: [], context: false, prefixes: [] })
   })
 })
 
@@ -120,7 +120,7 @@ describe('Output shapes in an Output block', () => {
     const scopes = assignLines(lines, plan)
 
     // Assert
-    expect(plan).toEqual({ language: null, shapes: ['ls', 'plutil', 'grep'], counted: [], columns: [], grepped: ['~/.zprofile'], context: true })
+    expect(plan).toEqual({ language: null, shapes: ['ls', 'plutil', 'grep'], counted: [], columns: [], grepped: ['~/.zprofile'], context: true, prefixes: ['path:line:'] })
     expect(scopes).toEqual([
       null,
       'text.output.grep',
@@ -144,7 +144,7 @@ describe('Output shapes in an Output block', () => {
     const scopes = assignLines(lines, plan)
 
     // Assert
-    expect(plan).toEqual({ language: 'md', shapes: ['wc'], counted: ['*.md'], columns: [1], grepped: [], context: false })
+    expect(plan).toEqual({ language: 'md', shapes: ['wc'], counted: ['*.md'], columns: [1], grepped: [], context: false, prefixes: [] })
     expect(scopes).toEqual(['text.output.wc', 'text.output.wc', BLOCK, BLOCK, BLOCK])
   })
 
@@ -195,7 +195,7 @@ describe('Output shapes in an Output block', () => {
     const plan = planOutput(unknownCommand, 'src/a.ts:12:const a = 1')
 
     // Assert
-    expect(plan).toEqual({ language: null, shapes: SHAPE_IDS, counted: [], columns: [], grepped: [], context: true })
+    expect(plan).toEqual({ language: null, shapes: SHAPE_IDS, counted: [], columns: [], grepped: [], context: true, prefixes: ['path:line:', 'path:', 'line:'] })
   })
 })
 
@@ -272,7 +272,7 @@ describe('Output shapes inside a Language block', () => {
     const scopes = assignLines(lines, plan)
 
     // Assert
-    expect(plan).toEqual({ language: 'md', shapes: ['ls', 'grep'], counted: [], columns: [], grepped: [], context: false })
+    expect(plan).toEqual({ language: 'md', shapes: ['ls', 'grep'], counted: [], columns: [], grepped: [], context: false, prefixes: [] })
     expect(scopes).toEqual(new Array(42).fill(BLOCK))
   })
 
@@ -798,6 +798,7 @@ describe('variables, Markdown by its text and grep context rows', () => {
       columns: [],
       grepped: ['/tmp/CHANGELOG.md'],
       context: false,
+      prefixes: ['line:'],
     })
   })
 
@@ -854,7 +855,7 @@ describe('variables, Markdown by its text and grep context rows', () => {
     expect(escapedPlan.language).toBeNull()
   })
 
-  test('${NAME} is read like $NAME, and ${NAME:-x} is left as written', () => {
+  test('${NAME} is read like $NAME, and ${NAME:-x} is the value when the command sets one', () => {
     // Arrange
     const output = 'hello'
     const braced = 'F=a.md; cat "${F}"'
@@ -866,7 +867,7 @@ describe('variables, Markdown by its text and grep context rows', () => {
 
     // Assert
     expect(bracedPlan.language).toBe('md')
-    expect(fallbackPlan.language).toBeNull()
+    expect(fallbackPlan.language).toBe('md')
   })
 
   // Value: protects=a variable's name ends at the quote after it, as the shell reads it; fails_when=`"$F"md` is looked up as `Fmd`, so the file has no Language; no_claim=none beyond protects
@@ -916,14 +917,15 @@ describe('variables, Markdown by its text and grep context rows', () => {
       'F=notes.md; while IFS= read -r F; do cat "$F"; done < list',
       'F=notes.md; unset F; cat "$F"',
       'F=notes.md; printf -v F %s app.ts; cat "$F"',
-      'F=notes.md; for F in app.ts; do :; done; cat "$F"',
+      'for F in app.ts; do F=notes.md; cat "$F"; done',
+      '(for F in app.ts; do :; done); cat "$F"',
     ]
 
     // Act
     const languages = commands.map(command => planOutput(command, 'hello').language)
 
     // Assert
-    expect(languages).toEqual([null, null, null, null, null])
+    expect(languages).toEqual([null, null, null, null, null, null])
   })
 
   // Value: protects=a variable set in a subshell is known there and nowhere after it; fails_when=its value outlives the closing parenthesis, or is lost inside an inner subshell; no_claim=an assignment that `&&` skips
@@ -1000,6 +1002,24 @@ describe('variables, Markdown by its text and grep context rows', () => {
     expect(headingAfterFenceResult).toBe('md')
     expect(pastLimitResult).toBeNull()
     expect(markdownResult).toBe('md')
+  })
+
+  // Value: protects=the branch line `git status -b` prints first is no Markdown heading; fails_when=`## main...origin/main` and a commit message with backticks make the whole block Markdown; no_claim=a branch line that a script prints without naming git status
+  test('git status -sb before a git log is not Markdown, and Markdown printed after a git status is', () => {
+    // Arrange
+    const log = '1093f5a Fix the `x` flag of `y`\n- one'
+    const notMarkdown = ['## main...origin/main', '## main...origin/main [ahead 1, behind 2]', '## fix/a.b-c', '## HEAD (no branch)', '## No commits yet on main']
+    const markdown = '## main...origin/main\n M a.ts\n## What it does\n- Keeps headings coloured'
+
+    // Act
+    const languages = notMarkdown.map(branch => planOutput('git status -sb; git log --oneline -2', `${branch}\n${log}`).language)
+    const issueLanguage = planOutput('git status -sb; gh issue view 1', markdown).language
+    const headingLanguage = planOutput('gh issue view 1', '## Usage\n- one').language
+
+    // Assert
+    expect(languages).toEqual([null, null, null, null, null])
+    expect(issueLanguage).toBe('md')
+    expect(headingLanguage).toBe('md')
   })
 
   test('a line of 200,000 brackets, stars or backticks is read in linear time', () => {
@@ -1079,6 +1099,302 @@ describe('variables, Markdown by its text and grep context rows', () => {
         command,
         scopes: ['text.output.grep', 'text.output.grep', 'text.output.grep'],
       })
+    }
+  })
+})
+
+/** The Language planned for a command that printed text which names none by itself. */
+const languageOfCommand = (command: string, output = 'hello') => planOutput(command, output).language
+
+/**
+ * The Language planned for each of several commands, so a test compares them all at once and a failure names the command.
+ *
+ * @param commands - The shell commands.
+ * @returns the Languages by command
+ * @example
+ * languagesOfCommands(['cat a.md', 'ls']) // => { 'cat a.md': 'md', ls: null }
+ */
+const languagesOfCommands = (commands: string[]) => Object.fromEntries(commands.map(command => [command, languageOfCommand(command)]))
+
+describe('commands inside a loop or a condition', () => {
+  // Value: protects=the Language of a file printed after do, then, else or {; fails_when=the keyword is read as the program; no_claim=which branch of a condition ran
+  test('a file printed after do, then, else or { gives the block its Language', () => {
+    // Arrange
+    const languages = {
+      'for f in a.ts b.ts; do cat "$f"; done': 'ts',
+      'if [ -f x.yaml ]; then cat x.yaml; fi': 'yaml',
+      'if [ -f x.yaml ]; then echo found; else cat notes.md; fi': 'md',
+      'if true; then\n  cat x.yaml\nfi': 'yaml',
+      '{ cat a.md; }': 'md',
+      'do=1; echo do then else': null,
+    }
+
+    // Act
+    const planned = languagesOfCommands(Object.keys(languages))
+
+    // Assert
+    expect(planned).toEqual(languages)
+  })
+
+  // Value: protects=a loop variable stands for its files' shared Language, per loop; fails_when=the first file's Language is given to a loop over several, or a loop's to the next; no_claim=files named by a command substitution
+  test('a loop variable has the Language its files share, and none when they differ', () => {
+    // Arrange
+    const languages = {
+      'for f in docs/*.md; do head -5 "$f"; done': 'md',
+      'for f in "$DIR"/*.ts; do cat "$f"; done': 'ts',
+      'for f in a.ts b.md; do cat "$f"; done': null,
+      'for f in $(ls); do cat "$f"; done': null,
+      'for f in a.ts; do cat "$f"; done; for f in b.ts c.ts; do cat "$f"; done': 'ts',
+      'for f in a.ts; do echo "$f"; done; for f in $(ls); do cat "$f"; done': null,
+      'for name in guide notes; do cat "docs/$name.md"; done': 'md',
+      'f=a.md; for f in x.ts y.ts; do cat "$f"; done': 'ts',
+    }
+
+    // Act
+    const planned = languagesOfCommands(Object.keys(languages))
+
+    // Assert
+    expect(planned).toEqual(languages)
+  })
+
+  // Value: protects=a loop, a select or a read behind a word of the shell's own sets its variable; fails_when=`f` keeps the value it had before the inner loop, so TypeScript is coloured as Markdown; no_claim=a loop inside a function or a case
+  test('a loop inside another loop, a condition or a group gives its own variable to the files it prints', () => {
+    // Arrange
+    const languages = {
+      'f=a.md; for d in 1; do for f in b.ts c.ts; do cat "$f"; done; done': 'ts',
+      'for d in x y; do for f in "$d"/*.ts; do cat "$f"; done; done': 'ts',
+      'for d in x; do for f in a.ts b.md; do cat "$f"; done; done': null,
+      'for d in x; do for f in $(ls); do cat "${f:-n.md}"; done; done': null,
+      'if true; then for f in a.ts b.ts; do cat "$f"; done; fi': 'ts',
+      'if false; then ls; else for f in a.ts b.ts; do cat "$f"; done; fi': 'ts',
+      '{ for f in a.ts b.ts; do cat "$f"; done; }': 'ts',
+      'time for f in a.ts b.ts; do cat "$f"; done': 'ts',
+      'f=a.md; for d in 1; do select f in b.ts c.ts; do cat "$f"; done; done': null,
+      'f=a.md; if false; then true; elif read -r f; then cat "$f"; fi': null,
+      'f=a.md; while IFS= read -r f; do cat "$f"; done < list.txt': null,
+    }
+
+    // Act
+    const planned = languagesOfCommands(Object.keys(languages))
+
+    // Assert
+    expect(planned).toEqual(languages)
+  })
+
+  // Value: protects=the default of a name nothing in the command sets; fails_when=the default is taken for a name that the command sets to something unknown; no_claim=a variable of the environment, which wins over the default in the shell
+  test('${NAME:-default} is the default only when the command does not set the name', () => {
+    // Arrange
+    const languages = {
+      'cat "${F:-notes.md}"': 'md',
+      'F="${F:-notes.md}"; cat "$F"': 'md',
+      'F=$(pick); cat "${F:-notes.md}"': null,
+      'read -r F; cat "${F:-notes.md}"': null,
+      'for F in $(ls); do cat "${F:-notes.md}"; done': null,
+      'cat "${F:-$OTHER.md}"': null,
+      "cat '${F:-notes.md}'": null,
+    }
+
+    // Act
+    const planned = languagesOfCommands(Object.keys(languages))
+
+    // Assert
+    expect(planned).toEqual(languages)
+  })
+})
+
+describe('Languages named by a URL or a git object', () => {
+  // Value: protects=curl's body is coloured by the URL's extension; fails_when=a query, a host (example.com) or a value of another flag is read as the extension; no_claim=what the server sends
+  test('a file fetched with curl has the Language its URL names', () => {
+    // Arrange
+    const languages = {
+      'curl -s https://example.com/conf.yaml': 'yaml',
+      'curl -sL https://example.com/o/r/pull/1.diff': 'diff',
+      'curl -sL https://example.com/o/r/pull/1.patch | head -40': 'diff',
+      'curl -fsSL "https://example.com/a/script.py?raw=1#top"': 'py',
+      'curl -s -H "Accept: text/plain" https://example.com/README.md': 'md',
+      'curl -s https://example.com': null,
+      'curl -s https://example.com/api/users.list': null,
+      'curl -s https://example.com/a.md https://example.com/b.py': null,
+      'curl -s -e https://example.com/from.md https://example.com/api': null,
+    }
+
+    // Act
+    const planned = languagesOfCommands(Object.keys(languages))
+
+    // Assert
+    expect(planned).toEqual(languages)
+  })
+
+  // Value: protects=a curl that prints headers, or whose body goes to a file, names no Language; fails_when=the text it prints is coloured as the URL's Language; no_claim=options set in ~/.curlrc
+  test('a curl that prints headers, or saves the file, names no Language', () => {
+    // Arrange
+    const languages = {
+      'curl -sI https://example.com/a.yaml': null,
+      'curl -si https://example.com/a.yaml': null,
+      'curl -v https://example.com/a.yaml': null,
+      'curl -sSLo a.yaml https://example.com/a.yaml': null,
+      'curl -sO https://example.com/a.yaml': null,
+      'curl -s --output a.yaml https://example.com/a.yaml': null,
+      'curl -s https://example.com/a.yaml > a.yaml': null,
+      'curl -s https://example.com/a.yaml > a.yaml; wc -l a.yaml': null,
+    }
+
+    // Act
+    const planned = languagesOfCommands(Object.keys(languages))
+
+    // Assert
+    expect(planned).toEqual(languages)
+  })
+
+  // Value: protects=a web page at a URL that ends in .md (a repository's file view) is HTML; fails_when=its markup is coloured as Markdown; no_claim=a page that opens with something else than its doctype or <html>
+  test('a web page fetched from a URL that ends in .md is HTML, and an API that answers JSON is still JSON', () => {
+    // Arrange
+    const webPage = '\n<!DOCTYPE html>\n<html lang="en">\n'
+    const json = '{"users":[]}'
+
+    // Act
+    const page = languageOfCommand('curl -sL https://example.com/o/r/blob/main/README.md', webPage)
+    const api = languageOfCommand('curl -s https://example.com/api/users.list', json)
+
+    // Assert
+    expect(page).toBe('html')
+    expect(api).toBe('json')
+  })
+
+  // Value: protects=a file that git show prints whole has the file's Language, a commit stays a diff; fails_when=HEAD:README.md is read as a commit, or a commit search (:/fix) as a file; no_claim=a file whose name has a colon
+  test('git show REV:path has the Language of the file, and git show of a commit is a diff', () => {
+    // Arrange
+    const languages = {
+      'git show HEAD:README.md': 'md',
+      'git -C repo show origin/main:src/app.ts | head -20': 'ts',
+      'git show :2:src/app.ts': 'ts',
+      'git show HEAD:Makefile': null,
+      'git show HEAD': 'diff',
+      'git show HEAD -- docs/a.md': 'diff',
+      "git show HEAD -- . ':!tests'": 'diff',
+      'git show HEAD:README.md -- docs': 'md',
+      'git show ":/fix the parser.md"': 'diff',
+      'git show "HEAD^{/fix: notes.md}"': 'diff',
+    }
+
+    // Act
+    const planned = languagesOfCommands(Object.keys(languages))
+
+    // Assert
+    expect(planned).toEqual(languages)
+  })
+
+  // Value: protects=a command after `$(…);` on the same line is read as a command of its own; fails_when=the `;` is taken into the substitution, so `cat` is read as a word of the assignment; no_claim=a substitution inside double quotes
+  test('a file printed right after a command substitution on the same line gives the block its Language', () => {
+    // Arrange
+    const languages = {
+      'N=$(wc -l < a.md); cat notes.md': 'md',
+      'N=`wc -l < a.md`; cat notes.md': 'md',
+    }
+
+    // Act
+    const planned = languagesOfCommands(Object.keys(languages))
+
+    // Assert
+    expect(planned).toEqual(languages)
+  })
+
+  test('a file copied with cat into another file is not printed, so the next file gives the block its Language', () => {
+    // Arrange
+    const command = 'cat a.md > b.md; cat c.ts'
+
+    // Act
+    const language = languageOfCommand(command)
+
+    // Assert
+    expect(language).toBe('ts')
+  })
+})
+
+describe('the prefixes a grep can print', () => {
+  // Value: protects=a plan with no prefixes, as an older hooks module sent it, colours every kind of grep row; fails_when=the grammar for a grep with no prefix is picked, which leaves `12:text` plain; no_claim=what the worker draws
+  test('a plan that names no prefixes gets the grep grammar that reads every kind of row', () => {
+    // Arrange
+    const olderPlan = { language: null, shapes: ['grep'] }
+
+    // Act
+    const scope = grammarScopeOf('text.output.grep', olderPlan)
+    const scopeWithoutContext = grammarScopeOf('text.output.grep', { ...olderPlan, context: false })
+
+    // Assert
+    expect(scope).toBe('text.output.grep.path-line.path.line.context')
+    expect(scopeWithoutContext).toBe('text.output.grep.path-line.path.line')
+  })
+
+  // Value: protects=a log line's time is no line number after a grep that prints no prefix; fails_when=`2026-12-16 12:30:45` takes the grep shape; no_claim=a grep that does print numbers, where a time that opens a line still reads as one
+  test('a time in a log line is no grep row when the grep prints neither a path nor a line number', () => {
+    // Arrange
+    const commands = ['grep ERROR app.log', 'journalctl | grep ERROR', 'rg ERROR app.log', 'grep -h ERROR a.log b.log', 'journalctl | rg ERROR']
+    const lines = ['2026-12-16 12:30:45 ERROR x', '12:30:45 ERROR x']
+
+    for (const command of commands) {
+      // Act
+      const scopes = assignLines(lines, planOutput(command, lines.join('\n')))
+
+      // Assert
+      expect({ command, scopes }).toEqual({ command, scopes: [null, null] })
+    }
+  })
+
+  // Value: protects=the forms planned for each way a grep is told, or left, to print a path or a number, as grep, rg 14, ag 2.2 and git printed them; fails_when=a form is missing, so its rows lose their colours; no_claim=numbers or paths turned on in a config file
+  test('each grep is planned with the prefixes it prints', () => {
+    // Arrange
+    const prefixes = {
+      'grep x a.log': [],
+      'grep -n x a.log': ['line:'],
+      'grep -Hn x a.log': ['path:line:'],
+      'grep -n x a.log b.log': ['path:line:', 'line:'],
+      'grep x a.log b.log': ['path:'],
+      'grep -c x a.log b.log': ['path:'],
+      'grep -n x *.log': ['path:line:', 'line:'],
+      'grep -n x "$F"': ['path:line:', 'line:'],
+      'grep -rn x src': ['path:line:', 'line:'],
+      'grep -r x src': ['path:'],
+      'rg x': ['path:'],
+      'rg -n x src': ['path:line:', 'line:'],
+      'rg -n x a.log': ['line:'],
+      'rg --vimgrep x a.log': ['path:line:'],
+      'cat a.log | rg -n x': ['line:'],
+      'git grep x -- a.log': ['path:'],
+      'git grep -n x': ['path:line:'],
+      'ag x': ['path:line:'],
+      'ag x a.log': ['line:'],
+      'cat a.log | ag x': [],
+      'grep -rn x src | grep -v y': ['path:line:', 'line:'],
+    }
+
+    for (const [command, planned] of Object.entries(prefixes)) {
+      // Act
+      const plan = planOutput(command, 'hello')
+
+      // Assert
+      expect({ command, planned: plan.prefixes }).toEqual({ command, planned })
+    }
+  })
+
+  test('rows of each planned form keep the grep colours', () => {
+    // Arrange
+    const rows: Array<[string, string]> = [
+      ['grep -n x a.log', '12:text'],
+      ['grep -rn x .', 'Makefile:3:text'],
+      ['grep -r x docs', 'docs/a.md:text'],
+      ['rg x', 'a.md:text'],
+      ['grep -n -A 1 x a.log', '13-text'],
+      ['grep -rn -A 1 x .', 'Makefile-4-text'],
+      ['grep -A 1 x a.log', '--'],
+    ]
+
+    for (const [command, row] of rows) {
+      // Act
+      const scopes = assignLines([row], planOutput(command, row))
+
+      // Assert
+      expect({ command, scopes }).toEqual({ command, scopes: ['text.output.grep'] })
     }
   })
 })
