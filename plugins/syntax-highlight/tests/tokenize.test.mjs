@@ -260,3 +260,35 @@ test('Markdown piped through a grep given only a label for stdin (no -H) keeps a
   assert.equal(why.t, '**Why:**')
   assert.equal(why.b, true)
 })
+
+test('a CHANGELOG read through "$F" is coloured as Markdown, its dated heading in one colour', () => {
+  // Arrange
+  const command = "F=/tmp/CHANGELOG.md\ngrep -nE '^## ' \"$F\" | head -5\nsed -n '3,9p' \"$F\""
+  const output = '3:## [1.0.0] - 2026-12-16\n## [1.0.0] - 2026-12-16\n\n- **Fixed** the `x` flag'
+
+  // Act
+  const lines = colourOutput(output, command)
+
+  // Assert: the dated heading is coloured as Markdown (every run bold with a non-null colour, the date in one `#569cd6`
+  // run) and `**Fixed**` is bold
+  assert.deepEqual(lines[1].map(run => [run.t, run.fg, run.b]), [
+    ['## [', '#569cd6', true],
+    ['1.0.0', '#ce9178', true],
+    ['] - 2026-12-16', '#569cd6', true],
+  ])
+  const boldFixed = lines[3].find(run => run.b === true && run.t === '**Fixed**')
+  assert.notEqual(boldFixed, undefined)
+})
+
+test('Markdown fetched in a for loop keeps its frontmatter and headings coloured', () => {
+  // Arrange
+  const command = 'for p in a b c; do echo "================== $p"; curl -s "https://example.com/docs/$p.md" | head -90; done'
+  const output = '---\ntitle: "A"\n---\n\n# A\n\n## What it does\n\n**Nothing is lost.** See [B](https://example.com/b.md).'
+
+  // Act
+  const lines = colourOutput(output, command)
+
+  // Assert: the `## What it does` heading is coloured
+  const headingRuns = lines[6]
+  assert.equal(headingRuns.some(run => run.fg !== null), true)
+})

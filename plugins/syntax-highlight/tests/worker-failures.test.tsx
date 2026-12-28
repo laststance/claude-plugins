@@ -15,11 +15,13 @@ const NO_PROCESS_FREE = '$.process.run(node) failed to start: EAGAIN: resource t
 const NOT_ALLOWED = '$.process.run(node) failed to start: EPERM: operation not permitted, posix_spawn \'/usr/local/bin/node\''
 // a code the mod does not know, with text after it that is no business of a toast
 const ODD_CODE = '$.process.run(node) failed to start: ESECRET9: /Users/someone/private-folder/node'
+// How long a drawn row waits for its colours: a `$.clock.sleep` too, but no pause before a retry
+const ROW_WAIT_MS = 1500
 
 /** What a stand-in colouring worker does for one attempt at one payload. */
 type Verdict = 'colours' | 'is killed' | 'times out' | 'crashes' | 'prints garbage' | 'cannot start' | 'cannot start, no permission' | 'cannot start, no process free' | 'cannot start, not allowed' | 'cannot start, odd code' | 'prints no lines' | 'prints lines that are not runs' | 'prints an empty list of lines' | 'prints the lines of another text' | 'prints more than the engine returns' | 'hangs until released'
 
-/** What the engine stand-in saw: each text the worker was asked to colour, the pauses asked, the toasts shown and the debug log lines. */
+/** What the engine stand-in saw: each text the worker was asked to colour, the pauses before a retry asked, the toasts shown and the debug log lines. */
 type Seen = { runs: string[]; started: Array<{ script: string | undefined; cwd: string | undefined }>; waits: number[]; toasts: string[]; logs: string[]; releasePause: () => void; releaseWorkers: (count?: number) => void }
 
 /** How the pause before a retry (`$.clock.sleep`) ends: at once, in a refusal, only when the test lets it, or so for the first pause asked and at once for the rest. */
@@ -27,7 +29,8 @@ type Pause = 'ends at once' | 'is refused' | 'is held' | 'is held for the first 
 
 /**
  * Stands in for Claude Code beneath the mod: draws any row it is asked for as one Text, and answers the colouring worker
- * (tokenize.mjs) as the test says for each attempt at a text, painting every line red when it works.
+ * (tokenize.mjs) as the test says for each attempt at a text, painting every line red when it works. A drawn row's wait
+ * for its colours passes at once, as time would end it, and is not one of the pauses it counts or holds.
  *
  * @param on - The test's `on`, whose hooks sit beneath every plugin.
  * @param verdictFor - What the worker does, given the text it was asked to colour and which attempt at that text this is.
@@ -104,6 +107,8 @@ const standInForWorker = (on: On, verdictFor: (text: string, attempt: number) =>
     }
   })
   on('clock.sleep', (_, e) => {
+    // a row's wait for its colours is no pause before a retry: it passes at once, uncounted
+    if (e.ms === ROW_WAIT_MS) return { value: undefined }
     seen.waits.push(e.ms)
     pausesAsked++
     if (pause === 'is refused') return { deny: 'the pause was refused' }

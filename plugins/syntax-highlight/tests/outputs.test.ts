@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 
-import { BLOCK, SHAPE_IDS, assignLines, hasColour, planOutput } from '../outputs.mjs'
+import { BLOCK, SHAPE_IDS, assignLines, hasColour, planOutput, sniffMarkdown } from '../outputs.mjs'
 
 describe('the Language of a whole Output block', () => {
   test('a Markdown file printed after cd is coloured as Markdown', () => {
@@ -11,7 +11,7 @@ describe('the Language of a whole Output block', () => {
     const plan = planOutput(command, '# Pitfalls from real runs')
 
     // Assert
-    expect(plan).toEqual({ language: 'md', shapes: [], counted: [], columns: [], grepped: [] })
+    expect(plan).toEqual({ language: 'md', shapes: [], counted: [], columns: [], grepped: [], context: false })
   })
 
   test('a file printed through head keeps the file\'s Language', () => {
@@ -94,7 +94,7 @@ describe('the Language of a whole Output block', () => {
     const plan = planOutput(command, '{\n  "CFBundleName" => "Grok Bot"\n}')
 
     // Assert
-    expect(plan).toEqual({ language: null, shapes: ['plutil'], counted: [], columns: [], grepped: [] })
+    expect(plan).toEqual({ language: null, shapes: ['plutil'], counted: [], columns: [], grepped: [], context: false })
   })
 })
 
@@ -120,7 +120,7 @@ describe('Output shapes in an Output block', () => {
     const scopes = assignLines(lines, plan)
 
     // Assert
-    expect(plan).toEqual({ language: null, shapes: ['ls', 'plutil', 'grep'], counted: [], columns: [], grepped: ['~/.zprofile'] })
+    expect(plan).toEqual({ language: null, shapes: ['ls', 'plutil', 'grep'], counted: [], columns: [], grepped: ['~/.zprofile'], context: true })
     expect(scopes).toEqual([
       null,
       'text.output.grep',
@@ -144,7 +144,7 @@ describe('Output shapes in an Output block', () => {
     const scopes = assignLines(lines, plan)
 
     // Assert
-    expect(plan).toEqual({ language: 'md', shapes: ['wc'], counted: ['*.md'], columns: [1], grepped: [] })
+    expect(plan).toEqual({ language: 'md', shapes: ['wc'], counted: ['*.md'], columns: [1], grepped: [], context: false })
     expect(scopes).toEqual(['text.output.wc', 'text.output.wc', BLOCK, BLOCK, BLOCK])
   })
 
@@ -195,7 +195,7 @@ describe('Output shapes in an Output block', () => {
     const plan = planOutput(unknownCommand, 'src/a.ts:12:const a = 1')
 
     // Assert
-    expect(plan).toEqual({ language: null, shapes: SHAPE_IDS, counted: [], columns: [], grepped: [] })
+    expect(plan).toEqual({ language: null, shapes: SHAPE_IDS, counted: [], columns: [], grepped: [], context: true })
   })
 })
 
@@ -272,7 +272,7 @@ describe('Output shapes inside a Language block', () => {
     const scopes = assignLines(lines, plan)
 
     // Assert
-    expect(plan).toEqual({ language: 'md', shapes: ['ls', 'grep'], counted: [], columns: [], grepped: [] })
+    expect(plan).toEqual({ language: 'md', shapes: ['ls', 'grep'], counted: [], columns: [], grepped: [], context: false })
     expect(scopes).toEqual(new Array(42).fill(BLOCK))
   })
 
@@ -777,6 +777,308 @@ describe('Output shapes in a block with no Language', () => {
       // Assert
       const differing = LINES.filter((line, k) => (scopes[k] === `text.output.${shape}`) !== lineTestIn010.test(line))
       expect({ shape, differing }).toEqual({ shape, differing: [] })
+    }
+  })
+})
+
+describe('variables, Markdown by its text and grep context rows', () => {
+  test('a file named through a variable set on an earlier line gives the block that file\'s Language', () => {
+    // Arrange
+    const command = "F=/tmp/CHANGELOG.md\ngrep -nE '^## ' \"$F\" | head -5\nsed -n '3,9p' \"$F\""
+    const output = '3:## [1.0.0] - 2026-12-16\n## [1.0.0] - 2026-12-16\n\n- **Fixed** the `x` flag'
+
+    // Act
+    const plan = planOutput(command, output)
+
+    // Assert
+    expect(plan).toEqual({
+      language: 'md',
+      shapes: ['grep'],
+      counted: [],
+      columns: [],
+      grepped: ['/tmp/CHANGELOG.md'],
+      context: false,
+    })
+  })
+
+  test('a variable set twice, set from a command substitution, or used before it is set names no file', () => {
+    // Arrange
+    const output = 'hello'
+    const setTwice = 'F=a.md; F=b.ts; cat "$F"'
+    const commandSub = 'F=$(ls | head -1); cat "$F"'
+    const usedBefore = 'cat "$F"; F=a.md'
+
+    // Act
+    const twicePlan = planOutput(setTwice, output)
+    const subPlan = planOutput(commandSub, output)
+    const beforePlan = planOutput(usedBefore, output)
+
+    // Assert
+    expect(twicePlan.language).toBeNull()
+    expect(subPlan.language).toBeNull()
+    expect(beforePlan.language).toBeNull()
+  })
+
+  // Value: protects=a command whose variables each repeat the one before ten times (eight times over, 10^9 characters) is planned at once and names no file, while a long path still does;
+  //   fails_when=the values are written out in full, which holds up the session or runs out of memory; no_claim=timing on a slower machine than the one that ran it
+  test('variables that multiply each other are not written out: the command is planned at once', () => {
+    // Arrange
+    const names = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I']
+    const multiplying = `A=aaaaaaaaaa;${names.slice(1).map((name, index) => `${name}=${`$${names[index]}`.repeat(10)}`).join(';')};cat "$I"`
+    const longPath = `F=${'folder/'.repeat(100)}guide.md; cat "$F"`
+
+    // Act
+    const startedAt = performance.now()
+    const multiplyingPlan = planOutput(multiplying, 'hello')
+    const elapsedMs = performance.now() - startedAt
+    const longPathPlan = planOutput(longPath, 'hello')
+
+    // Assert
+    expect(multiplyingPlan.language).toBeNull()
+    expect(elapsedMs).toBeLessThan(200)
+    expect(longPathPlan.language).toBe('md')
+  })
+
+  test('a variable inside single quotes or after a backslash is left as written', () => {
+    // Arrange
+    const output = 'hello'
+    const singleQuoted = "F=a.md; cat '$F'"
+    const escaped = 'F=a.md; cat \\$F'
+
+    // Act
+    const singlePlan = planOutput(singleQuoted, output)
+    const escapedPlan = planOutput(escaped, output)
+
+    // Assert
+    expect(singlePlan.language).toBeNull()
+    expect(escapedPlan.language).toBeNull()
+  })
+
+  test('${NAME} is read like $NAME, and ${NAME:-x} is left as written', () => {
+    // Arrange
+    const output = 'hello'
+    const braced = 'F=a.md; cat "${F}"'
+    const fallback = 'F=a.md; cat "${F:-b.ts}"'
+
+    // Act
+    const bracedPlan = planOutput(braced, output)
+    const fallbackPlan = planOutput(fallback, output)
+
+    // Assert
+    expect(bracedPlan.language).toBe('md')
+    expect(fallbackPlan.language).toBeNull()
+  })
+
+  // Value: protects=a variable's name ends at the quote after it, as the shell reads it; fails_when=`"$F"md` is looked up as `Fmd`, so the file has no Language; no_claim=none beyond protects
+  test('a file whose name goes on after a quoted variable has its Language', () => {
+    // Arrange
+    const quoted = 'F=guide.; cat "$F"md'
+    const emptyQuotes = "F=guide.; cat $F''md"
+    const oneName = 'F=guide.; cat $Fmd'
+
+    // Act
+    const quotedPlan = planOutput(quoted, 'hello')
+    const emptyQuotesPlan = planOutput(emptyQuotes, 'hello')
+    const oneNamePlan = planOutput(oneName, 'hello')
+
+    // Assert
+    expect(quotedPlan.language).toBe('md')
+    expect(emptyQuotesPlan.language).toBe('md')
+    expect(oneNamePlan.language).toBeNull()
+  })
+
+  // Value: protects=an unquoted variable that holds two files counts as two, a quoted one as one; fails_when=`guide.md app.ts` is one word, so both files are coloured as TypeScript; no_claim=zsh, which splits neither
+  test('two files named in one unquoted variable are coloured only when they share a Language', () => {
+    // Arrange
+    const twoLanguages = "F='guide.md app.ts'; cat $F"
+    const oneLanguage = "F='guide.md notes.md'; cat $F"
+    const quoted = "F='release notes.md'; cat \"$F\""
+    const assignedOn = "F='guide.md app.ts'; G=$F; cat \"$G\""
+
+    // Act
+    const twoLanguagesPlan = planOutput(twoLanguages, 'hello')
+    const oneLanguagePlan = planOutput(oneLanguage, 'hello')
+    const quotedPlan = planOutput(quoted, 'hello')
+    const assignedOnPlan = planOutput(assignedOn, 'hello')
+
+    // Assert
+    expect(twoLanguagesPlan.language).toBeNull()
+    expect(oneLanguagePlan.language).toBe('md')
+    expect(quotedPlan.language).toBe('md')
+    expect(assignedOnPlan.language).toBe('ts')
+  })
+
+  // Value: protects=a variable that read, unset, printf -v or a loop also sets has no known value; fails_when=the value its one assignment gave is still used, so app.ts is coloured as Markdown; no_claim=other builtins that set a variable
+  test('a file named by a variable that another builtin also sets has no Language', () => {
+    // Arrange
+    const commands = [
+      'F=notes.md; read -r F <<< app.ts; cat "$F"',
+      'F=notes.md; while IFS= read -r F; do cat "$F"; done < list',
+      'F=notes.md; unset F; cat "$F"',
+      'F=notes.md; printf -v F %s app.ts; cat "$F"',
+      'F=notes.md; for F in app.ts; do :; done; cat "$F"',
+    ]
+
+    // Act
+    const languages = commands.map(command => planOutput(command, 'hello').language)
+
+    // Assert
+    expect(languages).toEqual([null, null, null, null, null])
+  })
+
+  // Value: protects=a variable set in a subshell is known there and nowhere after it; fails_when=its value outlives the closing parenthesis, or is lost inside an inner subshell; no_claim=an assignment that `&&` skips
+  test('a file named by a variable of a subshell has its Language in the subshell only', () => {
+    // Arrange
+    const after = '(F=notes.md); cat "$F"'
+    const inside = '(F=notes.md; cat "$F")'
+    const inner = '(F=notes.md; (cat "$F"))'
+    const afterInner = '(G=app.ts; (F=notes.md); cat "$F")'
+    const chained = 'cd docs && F=notes.md; cat "$F"'
+
+    // Act
+    const languages = [after, inside, inner, afterInner, chained].map(command => planOutput(command, 'hello').language)
+
+    // Assert
+    expect(languages).toEqual([null, 'md', 'md', null, 'md'])
+  })
+
+  // Value: protects=a command of many parentheses, or of one long list repeated, is planned at once; fails_when=each parenthesis reads all the open ones again, or each use of the list is split into thousands of words; no_claim=timing on a slower machine
+  test('100,000 open parentheses, and a long list used thousands of times, are planned at once', () => {
+    // Arrange
+    const nested = `${'(F=a.md;'.repeat(12_000)}${')'.repeat(12_000)}; cat "$F"`
+    const repeated = `F='${'a.md '.repeat(800)}'; cat ${'$F '.repeat(3_000)}`
+
+    // Act
+    const elapsedMs = [nested, repeated].map(command => {
+      const startedAt = performance.now()
+      planOutput(command, 'hello')
+      return performance.now() - startedAt
+    })
+
+    // Assert
+    // gstack-timing-ok: the bound proves the time does not grow with the square of the command's length
+    expect(elapsedMs.map(elapsed => elapsed < 500)).toEqual([true, true])
+  })
+
+  test('Markdown from a command that names no Language (curl in a for loop) is coloured as Markdown', () => {
+    // Arrange
+    const command = 'for p in a b c; do echo "================== $p"; curl -s "https://example.com/docs/$p.md" | head -90; done'
+    const output = '---\ntitle: "A"\n---\n\n# A\n\n## What it does\n\n**Nothing is lost.** See [B](https://example.com/b.md).'
+
+    // Act
+    const plan = planOutput(command, output)
+
+    // Assert
+    expect(plan.language).toBe('md')
+  })
+
+  test('one deep heading alone, shell comments, a heading inside a code fence and text past the size limit are not Markdown', () => {
+    // Arrange
+    const oneHeading = '## only one heading\ntext'
+    const shellComments = '# a\n# b\n- c'
+    const fencedHeading = '```\n## inside fence\n## also inside\n```'
+    const fenceInFence = '````\n```\n## inside fence\n- item\n```\n````'
+    const headingAfterFence = '````\n```\n````\n## after the fence'
+    const pastLimit = '## a\n- b\n' + 'x'.repeat(200_001 - 9)
+    const markdown = '## a\n- b'
+
+    // Act
+    const oneHeadingResult = sniffMarkdown(oneHeading)
+    const shellCommentsResult = sniffMarkdown(shellComments)
+    const fencedHeadingResult = sniffMarkdown(fencedHeading)
+    const fenceInFenceResult = sniffMarkdown(fenceInFence)
+    const headingAfterFenceResult = sniffMarkdown(headingAfterFence)
+    const pastLimitResult = sniffMarkdown(pastLimit)
+    const markdownResult = sniffMarkdown(markdown)
+
+    // Assert
+    expect(oneHeadingResult).toBeNull()
+    expect(shellCommentsResult).toBeNull()
+    expect(fencedHeadingResult).toBeNull()
+    // the ``` lines inside a ```` block do not end it, so its heading is not the text's
+    expect(fenceInFenceResult).toBeNull()
+    expect(headingAfterFenceResult).toBe('md')
+    expect(pastLimitResult).toBeNull()
+    expect(markdownResult).toBe('md')
+  })
+
+  test('a line of 200,000 brackets, stars or backticks is read in linear time', () => {
+    // Arrange
+    const brackets = '## a\n' + '['.repeat(200_000 - 5)
+    const stars = '## a\n' + '*'.repeat(200_000 - 5)
+    const backticks = '## a\n' + '`'.repeat(200_000 - 5)
+
+    // Act
+    const bracketStart = performance.now()
+    const bracketResult = sniffMarkdown(brackets)
+    const bracketElapsed = performance.now() - bracketStart
+
+    const starStart = performance.now()
+    const starResult = sniffMarkdown(stars)
+    const starElapsed = performance.now() - starStart
+
+    const backtickStart = performance.now()
+    const backtickResult = sniffMarkdown(backticks)
+    const backtickElapsed = performance.now() - backtickStart
+
+    // Assert
+    // gstack-timing-ok: the 200 ms bound proves linear-time scanning on a 200,000-character line
+    expect(bracketElapsed < 200).toBe(true)
+    expect(bracketResult).toBeNull()
+    expect(starElapsed < 200).toBe(true)
+    expect(starResult).toBe('md')
+    expect(backtickElapsed < 200).toBe(true)
+    expect(backtickResult).toBe('md')
+  })
+
+  test('a date or "7-day" is no grep row when the command\'s grep can print no context rows', () => {
+    // Arrange
+    const command = 'grep -n x notes | head -5; echo "2026-12-16 release"'
+    const lines = ['3:## x', '2026-12-16 release', '7-day trial']
+
+    // Act
+    const plan = planOutput(command, lines.join('\n'))
+    const scopes = assignLines(lines, plan)
+
+    // Assert
+    expect(scopes).toEqual(['text.output.grep', null, null])
+  })
+
+  // Value: protects=ag's -W is the width of a row, not context; fails_when=any program's -W counts as context, so a date is coloured as a grep row; no_claim=none beyond protects
+  test('a date after an ag -W 80 is no grep row, and a context row of git grep -W is one', () => {
+    // Arrange
+    const agCommand = 'ag -W 80 x notes; echo "2026-12-16 release"'
+    const gitCommand = 'git grep -n -W x src; echo done'
+
+    // Act
+    const agScopes = assignLines(['2026-12-16 release'], planOutput(agCommand, '2026-12-16 release'))
+    const gitScopes = assignLines(['src/a.ts-3-const y = 2'], planOutput(gitCommand, 'src/a.ts-3-const y = 2'))
+
+    // Assert
+    expect(agScopes).toEqual([null])
+    expect(gitScopes).toEqual(['text.output.grep'])
+  })
+
+  test('the same lines are grep rows when the grep was given -A, -B, -C, --context or -3', () => {
+    // Arrange
+    const commands = [
+      'grep -n -A 1 x notes',
+      'grep -n -B 1 x notes',
+      'grep -n -C 1 x notes',
+      'grep -n --context=1 x notes',
+      'grep -n -3 x notes',
+    ]
+    const lines = ['3:## x', '2026-12-16 release', '7-day trial']
+
+    for (const command of commands) {
+      // Act
+      const scopes = assignLines(lines, planOutput(command, lines.join('\n')))
+
+      // Assert
+      expect({ command, scopes }).toEqual({
+        command,
+        scopes: ['text.output.grep', 'text.output.grep', 'text.output.grep'],
+      })
     }
   })
 })

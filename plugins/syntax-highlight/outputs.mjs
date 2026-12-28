@@ -2,7 +2,7 @@
 // have. Shared by the hooks module (to skip blocks with nothing to colour) and tokenize.mjs (to colour them): no Node,
 // no I/O. Every rule is deterministic: the same command and output always plan the same way.
 
-import { lex, programOf } from './shell.mjs'
+import { ASSIGN, WRAPPERS, base, lex, programOf } from './shell.mjs'
 
 /**
  * @typedef {object} OutputPlan
@@ -13,6 +13,8 @@ import { lex, programOf } from './shell.mjs'
  * @property {number[]} columns - For each of `counted`, how many counts its `wc` writes in a row (`wc -l`: 1, `wc`: 3),
  *   or 0 when the flags do not say.
  * @property {string[]} grepped - The files and folders a grep in the command searches, as written (`Makefile`).
+ * @property {boolean} context - Whether a grep in the command can print context rows (`-A`, `-B`, `-C`, `--context`,
+ *   `-3`, ...), or the command cannot be read.
  */
 
 // ---------- Output shapes ----------
@@ -171,6 +173,296 @@ export const shapeScope = id => `text.output.${id}`
 export const shapeGrammars = () =>
   Object.fromEntries(SHAPES.map(shape => [shapeScope(shape.id), { scopeName: shapeScope(shape.id), patterns: shape.patterns }]))
 
+// ---------- shell variables ----------
+
+/** Shell builtins whose non-flag `NAME=value` arguments create lasting variable assignments. */
+const DECLARE_BUILTINS = new Set(['export', 'local', 'readonly', 'declare', 'typeset'])
+
+/** A `NAME+=value` word: appending leaves the variable's value unknown. Runs in linear time (anchored at `^`). */
+const APPEND_ASSIGN = /^([A-Za-z_][A-Za-z0-9_]*)\+=/
+
+/**
+ * How long a word may grow by the variables put into it. The longest path a system takes is 4,096 characters (Linux), and
+ * without a bound `B=$A$A…;C=$B$B…` grows tenfold with each assignment.
+ */
+const MAX_EXPANDED_WORD = 4096
+
+/**
+ * Whether a character can open a shell variable name (`[A-Za-z_]`). Called by {@link expandWordParts} and
+ * {@link isNameChar} when scanning `$NAME` and `${NAME}` references.
+ *
+ * @param char - A single character from a word's text.
+ * @returns true when the character is an ASCII letter or underscore, else false
+ * @example
+ * isNameStart('F') // => true
+ * isNameStart('1') // => false
+ */
+const isNameStart = char => (char >= 'A' && char <= 'Z') || (char >= 'a' && char <= 'z') || char === '_'
+
+/**
+ * Whether a character can continue a shell variable name (`[A-Za-z0-9_]`). Called by {@link expandWordParts} to find
+ * the longest run of name characters after `$` or `${`.
+ *
+ * @param char - A single character from a word's text.
+ * @returns true when the character is an ASCII letter, digit or underscore, else false
+ * @example
+ * isNameChar('2') // => true
+ * isNameChar('-') // => false
+ */
+const isNameChar = char => isNameStart(char) || (char >= '0' && char <= '9')
+
+/**
+ * Finds the lasting `NAME=value` assignment words in a segment: every assignment in an assignment-only segment, or
+ * every assignment after `export`, `local`, `readonly`, `declare` or `typeset` and its flags.
+ *
+ * Called by {@link readSegments} to count lasting assignments across the command and record known values.
+ *
+ * @param segment - One segment from {@link lex}.
+ * @returns the lasting assignment word objects from the segment, in order
+ * @example
+ * lastingAssignmentsOf(lex('export -r F=a.md')[0]).map(word => word.value) // => ['F=a.md']
+ */
+const lastingAssignmentsOf = segment => {
+  const words = segment.words
+  // a segment with no program holds assignments only, so every `NAME=value` word lasts
+  if (programOf(segment) === null) return words.filter(word => ASSIGN.test(word.value))
+  // locate the program word the same way programOf does, past per-command assignments and wrappers
+  let programIndex = -1
+  for (let index = 0; index < words.length; index++) {
+    const value = words[index].value
+    if (ASSIGN.test(value) || WRAPPERS.has(value) || (index > 0 && WRAPPERS.has(words[index - 1].value) && value.startsWith('-'))) continue
+    programIndex = index
+    break
+  }
+  // only the declaration builtins create lasting assignments after their flags
+  if (programIndex === -1 || !DECLARE_BUILTINS.has(base(words[programIndex]))) return []
+  let argIndex = programIndex + 1
+  // skip leading flags (`-r`, `-x`, `--`) before the builtin's assignments
+  while (argIndex < words.length && words[argIndex].value.startsWith('-')) argIndex++
+  return words.slice(argIndex).filter(word => ASSIGN.test(word.value))
+}
+
+/**
+ * Replaces every non-literal `$NAME` and `${NAME}` in a word's text with the variable's known value, leaving all other
+ * parameter forms (`${NAME:-x}`, `${NAME%x}`) and literal characters untouched.
+ *
+ * Characters inserted from a variable's value are marked literal in the returned array so a later check never treats a
+ * `$` or backtick inside an already-known value as unexpanded syntax. A value that would take the word past
+ * {@link MAX_EXPANDED_WORD} is not put in: its reference stays as written, so a variable built from it is not known either.
+ * Called by {@link replaceWord} and {@link fieldsOf}, and by {@link readSegments} for the value of an assignment.
+ *
+ * @param word - The word's characters (`value`), and for each whether it is quoted or escaped (`literal`) and the stretch
+ *   between quotes it stands in (`stretches`), from {@link lex}.
+ * @param known - Map of variable names known before this point to their string values.
+ * @returns `{ value, literal, changed, breaks }` with the substituted text, updated literal flags, whether anything changed,
+ *   and where in the text stands blank space from the value of an unquoted variable, at which the shell splits the word
+ * @example
+ * expandWordParts({ value: '$F', literal: [false, false], stretches: [0, 0] }, new Map([['F', 'a.md']])).value // => 'a.md'
+ */
+const expandWordParts = ({ value: text, literal: literalFlags, stretches }, known) => {
+  // skip scanning when no variable is known or the text holds no `$`
+  if (known.size === 0 || !text.includes('$')) return { value: text, literal: literalFlags, changed: false, breaks: [] }
+  let result = ''
+  const breaks = []
+  const resultLiteral = []
+  let changed = false
+  let index = 0
+  // scan the text once left to right so expansion runs in linear time
+  while (index < text.length) {
+    // only an unescaped, non-single-quoted `$` opens a variable reference
+    if (text[index] === '$' && !literalFlags[index]) {
+      const isBraced = text[index + 1] === '{' && !literalFlags[index + 1]
+      const nameStart = isBraced ? index + 2 : index + 1
+      // a name runs over plain characters up to the next quote: `"$F"md` is `$F` and `md`
+      const isPlain = at => at < text.length && !literalFlags[at] && stretches[at] === stretches[index]
+      if (isPlain(nameStart) && isNameStart(text[nameStart])) {
+        // the longest run of name characters, so `$F_2` never expands `$F`
+        let nameEnd = nameStart + 1
+        while (isPlain(nameEnd) && isNameChar(text[nameEnd])) nameEnd++
+        // `${NAME}` holds a bare name closed at once by `}`; any other form is left as written
+        const isReference = !isBraced || (isPlain(nameEnd) && text[nameEnd] === '}')
+        const end = isBraced ? nameEnd + 1 : nameEnd
+        const replacement = isReference ? known.get(text.slice(nameStart, nameEnd)) : undefined
+        if (replacement !== undefined && result.length + replacement.length <= MAX_EXPANDED_WORD) {
+          // an even stretch is outside quotes
+          if (stretches[index] % 2 === 0) for (const { index: blankAt } of replacement.matchAll(/\s/g)) breaks.push(result.length + blankAt)
+          result += replacement
+          // mark inserted characters literal so their own `$` or backticks are never re-expanded
+          for (let pos = 0; pos < replacement.length; pos++) resultLiteral.push(true)
+          changed = true
+          index = end
+          continue
+        }
+        // leave a name that is not known, or one whose value is too long, verbatim and advance past its whole name
+        result += text.slice(index, nameEnd)
+        for (let pos = index; pos < nameEnd; pos++) resultLiteral.push(literalFlags[pos])
+        index = nameEnd
+        continue
+      }
+    }
+    result += text[index]
+    resultLiteral.push(literalFlags[index])
+    index++
+  }
+  return { value: result, literal: resultLiteral, changed, breaks }
+}
+
+/**
+ * Whether an expanded assignment value still holds a non-literal `$` or backtick, meaning it depends on runtime shell
+ * evaluation (`$(cmd)`, backticks, or an unknown variable) and cannot be known statically.
+ *
+ * Called by {@link readSegments} before marking an assigned name as known.
+ *
+ * @param text - The expanded right-hand side of a lasting assignment.
+ * @param literalFlags - Parallel array marking characters that are literal or came from a known variable.
+ * @returns true when any non-literal `$` or backtick remains
+ * @example
+ * hasUnexpandedSpecial('$(ls)', [false, false, false, false, false]) // => true
+ */
+const hasUnexpandedSpecial = (text, literalFlags) => {
+  // inspect every character once for any remaining non-literal `$` or backtick
+  for (let index = 0; index < text.length; index++) {
+    if (!literalFlags[index] && (text[index] === '$' || text[index] === '`')) return true
+  }
+  return false
+}
+
+/**
+ * Substitutes known variables into a word object, keeping its `start` and `end` offsets untouched.
+ *
+ * Called by {@link readSegments} for each word in `redirs` and `stdin`, which name one file each.
+ *
+ * @param word - One word object from {@link lex}.
+ * @param known - Map of variable names known from earlier segments.
+ * @returns the original word when nothing changed, or a shallow copy with the substituted `value`
+ * @example
+ * replaceWord({ start: 0, end: 2, value: '$F', map: [0, 1], literal: [false, false], stretches: [0, 0] }, new Map([['F', 'a.md']])).value // => 'a.md'
+ */
+const replaceWord = (word, known) => {
+  const expanded = expandWordParts(word, known)
+  return expanded.changed ? { ...word, value: expanded.value } : word
+}
+
+/** Into how many words one unquoted variable is split at most. Past it the word stays whole, so a long list repeated many times stays cheap. */
+const MAX_FIELDS = 100
+
+/**
+ * Substitutes known variables into a word of a command, and splits it as the shell does: `F='a.md b.ts'; cat $F` reads two
+ * files, `cat "$F"` one.
+ *
+ * Called by {@link readSegments} for each word in `words`. zsh does not split, but there such a word names no file, so the
+ * command prints nothing the split could colour wrongly.
+ *
+ * @param word - One word object from {@link lex}.
+ * @param known - Map of variable names known from earlier segments.
+ * @returns the words the shell sees: the original alone when nothing changed, an assignment always whole
+ * @example
+ * fieldsOf(lex('$F')[0].words[0], new Map([['F', 'a.md b.ts']])).map(word => word.value) // => ['a.md', 'b.ts']
+ * fieldsOf(lex('"$F"')[0].words[0], new Map([['F', 'a.md b.ts']])).map(word => word.value) // => ['a.md b.ts']
+ */
+const fieldsOf = (word, known) => {
+  const { value, changed, breaks } = expandWordParts(word, known)
+  if (!changed) return [word]
+  if (breaks.length === 0 || breaks.length >= MAX_FIELDS || ASSIGN.test(word.value)) return [{ ...word, value }]
+  // cut at each blank, and drop the empty texts between two of them
+  return [...breaks, value.length].map((end, k) => value.slice(k === 0 ? 0 : breaks[k - 1] + 1, end)).filter(field => field !== '').map(field => ({ ...word, value: field }))
+}
+
+/** Builtins that give a value to the variables they name: what it is, only a run of the command can tell. */
+const VARIABLE_WRITERS = new Set(['read', 'mapfile', 'readarray', 'getopts', 'unset', 'vared'])
+
+/**
+ * The names a segment gives a value that its text does not show: `read F`, `unset F`, `printf -v F`, `for F in`, `F+=`.
+ *
+ * Called by {@link readSegments}, which then never takes such a name as known, whatever else the command assigns to it.
+ *
+ * @param segment - One segment from {@link lex}.
+ * @returns the names; for a builtin of {@link VARIABLE_WRITERS} every word after it, as a flag or a prompt names no variable
+ * @example
+ * namesWrittenBy(lex('read -r F <<< app.ts')[0]) // => ['-r', 'F']
+ * namesWrittenBy(lex('cat a.md')[0]) // => []
+ */
+const namesWrittenBy = segment => {
+  const appended = segment.words.flatMap(word => APPEND_ASSIGN.exec(word.value)?.[1] ?? [])
+  // `for F in …` and `select F in …`
+  if (['for', 'select'].includes(segment.words[0]?.value) && segment.words.length > 1) return [...appended, segment.words[1].value]
+  // a loop reads its lines behind a word of the shell's own: `while read -r F`
+  const at = segment.words.findIndex(word => !['while', 'until', 'if', 'do', 'then', 'else', '!', '{'].includes(word.value) && !ASSIGN.test(word.value))
+  const program = segment.words[at]?.value
+  const args = segment.words.slice(at + 1).map(word => word.value)
+  if (VARIABLE_WRITERS.has(program)) return [...appended, ...args]
+  if (program === 'printf' && args[0] === '-v' && args.length > 1) return [...appended, args[1]]
+  return appended
+}
+
+/**
+ * Lexes a shell command and replaces known variables (`$NAME` and `${NAME}`) in every segment after their lasting
+ * assignment, so commands that read a file through a variable (`F=CHANGELOG.md; sed -n '1,9p' "$F"`) still name it.
+ *
+ * A variable is known when the command assigns it once and changes it in no other way ({@link namesWrittenBy}). One a
+ * subshell assigns is known in that subshell alone. One assigned after `&&` or `||` counts as assigned: should it be
+ * skipped, the name is most often empty, and a command that reads it prints nothing to colour.
+ *
+ * Called by {@link planOutput} and {@link readsApart} in place of {@link lex}.
+ *
+ * @param command - The shell command string to lex and expand.
+ * @returns the segments from {@link lex}, with known variables replaced in `words`, `redirs` and `stdin`
+ * @example
+ * readSegments('F=a.md; cat "$F"')[1].words[1].value // => 'a.md'
+ */
+const readSegments = command => {
+  const segments = lex(command)
+  const assignmentCounts = new Map()
+  const writtenNames = new Set()
+  // first pass: count lasting assignments and note the names changed in any other way, anywhere in the command
+  for (const segment of segments) {
+    for (const name of namesWrittenBy(segment)) writtenNames.add(name)
+    for (const word of lastingAssignmentsOf(segment)) {
+      const name = word.value.slice(0, word.value.indexOf('='))
+      assignmentCounts.set(name, (assignmentCounts.get(name) ?? 0) + 1)
+    }
+  }
+
+  const known = new Map()
+  // the names known in a subshell alone, with the index of the first segment after it; the innermost ends first
+  const subshellNames = []
+  const resolved = []
+  // second pass: expand each segment from earlier known variables, then record its own lasting assignments
+  for (const [index, segment] of segments.entries()) {
+    // a subshell that has ended takes its variables with it
+    while (subshellNames.length > 0 && subshellNames.at(-1).end <= index) known.delete(subshellNames.pop().name)
+    const nextSegment = known.size === 0 ? segment : {
+      ...segment,
+      words: segment.words.flatMap(word => fieldsOf(word, known)),
+      redirs: segment.redirs.map(word => replaceWord(word, known)),
+      ...(segment.stdin ? { stdin: replaceWord(segment.stdin, known) } : {}),
+    }
+    resolved.push(nextSegment)
+
+    const assignments = lastingAssignmentsOf(segment)
+    if (assignments.length === 0) continue
+    // an assignment-only segment updates left to right; a declaration builtin evaluates all arguments before setting any
+    const isPureAssignment = programOf(segment) === null
+    const pendingKnown = new Map()
+    for (const word of assignments) {
+      const equalsIndex = word.value.indexOf('=')
+      const name = word.value.slice(0, equalsIndex)
+      // a variable is known only when assigned once across the whole command and changed in no other way
+      if (assignmentCounts.get(name) !== 1 || writtenNames.has(name)) continue
+      const assigned = { value: word.value.slice(equalsIndex + 1), literal: word.literal.slice(equalsIndex + 1), stretches: word.stretches.slice(equalsIndex + 1) }
+      const expanded = expandWordParts(assigned, known)
+      // leave the variable unknown when any non-literal `$` or backtick remains after expansion
+      if (hasUnexpandedSpecial(expanded.value, expanded.literal)) continue
+      if (segment.subshell !== null) subshellNames.push({ name, end: segment.subshell.end })
+      if (isPureAssignment) known.set(name, expanded.value)
+      else pendingKnown.set(name, expanded.value)
+    }
+    // publish builtin assignments once the whole segment has been evaluated
+    for (const [name, value] of pendingKnown) known.set(name, value)
+  }
+  return resolved
+}
+
 // ---------- the Language a command prints ----------
 
 /** Programs that print nothing on success, so they never decide what an Output block holds. */
@@ -185,10 +477,15 @@ const FILTERS = new Set(['head', 'tail', 'grep', 'egrep', 'fgrep', 'rg', 'sort',
 /** Flags of a viewer that take a value, which is not a file (`head -n 20`, `tail -c 100`, `bat -l md`). */
 const VALUE_FLAGS = new Set(['-n', '-c', '-l', '--lines', '--bytes', '--language', '-r', '--line-range', '--style', '--theme'])
 
+/** Valid file extension characters: rejects unexpanded shell braces (`${F:-b.ts}` -> `ts}`). Runs in linear time. */
+const VALID_EXTENSION = /^[a-z0-9][a-z0-9+_-]*$/
+
 const extensionOf = file => {
   const name = file.slice(file.lastIndexOf('/') + 1)
   const dot = name.lastIndexOf('.')
-  return dot > 0 ? name.slice(dot + 1).toLowerCase() : null
+  if (dot <= 0) return null
+  const extension = name.slice(dot + 1).toLowerCase()
+  return VALID_EXTENSION.test(extension) ? extension : null
 }
 
 /** The extension all the files share, or null when they differ, lack one or there are none. */
@@ -352,23 +649,24 @@ const languageOf = (program, fed) => {
  * its command was seen) turns on every shape.
  *
  * @param command - The shell command the Bash call ran, or '' when unknown.
- * @param output - The block's text, for a JSON block whose command names no Language (`curl`, `gh pr view --json`).
+ * @param output - The block's text, for a JSON or Markdown block whose command names no Language (`curl`, `gh issue view`).
  * @returns the plan
  * @example
  * planOutput('cd refs && cat pitfalls.md records.md', '# Pitfalls')
- * // => { language: 'md', shapes: [], counted: [], columns: [], grepped: [] }
+ * // => { language: 'md', shapes: [], counted: [], columns: [], grepped: [], context: false }
  * planOutput('wc -l *.md && cat this-mac.md', '  95 developing.md\n# This Mac')
- * // => { language: 'md', shapes: ['wc'], counted: ['*.md'], columns: [1], grepped: [] }
+ * // => { language: 'md', shapes: ['wc'], counted: ['*.md'], columns: [1], grepped: [], context: false }
  */
 export const planOutput = (command, output) => {
-  const segments = command.trim() === '' ? [] : lex(command)
-  if (segments.length === 0) return { language: sniffJson(output), shapes: SHAPE_IDS, counted: [], columns: [], grepped: [] }
+  const segments = command.trim() === '' ? [] : readSegments(command)
+  if (segments.length === 0) return { language: sniffJson(output) ?? sniffMarkdown(output), shapes: SHAPE_IDS, counted: [], columns: [], grepped: [], context: true }
 
   const names = new Set()
   const printed = new Set()
   const counted = []
   const columns = []
   const grepped = []
+  let context = false
   let fed = null
   let isPrefixed = false
   let isHits = false
@@ -386,7 +684,10 @@ export const planOutput = (command, output) => {
       }
       // a grep's hits name its files, and the strong form takes no name with a space or without a `.` or `/`
       // (`Makefile`): those the command gave it are known. `-` is stdin, which has no name of its own
-      if (namesOf(program).some(name => GREP_PROGRAMS.has(name))) grepped.push(...searchedOf(program).filter(arg => arg !== '' && arg !== '-'), ...labelOf(program))
+      if (namesOf(program).some(name => GREP_PROGRAMS.has(name))) {
+        grepped.push(...searchedOf(program).filter(arg => arg !== '' && arg !== '-'), ...labelOf(program))
+        if (hasContextFlag(program)) context = true
+      }
       ;({ fed, isPrefixed, isHits } = feedStage(seg, program, fed, isPrefixed, isHits))
     }
     // the last stage of a pipeline prints; a silent command prints nothing, and rows of `path:12:` are the grep
@@ -401,9 +702,9 @@ export const planOutput = (command, output) => {
   }
 
   const languages = [...printed].filter(lang => lang !== null)
-  const language = languages.length === 1 ? languages[0] : languages.length === 0 ? sniffJson(output) : null
+  const language = languages.length === 1 ? languages[0] : languages.length === 0 ? (sniffJson(output) ?? sniffMarkdown(output)) : null
   const shapes = SHAPES.filter(shape => shape.programs.some(name => names.has(name))).map(shape => shape.id)
-  return { language, shapes, counted, columns, grepped }
+  return { language, shapes, counted, columns, grepped, context }
 }
 
 /**
@@ -426,7 +727,7 @@ export const planOutput = (command, output) => {
  * readsApart('wc -l *.md && cat guide.md') // => false
  */
 export const readsApart = command => {
-  const segments = command.trim() === '' ? [] : lex(command)
+  const segments = command.trim() === '' ? [] : readSegments(command)
   const shapePrograms = new Set(SHAPES.flatMap(shape => shape.programs))
   let hasPrintedLanguage = false
   let hasShapesSince = false
@@ -465,6 +766,96 @@ const sniffJson = output => {
   const text = output.trim()
   if (text.length > MAX_SNIFF || !/^[[{]/.test(text) || !/[\]}]$/.test(text)) return null
   try { JSON.parse(text); return 'json' } catch { return null }
+}
+
+/** Fence line opening a fenced code block (0–3 spaces, then three or more backticks or tildes), and what follows the marks. */
+const FENCE_LINE = /^ {0,3}(`{3,}|~{3,})([^]*)/
+
+/** Level 2–6 Markdown heading. Runs in O(1) time (anchored at `^`, bounded quantifier). */
+const DEEP_HEADING = /^#{2,6} \S/
+
+/** Level 1 Markdown heading. Runs in O(1) time. */
+const TOP_HEADING = /^# \S/
+
+/** Bullet or numbered Markdown list item. Runs in linear time: `\s*` fails in O(1) at each backtracked space. */
+const LIST_ITEM = /^\s*(?:[-*+]|\d{1,9}[.)]) \S/
+
+/**
+ * Whether a line holds an in-line Markdown mark: two `**` at least one character apart, two backticks at least one
+ * character apart, or `](` with `[` before it and `)` after it.
+ *
+ * Uses only `indexOf` and `lastIndexOf` so a 200,000-character line is scanned in linear time. Called by
+ * {@link sniffMarkdown}.
+ *
+ * @param line - One line of the Output block.
+ * @returns true when the line matches any of the three in-line marks
+ * @example
+ * hasInlineMarkdownMark('**Nothing is lost.**') // => true
+ */
+const hasInlineMarkdownMark = line => {
+  // two `**` at least one character apart: the first takes 2 characters, so the second starts at least 3 later
+  const boldStart = line.indexOf('**')
+  if (boldStart !== -1 && line.lastIndexOf('**') >= boldStart + 3) return true
+  // two backticks at least one character apart: the second starts at least 2 later
+  const codeStart = line.indexOf('`')
+  if (codeStart !== -1 && line.lastIndexOf('`') >= codeStart + 2) return true
+  // a Markdown link `](` with `[` before it and `)` after it
+  const linkOpen = line.indexOf('[')
+  if (linkOpen === -1) return false
+  const linkMiddle = line.indexOf('](', linkOpen + 1)
+  return linkMiddle !== -1 && line.lastIndexOf(')') >= linkMiddle + 2
+}
+
+/**
+ * Recognises Markdown from an Output block's text when the command names no Language (such as `curl` or `gh issue view`).
+ *
+ * Counts at least one level 2–6 heading outside fenced code blocks and at least two marks in all (each deep heading
+ * and each fence line counts as a mark; each other line counts at most once). Stops reading as soon as `'md'` is
+ * decided. Called by {@link planOutput}.
+ *
+ * @param output - The Output block's text.
+ * @returns `'md'` when the text is Markdown, else null
+ * @example
+ * sniffMarkdown('## What it does\n- Keeps headings coloured') // => 'md'
+ * sniffMarkdown('# comment\n- item') // => null
+ */
+export const sniffMarkdown = output => {
+  // skip blocks past the sniffing cap so scanning stays bounded
+  if (output.length > MAX_SNIFF) return null
+  // the marks of the code block the line stands in, '' outside any
+  let openFence = ''
+  let hasDeepHeading = false
+  let marks = 0
+  let lineStart = 0
+  // scan line by line without splitting the whole text, stopping as soon as `'md'` is decided
+  while (lineStart <= output.length) {
+    const newlineIndex = output.indexOf('\n', lineStart)
+    const lineEnd = newlineIndex === -1 ? output.length : newlineIndex
+    const line = output.slice(lineStart, lineEnd)
+    const [, fence, afterFence] = FENCE_LINE.exec(line) ?? [null, '', '']
+    // a block ends at a line of the marks that opened it, as many or more, with nothing after them: a ```` block can show ``` lines
+    const isClosing = openFence !== '' && fence.startsWith(openFence) && afterFence.trim() === ''
+    // a fence line that opens or closes a block counts as one mark
+    if (isClosing || (openFence === '' && fence !== '')) {
+      openFence = isClosing ? '' : fence
+      marks++
+      if (hasDeepHeading && marks >= 2) return 'md'
+    } else if (openFence === '') {
+      // outside fences a line counts once: as a deep heading, else as one other mark
+      if (DEEP_HEADING.test(line)) {
+        hasDeepHeading = true
+        marks++
+        if (marks >= 2) return 'md'
+      } else if (TOP_HEADING.test(line) || LIST_ITEM.test(line) || hasInlineMarkdownMark(line)) {
+        marks++
+        if (hasDeepHeading && marks >= 2) return 'md'
+      }
+    }
+    // end the loop once the final line has been checked
+    if (newlineIndex === -1) break
+    lineStart = newlineIndex + 1
+  }
+  return null
 }
 
 // ---------- which line is coloured how ----------
@@ -588,6 +979,46 @@ const GREP_FLAGS = {
 }
 // context and count flags take a number in every grep; ag's can go without one, so only a number is taken as theirs
 const COUNT_FLAGS = new Set(['-A', '-B', '-C', '-m', '--after-context', '--before-context', '--context', '--max-count', '--after', '--before'])
+
+/** Grep flags that ask the grep to print context rows around hits (`-` separators and `--` group breaks). */
+const GREP_CONTEXT_FLAGS = new Set([
+  '-A', '-B', '-C',
+  '--after-context', '--before-context', '--context',
+  '--after', '--before',
+  '--passthru', '--passthrough',
+])
+
+/** git grep's own flags for the whole function around a hit. ag's `-W` is the width of a row, and the others have neither. */
+const GIT_GREP_CONTEXT_FLAGS = new Set(['-W', '--function-context'])
+
+/**
+ * Weak `grep` shape test used when the command's grep cannot print context rows: keeps `path:12:`, `path:` and `12:`
+ * while leaving dates (`2026-12-16`) and durations (`7-day`) uncoloured.
+ *
+ * Runs in linear time on a 200,000-character line: `[^:]*?` stops at the first `:`, `[^:\s/]*\/` cannot cross `/`, and
+ * `[^:\s/]+\.[A-Za-z0-9]+:` fails in O(1) at each dot when no `:` follows.
+ */
+const GREP_WEAK_NO_CONTEXT = /^(?:[^:\s][^:]*?:\d+:|[^:\s/]*\/[^:]*:|[^:\s/]+\.[A-Za-z0-9]+:|\d+:)/
+
+/**
+ * Whether a grep program was given a flag that asks it to print context rows (`-A`, `-B`, `-C`, `--context`, `-3`, ...).
+ *
+ * Called by {@link planOutput} to set `context` on the returned {@link OutputPlan}.
+ *
+ * @param program - A grep, rg, ag or git grep program, from {@link programOf}.
+ * @returns true when any context flag or single-digit numeric flag (`-3`) is present
+ * @example
+ * hasContextFlag({ name: 'grep', args: ['-n', '-A', '1', 'x', 'notes'] }) // => true
+ * hasContextFlag({ name: 'grep', args: ['-n', 'x', 'notes'] }) // => false
+ */
+const hasContextFlag = program => {
+  const { flags } = grepArgs(program)
+  // inspect each parsed flag for a named context flag or a single-digit shorthand (`-3`)
+  for (const flag of flags) {
+    if (GREP_CONTEXT_FLAGS.has(flag) || /^-\d$/.test(flag) || (program.name === 'git' && GIT_GREP_CONTEXT_FLAGS.has(flag))) return true
+  }
+  return false
+}
 
 /**
  * A grep's flags and its other words, told apart as getopt tells them, with the program's own table (rg's `-t` takes a
@@ -889,6 +1320,8 @@ export const assignLines = (lines, plan) => {
   const shapes = plan.shapes.map(id => SHAPE_BY_ID.get(id)).filter(Boolean)
   // with a Language, only rows nothing but the command prints take a shape; prose stays in the Language
   const isStrongOnly = plan.language !== null
+  // a plan without `context` keeps every weak grep form, including context rows
+  const allowsContext = plan.context !== false
   const counted = new Set(plan.counted ?? [])
   const columns = columnsOf(plan)
   const grepped = new Set(plan.grepped ?? [])
@@ -897,7 +1330,10 @@ export const assignLines = (lines, plan) => {
       // a wc row's name holds no character a regex `.` stops at
       if (s.id === 'wc' && !isNameUnbroken(line)) return false
       if (s.strong.test(line) || (s.id === 'wc' && isCountOf(line, counted, columns)) || (s.id === 'grep' && isHitOf(line, grepped))) return true
-      return !isStrongOnly && s.weak !== null && s.weak.test(line)
+      if (isStrongOnly) return false
+      // without a grep context flag, dates and durations are not context rows
+      if (s.id === 'grep' && !allowsContext) return GREP_WEAK_NO_CONTEXT.test(line)
+      return s.weak !== null && s.weak.test(line)
     })
     if (shape) return shapeScope(shape.id)
     return plan.language === null ? null : BLOCK

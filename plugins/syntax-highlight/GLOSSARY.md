@@ -8,8 +8,12 @@ Colours what a Claude Code session shows for a shell call: the command Claude ru
 The `Bash(...)` line of a session transcript, showing the command Claude ran.
 _Avoid_: tool row, command line, ToolUse
 
+**MCP row**:
+The line of an MCP tool call (`notes - read_note (MCP)(name: "task")`), which Claude Code draws. This mod colours the Output block under it when the tool returned Markdown.
+_Avoid_: MCP result, tool row
+
 **Output block**:
-The text shown under a Command row (after `⎿`): what the command printed.
+The text shown under a Command row or an MCP row (after `⎿`): what the command printed, or the tool returned.
 _Avoid_: tool result, output, ToolResult
 
 **Grouped row**:

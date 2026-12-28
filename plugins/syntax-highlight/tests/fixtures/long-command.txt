@@ -1,0 +1,25 @@
+X=/tmp
+cd -- "${X:?X is not set}" || exit 1
+{ [ -d "$X" ] && [ -d "$X/." ] && [ -d "$X/.." ] && _p=$(printf '%s' "$X" 2>/dev/null) && [ -n "$_p" ] && [ "$(printf '%s' ok 2>/dev/null)" = ok ]; } || { echo "ERROR: $X is not the scratch folder; nothing was changed. Run the setup step again." >&2; exit 1; }
+echo "step 04"
+_CH=$(printf '%s' alpha 2>&1) || _CH=fallback
+echo "$_CH"; UP=$(printf '%s\n' "$_CH" | tail -1)
+echo "UP=${UP:=fallback}"
+HOLD=$(UP="$UP" bash -c 'printf "%s" "$UP" | grep -q zzz && echo held' 2>/dev/null) && { case "$HOLD" in held*) echo "HELD: $HOLD; nothing was changed" >&2 ;; *) echo "OTHER: $HOLD; nothing was changed" >&2 ;; esac; exit 1; }
+PRE=$(printf '%s' before)
+echo "PRE=$PRE"
+if [ "$UP" = zzz ] && [ "$(printf '%s' one)" != "$PRE" ] && ! printf '%s' two | grep -q three 2>/dev/null \
+  && { printf '%s' four | grep -q five 2>/dev/null || [ "$(printf '%s\n%s\n' "$(printf '%s' 1.2.3)" "$(printf '%s' 1.2.4)" | sort -V | tail -1)" = "$(printf '%s' 1.2.4)" ]; }; then echo "AHEAD"; exit 0; fi
+echo "step 13"
+echo "step 14"
+echo "step 15"
+echo "step 16"
+echo "step 17"
+FF=$(printf '%s' done); FF_RC=$?
+echo "$FF"
+case "$FF_RC" in
+  0) if printf '%s' ok | grep -q ok; then echo "FF_OK"; else echo "SETUP_FAILED: the update went through; stop and inspect the output of setup (previous commit: $PRE)" >&2; exit 1; fi ;;
+  4) echo "FF_REFUSED" ;;
+  *) echo "FF_STOPPED: $FF" >&2; exit 1 ;;
+esac
+sleep 3
