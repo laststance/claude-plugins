@@ -16,7 +16,7 @@ From a shell:
 claude plugin install show-system-prompt --marketplace laststance/claude-plugins
 ```
 
-Tested with Claude Code 2.1.357.
+Tested with Claude Code 2.1.358.
 
 ## Use
 
@@ -25,7 +25,7 @@ Tested with Claude Code 2.1.357.
 - Run the command again to see the prompt as it is then, with the sections that other mods add.
 - Where no pane can be drawn, as under `claude -p "/show-system-prompt"`, the command prints the prompt instead. Claude Code puts `show-system-prompt: ` in front of it.
 
-The mod asks Claude Code to compose the prompt and sends no request to the model. The command runs at once, even while Claude is in the middle of a turn.
+The mod asks Claude Code to compose the prompt and sends no request to the model. The command runs at once, even while Claude is in the middle of a turn. With a pane to show the prompt in, it leaves no row in the conversation, so Claude never reads the command.
 
 The pane draws the first 100,000 characters and says how many more there are. It draws a control character other than a tab or a line break as `�`.
 

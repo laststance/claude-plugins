@@ -37,7 +37,7 @@ You need:
 | `/swarm-agy status` | Prints every worker, and the worktrees earlier workers left. |
 | `/swarm-agy stop` | Ends every worker and drops the reports not delivered yet. |
 
-A conversation that never types `/swarm-agy` does not carry the tools in its context.
+A conversation that never types `/swarm-agy` does not carry the tools in its context. Claude reads the task you hand over, and `/swarm-agy stop` when it ended a worker or dropped a report, so that it does not wait for one. The status and all other answers are lines for you only.
 
 Say in the task what you want: how many workers, which Gemini model, whether they may change files or need a browser.
 

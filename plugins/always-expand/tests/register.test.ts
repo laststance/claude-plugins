@@ -133,6 +133,11 @@ function mockVerboseSetting(on: On, initial: { isSaved: boolean; isRow: boolean 
 describe('register', () => {
   test('/expand turns always-expanded rows on when Verbose output is off', async ($, on) => {
     // Arrange
+    const transcriptLines: string[] = []
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
+      return { value: undefined }
+    })
     mock.clock(on)
     mock.store(on)
     const configWrites: { key: string; value: unknown }[] = []
@@ -168,12 +173,19 @@ describe('register', () => {
 
     // Assert
     expect(configWrites).toEqual([{ key: 'verbose', value: true }])
-    expect(result.text).toBe('Always expand: on. Tool output and thinking are shown in full, as ctrl+o shows them.')
-    expect(result.isTextDisplayOnly).toBe(true)
+    expect(transcriptLines.at(-1)).toBe('Always expand: on. Tool output and thinking are shown in full, as ctrl+o shows them.')
+    // Either one would put `/expand` in the next request
+    expect(result.text).toBeUndefined()
+    expect(result.context).toBeUndefined()
   })
 
   test('/expand folds rows again when Verbose output is on', async ($, on) => {
     // Arrange
+    const transcriptLines: string[] = []
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
+      return { value: undefined }
+    })
     mock.clock(on)
     mock.store(on)
     const configWrites: { key: string; value: unknown }[] = []
@@ -202,7 +214,7 @@ describe('register', () => {
     await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
 
     // Act
-    const result = await $.command.run({
+    await $.command.run({
       command: 'expand',
       args: '',
       origin: { kind: 'composer' },
@@ -211,11 +223,16 @@ describe('register', () => {
 
     // Assert
     expect(configWrites).toEqual([{ key: 'verbose', value: false }])
-    expect(result.text).toBe('Always expand: off. Long output folds again (ctrl+o to expand).')
+    expect(transcriptLines.at(-1)).toBe('Always expand: off. Long output folds again (ctrl+o to expand).')
   })
 
   test('a refused change says why instead of failing silently', async ($, on) => {
     // Arrange
+    const transcriptLines: string[] = []
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
+      return { value: undefined }
+    })
     mock.clock(on)
     mock.store(on)
     on('session.start', (_, e) => ({ cwd: e.cwd }))
@@ -237,7 +254,7 @@ describe('register', () => {
     await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
 
     // Act
-    const result = await $.command.run({
+    await $.command.run({
       command: 'expand',
       args: '',
       origin: { kind: 'composer' },
@@ -245,7 +262,7 @@ describe('register', () => {
     })
 
     // Assert
-    expect(result.text).toBe('Could not turn always-expand on: set by your organization')
+    expect(transcriptLines.at(-1)).toBe('Could not turn always-expand on: set by your organization')
   })
 
   test('turning the mod off folds the rows /expand had unfolded', async ($, on) => {
@@ -1224,6 +1241,11 @@ describe('register', () => {
 
   test('/expand says so when another mod keeps rows folded, and leaves nothing to undo', async ($, on) => {
     // Arrange
+    const transcriptLines: string[] = []
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
+      return { value: undefined }
+    })
     mock.clock(on)
     mock.store(on)
     // What settings.json holds, and what this session draws by: its own copy, read as it starts
@@ -1256,7 +1278,7 @@ describe('register', () => {
     await $.session.start({ cwd: '/Users/me/work/app', surface: null, isInteractive: false })
 
     // Act
-    const result = await $.command.run({
+    await $.command.run({
       command: 'expand',
       args: '',
       origin: { kind: 'composer' },
@@ -1265,12 +1287,17 @@ describe('register', () => {
     await $.session.end({ reason: 'unload', sessionId: 'session-1', resume: { id: 'session-1' } })
 
     // Assert
-    expect(result.text).toBe('Could not turn always-expand on: another mod keeps Verbose output off.')
+    expect(transcriptLines.at(-1)).toBe('Could not turn always-expand on: another mod keeps Verbose output off.')
     expect(configWrites).toEqual([true])
   })
 
   test('/expand says so when another mod keeps rows unfolded, and turning the mod off still tries to fold them', async ($, on) => {
     // Arrange
+    const transcriptLines: string[] = []
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
+      return { value: undefined }
+    })
     mock.clock(on)
     mock.store(on)
     // What settings.json holds, and what this session draws by: its own copy, read as it starts
@@ -1309,7 +1336,7 @@ describe('register', () => {
     })
 
     // Act
-    const result = await $.command.run({
+    await $.command.run({
       command: 'expand',
       args: '',
       origin: { kind: 'composer' },
@@ -1318,7 +1345,11 @@ describe('register', () => {
     await $.session.end({ reason: 'unload', sessionId: 'session-1', resume: { id: 'session-1' } })
 
     // Assert
-    expect(result.text).toBe('Could not turn always-expand off: another mod keeps Verbose output on.')
+    expect(transcriptLines).toEqual([
+      'Always expand: on. Tool output and thinking are shown in full, as ctrl+o shows them.',
+      'Could not turn always-expand off: another mod keeps Verbose output on.',
+      'always-expand could not fold the rows /expand unfolded (another mod keeps Verbose output on). Turn Verbose output off in /config to fold them.',
+    ])
     expect(configWrites).toEqual([true, false, false])
   })
 
@@ -1538,6 +1569,11 @@ describe('register', () => {
 
   test('/expand folds rows even when the store cannot be read', async ($, on) => {
     // Arrange
+    const transcriptLines: string[] = []
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
+      return { value: undefined }
+    })
     mock.clock(on)
     on('store.get', () => {
       throw new Error('the store cannot be read')
@@ -1572,7 +1608,7 @@ describe('register', () => {
     await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
 
     // Act
-    const result = await $.command.run({
+    await $.command.run({
       command: 'expand',
       args: '',
       origin: { kind: 'composer' },
@@ -1580,7 +1616,7 @@ describe('register', () => {
     })
 
     // Assert
-    expect(result.text).toBe('Always expand: off. Long output folds again (ctrl+o to expand).')
+    expect(transcriptLines.at(-1)).toBe('Always expand: off. Long output folds again (ctrl+o to expand).')
     expect([saved, row]).toEqual([false, false])
   })
 
@@ -1632,6 +1668,11 @@ describe('register', () => {
 
   test('/expand unfolds rows in this session even when the person had turned Verbose output on in another one', async ($, on) => {
     // Arrange
+    const transcriptLines: string[] = []
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
+      return { value: undefined }
+    })
     mock.clock(on)
     mock.store(on)
     // What settings.json holds, and what this session draws by: its own copy, read as it starts
@@ -1663,7 +1704,7 @@ describe('register', () => {
     saved = true
 
     // Act
-    const result = await $.command.run({
+    await $.command.run({
       command: 'expand',
       args: '',
       origin: { kind: 'composer' },
@@ -1671,7 +1712,7 @@ describe('register', () => {
     })
 
     // Assert
-    expect(result.text).toBe('Always expand: on. Tool output and thinking are shown in full, as ctrl+o shows them.')
+    expect(transcriptLines.at(-1)).toBe('Always expand: on. Tool output and thinking are shown in full, as ctrl+o shows them.')
     expect(row).toBe(true)
   })
 
@@ -1782,6 +1823,11 @@ describe('register', () => {
 
   test('/expand that folds the rows says so even when its record cannot be deleted', async ($, on) => {
     // Arrange
+    const transcriptLines: string[] = []
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
+      return { value: undefined }
+    })
     mock.clock(on)
     // A store that works, until it breaks
     const store = mockSharedStore(on)
@@ -1820,7 +1866,7 @@ describe('register', () => {
     store.isBroken = true
 
     // Act
-    const result = await $.command.run({
+    await $.command.run({
       command: 'expand',
       args: '',
       origin: { kind: 'composer' },
@@ -1828,12 +1874,17 @@ describe('register', () => {
     })
 
     // Assert
-    expect(result.text).toBe('Always expand: off. Long output folds again (ctrl+o to expand).')
+    expect(transcriptLines.at(-1)).toBe('Always expand: off. Long output folds again (ctrl+o to expand).')
     expect([saved, row]).toEqual([false, false])
   })
 
   test('/expand says it could not turn rows on, and changes nothing, when the store cannot be written', async ($, on) => {
     // Arrange
+    const transcriptLines: string[] = []
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
+      return { value: undefined }
+    })
     mock.clock(on)
     // A store that works, until it breaks
     const store = mockSharedStore(on)
@@ -1866,7 +1917,7 @@ describe('register', () => {
     store.isBroken = true
 
     // Act
-    const result = await $.command.run({
+    await $.command.run({
       command: 'expand',
       args: '',
       origin: { kind: 'composer' },
@@ -1874,12 +1925,17 @@ describe('register', () => {
     })
 
     // Assert
-    expect(result.text).toMatch(/^Could not turn always-expand on: /)
+    expect(transcriptLines.at(-1)).toMatch(/^Could not turn always-expand on: /)
     expect([saved, row]).toEqual([false, false])
   })
 
   test('/expand whose change fails says why, and leaves nothing for turning the mod off to undo', async ($, on) => {
     // Arrange
+    const transcriptLines: string[] = []
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
+      return { value: undefined }
+    })
     mock.clock(on)
     mock.store(on)
     let isBroken = true
@@ -1911,7 +1967,7 @@ describe('register', () => {
     await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
 
     // Act
-    const result = await $.command.run({
+    await $.command.run({
       command: 'expand',
       args: '',
       origin: { kind: 'composer' },
@@ -1924,7 +1980,7 @@ describe('register', () => {
     await $.session.end({ reason: 'unload', sessionId: 'session-1', resume: { id: 'session-1' } })
 
     // Assert
-    expect(result.text).toMatch(/^Could not turn always-expand on: /)
+    expect(transcriptLines.at(-1)).toMatch(/^Could not turn always-expand on: /)
     expect([saved, row]).toEqual([true, true])
   })
 
@@ -2368,8 +2424,8 @@ describe('register', () => {
     mock.clock(on)
     mock.store(on)
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
     // What settings.json holds, and what this session draws by: its own copy, read as it starts
@@ -2413,6 +2469,7 @@ describe('register', () => {
 
     // Assert
     expect(transcriptLines).toEqual([
+      'Always expand: on. Tool output and thinking are shown in full, as ctrl+o shows them.',
       'always-expand could not fold the rows /expand unfolded (set by your organization). Turn Verbose output off in /config to fold them.',
     ])
     expect([saved, row]).toEqual([true, true])
@@ -2423,8 +2480,8 @@ describe('register', () => {
     mock.clock(on)
     mock.store(on)
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
     // What settings.json holds, and what this session draws by: its own copy, read as it starts
@@ -2467,9 +2524,10 @@ describe('register', () => {
     await $.session.end({ reason: 'unload', sessionId: 'session-1', resume: { id: 'session-1' } })
 
     // Assert
-    expect(transcriptLines).toHaveLength(1)
+    expect(transcriptLines).toHaveLength(2)
+    expect(transcriptLines[0]).toBe('Always expand: on. Tool output and thinking are shown in full, as ctrl+o shows them.')
     // The reason is the engine's own words for the failed write
-    expect(transcriptLines[0]).toMatch(
+    expect(transcriptLines[1]).toMatch(
       /^always-expand could not fold the rows \/expand unfolded \(.+\)\. Turn Verbose output off in \/config to fold them\.$/,
     )
     expect([saved, row]).toEqual([true, true])
@@ -2477,6 +2535,11 @@ describe('register', () => {
 
   test('/expand that gives the person\'s Verbose output back says it is on, though the store cannot be written', async ($, on) => {
     // Arrange
+    const transcriptLines: string[] = []
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
+      return { value: undefined }
+    })
     mock.clock(on, { now: 1_764_590_400_000 })
     // /expand folded Verbose output the person had turned on in /config, a minute ago
     const record = { foldedAt: 1_764_590_340_000, isPersons: true }
@@ -2513,7 +2576,7 @@ describe('register', () => {
     await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
 
     // Act
-    const result = await $.command.run({
+    await $.command.run({
       command: 'expand',
       args: '',
       origin: { kind: 'composer' },
@@ -2521,7 +2584,7 @@ describe('register', () => {
     })
 
     // Assert
-    expect(result.text).toBe('Always expand: on. Tool output and thinking are shown in full, as ctrl+o shows them.')
+    expect(transcriptLines.at(-1)).toBe('Always expand: on. Tool output and thinking are shown in full, as ctrl+o shows them.')
     expect([saved, row]).toEqual([true, true])
   })
 
@@ -2631,8 +2694,8 @@ describe('register', () => {
     // /expand folded the rows a minute ago, in an earlier session
     const store = mockSharedStore(on, { foldedAt: 1_764_590_340_000 })
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
     // What settings.json holds, and what this session draws by: its own copy, read as it starts
@@ -2746,8 +2809,8 @@ describe('register', () => {
     mock.clock(on)
     mock.store(on)
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
     // What settings.json holds, and what this session draws by: its own copy, read as it starts
@@ -2791,6 +2854,7 @@ describe('register', () => {
 
     // Assert
     expect(transcriptLines).toEqual([
+      'Always expand: on. Tool output and thinking are shown in full, as ctrl+o shows them.',
       'always-expand could not fold the rows /expand unfolded (another mod keeps Verbose output on). Turn Verbose output off in /config to fold them.',
     ])
     expect([saved, row]).toEqual([true, true])
@@ -2855,6 +2919,11 @@ describe('register', () => {
 
   test('a refused /expand keeps the record that another session saved while it was refused', async ($, on) => {
     // Arrange
+    const transcriptLines: string[] = []
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
+      return { value: undefined }
+    })
     mock.clock(on)
     const store = mockSharedStore(on)
     // What settings.json holds, and what this session draws by: its own copy, read as it starts
@@ -2884,7 +2953,7 @@ describe('register', () => {
     await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
 
     // Act
-    const result = await $.command.run({
+    await $.command.run({
       command: 'expand',
       args: '',
       origin: { kind: 'composer' },
@@ -2892,7 +2961,7 @@ describe('register', () => {
     })
 
     // Assert
-    expect(result.text).toBe('Could not turn always-expand on: set by your organization')
+    expect(transcriptLines.at(-1)).toBe('Could not turn always-expand on: set by your organization')
     expect(store.record).toBe(true)
   })
 
@@ -3056,6 +3125,11 @@ describe('register', () => {
 
   test('/expand records again, and goes on, when another session saved the record while it was reading', async ($, on) => {
     // Arrange
+    const transcriptLines: string[] = []
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
+      return { value: undefined }
+    })
     mock.clock(on)
     const store = mockSharedStore(on)
     // What settings.json holds, and what this session draws by: its own copy, read as it starts
@@ -3094,7 +3168,7 @@ describe('register', () => {
     await $.session.start({ cwd: '/Users/me/work/app', surface: null, isInteractive: false })
 
     // Act
-    const result = await $.command.run({
+    await $.command.run({
       command: 'expand',
       args: '',
       origin: { kind: 'composer' },
@@ -3102,13 +3176,18 @@ describe('register', () => {
     })
 
     // Assert
-    expect(result.text).toBe('Always expand: on. Tool output and thinking are shown in full, as ctrl+o shows them.')
+    expect(transcriptLines.at(-1)).toBe('Always expand: on. Tool output and thinking are shown in full, as ctrl+o shows them.')
     expect(store.record).toBe(true)
     expect([saved, row]).toEqual([true, true])
   })
 
   test('/expand says so, and changes nothing, when other sessions keep saving the record before it can', async ($, on) => {
     // Arrange
+    const transcriptLines: string[] = []
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
+      return { value: undefined }
+    })
     mock.clock(on)
     const store = mockSharedStore(on)
     // What settings.json holds, and what this session draws by: its own copy, read as it starts
@@ -3145,7 +3224,7 @@ describe('register', () => {
     await $.session.start({ cwd: '/Users/me/work/app', surface: null, isInteractive: false })
 
     // Act
-    const result = await $.command.run({
+    await $.command.run({
       command: 'expand',
       args: '',
       origin: { kind: 'composer' },
@@ -3153,12 +3232,17 @@ describe('register', () => {
     })
 
     // Assert
-    expect(result.text).toBe('Could not turn always-expand on: another session keeps changing what the mod saved. Run /expand again.')
+    expect(transcriptLines.at(-1)).toBe('Could not turn always-expand on: another session keeps changing what the mod saved. Run /expand again.')
     expect(configWrites).toEqual([])
   })
 
   test('/expand turns rows on over the record of another /expand even when the store cannot be written', async ($, on) => {
     // Arrange
+    const transcriptLines: string[] = []
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
+      return { value: undefined }
+    })
     mock.clock(on)
     // /expand ran in another session, which recorded it; this session can read the store but not write it
     on('store.get', () => ({ value: true, version: 1 }))
@@ -3192,7 +3276,7 @@ describe('register', () => {
     await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
 
     // Act
-    const result = await $.command.run({
+    await $.command.run({
       command: 'expand',
       args: '',
       origin: { kind: 'composer' },
@@ -3200,7 +3284,7 @@ describe('register', () => {
     })
 
     // Assert
-    expect(result.text).toBe('Always expand: on. Tool output and thinking are shown in full, as ctrl+o shows them.')
+    expect(transcriptLines.at(-1)).toBe('Always expand: on. Tool output and thinking are shown in full, as ctrl+o shows them.')
     expect([saved, row]).toEqual([true, true])
   })
 
@@ -3591,8 +3675,8 @@ describe('register', () => {
     const clock = mock.clock(on, { now: 1_764_590_400_000 })
     const store = mockSharedStore(on)
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
     // What settings.json holds, and what this session draws by: its own copy, read as it starts
@@ -3643,6 +3727,7 @@ describe('register', () => {
     // Assert
     expect(unsaved).toEqual({
       transcriptLines: [
+        'Always expand: on. Tool output and thinking are shown in full, as ctrl+o shows them.',
         'always-expand could not fold the rows /expand unfolded (the saved setting did not read back as off). Turn Verbose output off in /config to fold them.',
       ],
       record: true,
@@ -3706,8 +3791,8 @@ describe('register', () => {
     const clock = mock.clock(on, { now: 1_764_590_400_000 })
     const store = mockSharedStore(on)
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
     // What settings.json holds, and what this session draws by: its own copy, read as it starts
@@ -3761,7 +3846,8 @@ describe('register', () => {
     await turningOff
 
     // Assert
-    expect(transcriptLines).toEqual([])
+    // Only `/expand` spoke: turning the mod off folded the rows
+    expect(transcriptLines).toEqual(['Always expand: on. Tool output and thinking are shown in full, as ctrl+o shows them.'])
     // Two polls of 50 ms passed before the third read showed the fold
     expect(store.record).toEqual({ foldedAt: 1_764_590_400_100 })
     expect([saved, row]).toEqual([false, false])
@@ -3769,6 +3855,11 @@ describe('register', () => {
 
   test('/expand records what turning the mod off has to undo even when the store cannot be read, as long as it can be written', async ($, on) => {
     // Arrange
+    const transcriptLines: string[] = []
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
+      return { value: undefined }
+    })
     mock.clock(on)
     const store = mockSharedStore(on)
     // What settings.json holds, and what this session draws by: its own copy, read as it starts
@@ -3800,7 +3891,7 @@ describe('register', () => {
     store.isReadBroken = true
 
     // Act
-    const result = await $.command.run({
+    await $.command.run({
       command: 'expand',
       args: '',
       origin: { kind: 'composer' },
@@ -3808,13 +3899,18 @@ describe('register', () => {
     })
 
     // Assert
-    expect(result.text).toBe('Always expand: on. Tool output and thinking are shown in full, as ctrl+o shows them.')
+    expect(transcriptLines.at(-1)).toBe('Always expand: on. Tool output and thinking are shown in full, as ctrl+o shows them.')
     expect(store.record).toBe(true)
     expect([saved, row]).toEqual([true, true])
   })
 
   test('a refused /expand takes back the record it made even when the store cannot be read, as long as it can be written', async ($, on) => {
     // Arrange
+    const transcriptLines: string[] = []
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
+      return { value: undefined }
+    })
     mock.clock(on)
     const store = mockSharedStore(on)
     // What settings.json holds, and what this session draws by: its own copy, read as it starts
@@ -3841,7 +3937,7 @@ describe('register', () => {
     store.isReadBroken = true
 
     // Act
-    const result = await $.command.run({
+    await $.command.run({
       command: 'expand',
       args: '',
       origin: { kind: 'composer' },
@@ -3849,12 +3945,17 @@ describe('register', () => {
     })
 
     // Assert
-    expect(result.text).toBe('Could not turn always-expand on: set by your organization')
+    expect(transcriptLines.at(-1)).toBe('Could not turn always-expand on: set by your organization')
     expect(store.record).toBeUndefined()
   })
 
   test('/expand names the reason the store gives when it cannot save the record', async ($, on) => {
     // Arrange
+    const transcriptLines: string[] = []
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
+      return { value: undefined }
+    })
     mock.clock(on)
     on('store.get', () => ({ value: undefined, version: 0 }))
     on('store.set', () => ({ deny: 'the store file is malformed: unexpected token at position 12' }))
@@ -3885,7 +3986,7 @@ describe('register', () => {
     await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
 
     // Act
-    const result = await $.command.run({
+    await $.command.run({
       command: 'expand',
       args: '',
       origin: { kind: 'composer' },
@@ -3893,13 +3994,18 @@ describe('register', () => {
     })
 
     // Assert
-    expect(result.text).toMatch(/^Could not turn always-expand on: /)
-    expect(result.text).toContain('the store file is malformed: unexpected token at position 12')
+    expect(transcriptLines.at(-1)).toMatch(/^Could not turn always-expand on: /)
+    expect(transcriptLines.at(-1)).toContain('the store file is malformed: unexpected token at position 12')
     expect([saved, row]).toEqual([false, false])
   })
 
   test('/expand names the reason when it cannot read the Verbose output row', async ($, on) => {
     // Arrange
+    const transcriptLines: string[] = []
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
+      return { value: undefined }
+    })
     mock.clock(on)
     mockSharedStore(on)
     on('session.start', (_, e) => ({ cwd: e.cwd }))
@@ -3908,7 +4014,7 @@ describe('register', () => {
     await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
 
     // Act
-    const result = await $.command.run({
+    await $.command.run({
       command: 'expand',
       args: '',
       origin: { kind: 'composer' },
@@ -3916,12 +4022,17 @@ describe('register', () => {
     })
 
     // Assert
-    expect(result.text).toMatch(/^Could not turn always-expand on or off: /)
-    expect(result.text).toContain('the settings menu is not ready')
+    expect(transcriptLines.at(-1)).toMatch(/^Could not turn always-expand on or off: /)
+    expect(transcriptLines.at(-1)).toContain('the settings menu is not ready')
   })
 
   test('/expand goes on when the saved setting cannot be read, as it does when the store cannot be read', async ($, on) => {
     // Arrange
+    const transcriptLines: string[] = []
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
+      return { value: undefined }
+    })
     mock.clock(on)
     const store = mockSharedStore(on)
     // What settings.json holds, and what this session draws by: its own copy, read as it starts
@@ -3952,7 +4063,7 @@ describe('register', () => {
     await $.session.start({ cwd: '/Users/me/work/app', surface: null, isInteractive: false })
 
     // Act
-    const result = await $.command.run({
+    await $.command.run({
       command: 'expand',
       args: '',
       origin: { kind: 'composer' },
@@ -3960,7 +4071,7 @@ describe('register', () => {
     })
 
     // Assert
-    expect(result.text).toBe('Always expand: on. Tool output and thinking are shown in full, as ctrl+o shows them.')
+    expect(transcriptLines.at(-1)).toBe('Always expand: on. Tool output and thinking are shown in full, as ctrl+o shows them.')
     expect(store.record).toBe(true)
     expect([saved, row]).toEqual([true, true])
   })
@@ -3969,6 +4080,11 @@ describe('register', () => {
 
   test('/expand says the fold was not saved, and keeps the record turning the mod off undoes, when Claude Code cannot write settings.json', async ($, on) => {
     // Arrange
+    const transcriptLines: string[] = []
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
+      return { value: undefined }
+    })
     const clock = mock.clock(on, { now: 1_764_590_400_000 })
     const store = mockSharedStore(on)
     const setting = mockVerboseSetting(on, { isSaved: false, isRow: false })
@@ -3991,10 +4107,10 @@ describe('register', () => {
     })
     await clock.settle()
     await clock.advance(1_000)
-    const result = await folding
+    await folding
 
     // Assert
-    expect(result.text).toBe(
+    expect(transcriptLines.at(-1)).toBe(
       'Always expand: off in this session only. Claude Code did not save it: the saved Verbose output still reads on, so new sessions draw rows in full. Turn Verbose output off in /config.',
     )
     expect(store.record).toBe(true)
@@ -4006,8 +4122,8 @@ describe('register', () => {
     const clock = mock.clock(on, { now: 1_764_590_400_000 })
     const store = mockSharedStore(on)
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
     const setting = mockVerboseSetting(on, { isSaved: false, isRow: false })
@@ -4042,6 +4158,8 @@ describe('register', () => {
     // Assert
     expect(unsaved).toEqual({
       transcriptLines: [
+        'Always expand: on. Tool output and thinking are shown in full, as ctrl+o shows them.',
+        'Always expand: off in this session only. Claude Code did not save it: the saved Verbose output still reads on, so new sessions draw rows in full. Turn Verbose output off in /config.',
         'always-expand could not fold the rows /expand unfolded (the saved setting did not read back as off). Turn Verbose output off in /config to fold them.',
       ],
       record: true,
@@ -4052,6 +4170,11 @@ describe('register', () => {
 
   test('/expand folding the person\'s own Verbose output says the fold was not saved, and records no fold', async ($, on) => {
     // Arrange
+    const transcriptLines: string[] = []
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
+      return { value: undefined }
+    })
     const clock = mock.clock(on, { now: 1_764_590_400_000 })
     // The person turned Verbose output on themselves: nothing is recorded
     const store = mockSharedStore(on)
@@ -4068,10 +4191,10 @@ describe('register', () => {
     })
     await clock.settle()
     await clock.advance(1_000)
-    const result = await folding
+    await folding
 
     // Assert
-    expect(result.text).toBe(
+    expect(transcriptLines.at(-1)).toBe(
       'Always expand: off in this session only. Claude Code did not save it: the saved Verbose output still reads on, so new sessions draw rows in full. Turn Verbose output off in /config.',
     )
     expect(store.record).toBeUndefined()
@@ -4080,6 +4203,11 @@ describe('register', () => {
 
   test('/expand records its fold once the saved setting reads back as off a few polls after Claude Code answered', async ($, on) => {
     // Arrange
+    const transcriptLines: string[] = []
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
+      return { value: undefined }
+    })
     const clock = mock.clock(on, { now: 1_764_590_400_000 })
     const store = mockSharedStore(on)
     // What settings.json holds, and what this session draws by: its own copy, read as it starts
@@ -4132,10 +4260,10 @@ describe('register', () => {
     })
     await clock.settle()
     await clock.advance(1_000)
-    const result = await folding
+    await folding
 
     // Assert
-    expect(result.text).toBe('Always expand: off. Long output folds again (ctrl+o to expand).')
+    expect(transcriptLines.at(-1)).toBe('Always expand: off. Long output folds again (ctrl+o to expand).')
     // Two polls of 50 ms passed before the third read showed the fold
     expect(store.record).toEqual({ foldedAt: 1_764_590_400_100 })
   })
@@ -4145,8 +4273,8 @@ describe('register', () => {
     mock.clock(on)
     const store = mockSharedStore(on)
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
     const setting = mockVerboseSetting(on, { isSaved: false, isRow: false })
@@ -4165,6 +4293,7 @@ describe('register', () => {
 
     // Assert
     expect(transcriptLines).toEqual([
+      'Always expand: on. Tool output and thinking are shown in full, as ctrl+o shows them.',
       'always-expand could not read what /expand saved (always-expand: $.store.get: the store file is malformed: unexpected token at position 12), so it left Verbose output on. If /expand turned it on, turn Verbose output off in /config to fold the rows.',
     ])
     expect([setting.saved, setting.row]).toEqual([true, true])
@@ -4176,8 +4305,8 @@ describe('register', () => {
     const store = mockSharedStore(on)
     store.isBroken = true
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
     const setting = mockVerboseSetting(on, { isSaved: false, isRow: false })
@@ -4197,8 +4326,8 @@ describe('register', () => {
     const store = mockSharedStore(on)
     store.isBroken = true
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
     on('session.start', (_, e) => ({ cwd: e.cwd }))
@@ -4233,6 +4362,11 @@ describe('register', () => {
 
   test('/expand folding rows that another session folded saves a new fold record without the mark of the person\'s own', async ($, on) => {
     // Arrange
+    const transcriptLines: string[] = []
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
+      return { value: undefined }
+    })
     mock.clock(on, { now: 1_764_590_400_000 })
     // Another session folded the setting a minute ago; this session started before that and still draws in full
     const store = mockSharedStore(on, { foldedAt: 1_764_590_340_000 })
@@ -4240,7 +4374,7 @@ describe('register', () => {
     await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
 
     // Act
-    const result = await $.command.run({
+    await $.command.run({
       command: 'expand',
       args: '',
       origin: { kind: 'composer' },
@@ -4248,12 +4382,17 @@ describe('register', () => {
     })
 
     // Assert
-    expect(result.text).toBe('Always expand: off. Long output folds again (ctrl+o to expand).')
+    expect(transcriptLines.at(-1)).toBe('Always expand: off. Long output folds again (ctrl+o to expand).')
     expect(store.record).toEqual({ foldedAt: 1_764_590_400_000 })
   })
 
   test('/expand folding the Verbose output that the person turned on earlier saves a fold record marked as the person\'s own', async ($, on) => {
     // Arrange
+    const transcriptLines: string[] = []
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
+      return { value: undefined }
+    })
     mock.clock(on, { now: 1_764_590_400_000 })
     // The person turned Verbose output on in /config a minute ago, which that session recorded
     const store = mockSharedStore(on, { personsOnAt: 1_764_590_340_000 })
@@ -4261,7 +4400,7 @@ describe('register', () => {
     await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
 
     // Act
-    const result = await $.command.run({
+    await $.command.run({
       command: 'expand',
       args: '',
       origin: { kind: 'composer' },
@@ -4269,13 +4408,18 @@ describe('register', () => {
     })
 
     // Assert
-    expect(result.text).toBe('Always expand: off. Long output folds again (ctrl+o to expand).')
+    expect(transcriptLines.at(-1)).toBe('Always expand: off. Long output folds again (ctrl+o to expand).')
     expect(store.record).toEqual({ foldedAt: 1_764_590_400_000, isPersons: true })
     expect([setting.saved, setting.row]).toEqual([false, false])
   })
 
   test('a refused /expand puts back the fold record it replaced', async ($, on) => {
     // Arrange
+    const transcriptLines: string[] = []
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
+      return { value: undefined }
+    })
     mock.clock(on, { now: 1_764_590_400_000 })
     const store = mockSharedStore(on, { foldedAt: 1_764_590_340_000 })
     const setting = mockVerboseSetting(on, { isSaved: false, isRow: false })
@@ -4283,7 +4427,7 @@ describe('register', () => {
     await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
 
     // Act
-    const result = await $.command.run({
+    await $.command.run({
       command: 'expand',
       args: '',
       origin: { kind: 'composer' },
@@ -4291,12 +4435,17 @@ describe('register', () => {
     })
 
     // Assert
-    expect(result.text).toBe('Could not turn always-expand on: set by your organization')
+    expect(transcriptLines.at(-1)).toBe('Could not turn always-expand on: set by your organization')
     expect(store.record).toEqual({ foldedAt: 1_764_590_340_000 })
   })
 
   test('a refused /expand over a fold record of the person\'s own Verbose output records nothing', async ($, on) => {
     // Arrange
+    const transcriptLines: string[] = []
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
+      return { value: undefined }
+    })
     mock.clock(on, { now: 1_764_590_400_000 })
     const store = mockSharedStore(on, { foldedAt: 1_764_590_340_000, isPersons: true })
     const setting = mockVerboseSetting(on, { isSaved: false, isRow: false })
@@ -4304,7 +4453,7 @@ describe('register', () => {
     await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
 
     // Act
-    const result = await $.command.run({
+    await $.command.run({
       command: 'expand',
       args: '',
       origin: { kind: 'composer' },
@@ -4312,7 +4461,7 @@ describe('register', () => {
     })
 
     // Assert
-    expect(result.text).toBe('Could not turn always-expand on: set by your organization')
+    expect(transcriptLines.at(-1)).toBe('Could not turn always-expand on: set by your organization')
     expect(store.record).toEqual({ foldedAt: 1_764_590_340_000, isPersons: true })
     // The record was not written and taken back: the key still stands at the version it was seeded with
     expect(store.version).toBe(1)
@@ -4320,6 +4469,11 @@ describe('register', () => {
 
   test('a refused /expand puts back the record of the person\'s own Verbose output being on', async ($, on) => {
     // Arrange
+    const transcriptLines: string[] = []
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
+      return { value: undefined }
+    })
     mock.clock(on, { now: 1_764_590_400_000 })
     // The person turned Verbose output on a minute ago, and it has been turned off by hand since, which the mod does not see
     const store = mockSharedStore(on, { personsOnAt: 1_764_590_340_000 })
@@ -4328,7 +4482,7 @@ describe('register', () => {
     await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
 
     // Act
-    const result = await $.command.run({
+    await $.command.run({
       command: 'expand',
       args: '',
       origin: { kind: 'composer' },
@@ -4336,7 +4490,7 @@ describe('register', () => {
     })
 
     // Assert
-    expect(result.text).toBe('Could not turn always-expand on: set by your organization')
+    expect(transcriptLines.at(-1)).toBe('Could not turn always-expand on: set by your organization')
     expect(store.record).toEqual({ personsOnAt: 1_764_590_340_000 })
   })
 
@@ -4504,6 +4658,11 @@ describe('register', () => {
 
   test('/expand giving the person\'s Verbose output back keeps the record that another session saved meanwhile', async ($, on) => {
     // Arrange
+    const transcriptLines: string[] = []
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
+      return { value: undefined }
+    })
     mock.clock(on, { now: 1_764_590_400_000 })
     // /expand folded the person's own Verbose output earlier
     const store = mockSharedStore(on, { foldedAt: 1_764_590_340_000, isPersons: true })
@@ -4515,7 +4674,7 @@ describe('register', () => {
     await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
 
     // Act
-    const result = await $.command.run({
+    await $.command.run({
       command: 'expand',
       args: '',
       origin: { kind: 'composer' },
@@ -4523,12 +4682,17 @@ describe('register', () => {
     })
 
     // Assert
-    expect(result.text).toBe('Always expand: on. Tool output and thinking are shown in full, as ctrl+o shows them.')
+    expect(transcriptLines.at(-1)).toBe('Always expand: on. Tool output and thinking are shown in full, as ctrl+o shows them.')
     expect(store.record).toEqual({ personsOnAt: 1_764_590_399_000 })
   })
 
   test('a refused /expand leaves the record that another session saved while it was refused, over the fold record it replaced', async ($, on) => {
     // Arrange
+    const transcriptLines: string[] = []
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
+      return { value: undefined }
+    })
     mock.clock(on, { now: 1_764_590_400_000 })
     const store = mockSharedStore(on, { foldedAt: 1_764_590_340_000 })
     const setting = mockVerboseSetting(on, { isSaved: false, isRow: false })
@@ -4540,7 +4704,7 @@ describe('register', () => {
     await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
 
     // Act
-    const result = await $.command.run({
+    await $.command.run({
       command: 'expand',
       args: '',
       origin: { kind: 'composer' },
@@ -4548,12 +4712,17 @@ describe('register', () => {
     })
 
     // Assert
-    expect(result.text).toBe('Could not turn always-expand on: set by your organization')
+    expect(transcriptLines.at(-1)).toBe('Could not turn always-expand on: set by your organization')
     expect(store.record).toBe(true)
   })
 
   test('a refused /expand still says why when the store cannot take back the record it made', async ($, on) => {
     // Arrange
+    const transcriptLines: string[] = []
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
+      return { value: undefined }
+    })
     mock.clock(on)
     const store = mockSharedStore(on)
     const setting = mockVerboseSetting(on, { isSaved: false, isRow: false })
@@ -4566,7 +4735,7 @@ describe('register', () => {
     await $.session.start({ cwd: '/Users/me/work/app', surface: null, isInteractive: false })
 
     // Act
-    const result = await $.command.run({
+    await $.command.run({
       command: 'expand',
       args: '',
       origin: { kind: 'composer' },
@@ -4574,7 +4743,7 @@ describe('register', () => {
     })
 
     // Assert
-    expect(result.text).toBe('Could not turn always-expand on: set by your organization')
+    expect(transcriptLines.at(-1)).toBe('Could not turn always-expand on: set by your organization')
     expect(store.record).toBe(true)
   })
 
@@ -4618,6 +4787,11 @@ describe('register', () => {
 
   test('/expand still says the fold was not saved when the clock cannot sleep', async ($, on) => {
     // Arrange
+    const transcriptLines: string[] = []
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
+      return { value: undefined }
+    })
     on('clock.now', () => ({ value: 1_764_590_400_000 }))
     on('clock.sleep', () => ({ deny: 'the clock is stopped' }))
     const store = mockSharedStore(on)
@@ -4633,7 +4807,7 @@ describe('register', () => {
     setting.canSave = false
 
     // Act
-    const result = await $.command.run({
+    await $.command.run({
       command: 'expand',
       args: '',
       origin: { kind: 'composer' },
@@ -4641,7 +4815,7 @@ describe('register', () => {
     })
 
     // Assert
-    expect(result.text).toBe(
+    expect(transcriptLines.at(-1)).toBe(
       'Always expand: off in this session only. Claude Code did not save it: the saved Verbose output still reads on, so new sessions draw rows in full. Turn Verbose output off in /config.',
     )
     expect(store.record).toBe(true)
@@ -4653,8 +4827,8 @@ describe('register', () => {
     // The store file is quoted in its own parse error, with a newline and an escape code in it
     on('store.get', () => ({ deny: `bad\nline\u001b[31m${'x'.repeat(400)}` }))
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
     mockVerboseSetting(on, { isSaved: true, isRow: true })
@@ -4712,8 +4886,8 @@ describe('register', () => {
     const store = mockSharedStore(on)
     const setting = mockVerboseSetting(on, { isSaved: false, isRow: false })
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
 
@@ -4734,8 +4908,8 @@ describe('register', () => {
     const store = mockSharedStore(on)
     const setting = mockVerboseSetting(on, { isSaved: false, isRow: false })
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
 
@@ -4754,8 +4928,8 @@ describe('register', () => {
     const store = mockSharedStore(on, { foldedAt: 1_764_590_340_000 })
     const setting = mockVerboseSetting(on, { isSaved: false, isRow: false })
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
 
@@ -4778,8 +4952,8 @@ describe('register', () => {
       configWriteCount += 1
     }
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
 
@@ -4815,8 +4989,8 @@ describe('register', () => {
     const setting = mockVerboseSetting(on, { isSaved: false, isRow: false })
     setting.refusal = 'set by your organization'
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
 
@@ -4868,8 +5042,8 @@ describe('register', () => {
       row = saved
       return { value: e.value }
     })
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
 
@@ -4890,8 +5064,8 @@ describe('register', () => {
     store.isReadBroken = true
     const setting = mockVerboseSetting(on, { isSaved: false, isRow: false })
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
 
@@ -4918,8 +5092,8 @@ describe('register', () => {
       configWrites.push(e.value)
       return { value: e.value }
     })
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
 

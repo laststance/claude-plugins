@@ -25,13 +25,14 @@ From a shell:
 claude plugin install always-expand --marketplace laststance/claude-plugins
 ```
 
-Requires Claude Code 2.1.333 or later (tested with 2.1.333, 2.1.334, 2.1.335 and 2.1.348). Earlier versions neither tell a mod that it is being turned off nor let it save a record only while no other session has saved one since.
+Requires Claude Code 2.1.333 or later (tested with 2.1.333, 2.1.334, 2.1.335, 2.1.348 and 2.1.358). Earlier versions neither tell a mod that it is being turned off nor let it save a record only while no other session has saved one since.
 
 ## Usage
 
 - Installing the mod turns always-expanded rows on in the first session you type in. A line in the transcript says so.
 - `/expand` folds them back; `/expand` again turns them on.
 - It runs at once, even while Claude is in the middle of a turn, and rows already on screen are redrawn.
+- A line in the transcript says what it did. Claude reads neither the command nor that line. `claude -p "/expand"` has no transcript to draw, so it switches the rows and prints nothing.
 - `ctrl+o` keeps working as before.
 
 ## How it works

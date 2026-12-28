@@ -602,8 +602,8 @@ async function undoExpand($: EngineInterface): Promise<void> {
 
 /**
  * Makes an engine message fit one transcript line: control characters (a newline or an escape code in a parse error that
- * quotes the file) become spaces, and a long message is cut; called by {@link logUnreadableStore}, {@link logFoldFailure} and
- * {@link expandOnFirstLoad}.
+ * quotes the file) become spaces, and a long message is cut; called by {@link logUnreadableStore}, {@link logFoldFailure},
+ * {@link expandOnFirstLoad} and the `/expand` command of {@link register}.
  *
  * @param reason - What the engine gave as the reason.
  * @returns The reason on one line, at most {@link MAX_LOGGED_REASON_CHARS} characters and an ellipsis.
@@ -685,14 +685,16 @@ export const register: Register = on => {
     return next(e)
   }).catch(($, e, next) => next(e))
 
-  on('command.run', { command: 'expand' }, async $ => ({
-    text: await toggleExpand($),
-    // The model has no use for this line, so it stays out of requests
-    isTextDisplayOnly: true,
-  })).catch(($, e, next) => ({
-    text: `Could not turn always-expand on or off: ${next.error.message ?? "Claude Code could not read or write its settings or the mod's store."}`,
-    isTextDisplayOnly: true,
-  }))
+  on('command.run', { command: 'expand' }, async $ => {
+    // A transcript line the model never reads. Any `text` in the answer makes the engine record the command, and the next
+    // request then carries `/expand`, even with `isTextDisplayOnly`
+    $.ui.log(toLogReason(await toggleExpand($)))
+    return {}
+  }).catch(($, e, next) => {
+    const reason = next.error.message ?? "Claude Code could not read or write its settings or the mod's store."
+    $.ui.log(toLogReason(`Could not turn always-expand on or off: ${reason}`))
+    return {}
+  })
 
   // A change the person made in /config is theirs to keep: turning the mod off must not undo it
   on('config.set', { key: 'verbose' }, async ($, e, next) => {

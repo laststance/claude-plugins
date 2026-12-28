@@ -44,6 +44,7 @@ import { removeWorktree } from './utils/removeWorktree'
 import { reportText } from './utils/reportText'
 import { statusText } from './utils/statusText'
 import { summaryRow } from './utils/summaryRow'
+import { tellPerson } from './utils/tellPerson'
 import { usedUp } from './utils/usedUp'
 import { workerText } from './utils/workerText'
 
@@ -745,7 +746,11 @@ export const register: Register = (on, options) => {
       const droppedCount = held.length
       held = []
       const notes = await stopWorkers($, [...workers.keys()])
-      return { text: [`Stopped ${workerCount} worker(s), dropped ${droppedCount} report(s).`, ...notes].join('\n'), isTextDisplayOnly: true }
+      const lines = [`Stopped ${workerCount} worker(s), dropped ${droppedCount} report(s).`, ...notes]
+      // Claude may be waiting for a report that now never comes. An answer with `text` keeps `/swarm-agy stop` in the
+      // conversation, which is how Claude learns of it
+      if (workerCount > 0 || droppedCount > 0) return { text: lines.join('\n'), isTextDisplayOnly: true }
+      return tellPerson($, lines)
     }
 
     // Once for each conversation
@@ -763,14 +768,15 @@ export const register: Register = (on, options) => {
       } catch (error) {
         refusal = messageOf(error)
       }
-      return { text: refusal === undefined ? 'Handed to Claude.' : `Could not hand the task to Claude: ${refusal}`, isTextDisplayOnly: true }
+      // The task itself reaches Claude as a prompt, which the transcript shows too
+      return tellPerson($, [refusal === undefined ? 'Handed to Claude.' : `Could not hand the task to Claude: ${refusal}`])
     }
 
     // After this hook has answered: the engine refuses a prompt that a command sends while it runs
     $.clock.after(AFTER_COMMAND_MS, () => inBackground($, deliver($)))
     const pathsInUse = [...workers.values()].flatMap(worker => worker.rights.worktree?.path ?? [])
     const worktreeLines = await leftWorktrees($, await $.session.cwd(), pathsInUse)
-    return { text: [statusText(await publish($)), ...worktreeLines].join('\n'), isTextDisplayOnly: true }
+    return tellPerson($, [...statusText(await publish($)).split('\n'), ...worktreeLines])
   })
 
   on('tool.run', { tool: 'mcp__swarm-agy__spawn' }, async ($, e) => {
