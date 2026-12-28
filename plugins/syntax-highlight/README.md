@@ -31,19 +31,20 @@ Requires `node` on the PATH and Claude Code 2.1.330 or later (tested with 2.1.33
 **Output** (the block under the row, after `⎿`). Characters are never changed, only coloured. How a block is read:
 
 - **A Language for the whole block**, from the command that printed it:
-  - `cat`, `head`, `tail`, `bat` or `sed -n` of files: the files' language, from their extension. A file named through a variable the command sets once is read too: after `F=docs/guide.md`, `sed -n '1,40p' "$F"` is Markdown (`$F` and `${F}`; not a variable set twice, set from `$(…)`, or written `${F:-x}`).
+  - `cat`, `head`, `tail`, `bat` or `sed -n` of files: the files' language, from their extension. A file named through a variable the command sets once is read too: after `F=docs/guide.md`, `sed -n '1,40p' "$F"` is Markdown (`$F` and `${F}`; not a variable set twice or set from `$(…)`). A `for` loop's variable has the Language its files share, and `${F:-notes.md}` is read as `notes.md` when the command does not set `F`.
   - `jq`, `yq`, `gh api`: JSON or YAML.
-  - `git diff`, `git show`, `git log -p`, `diff -u`: a diff.
-  - A block of valid JSON from any other command, such as `curl`: JSON.
+  - `git diff`, `git show`, `git log -p`, `diff -u`: a diff. `git show HEAD:README.md` prints a file, so it has that file's language.
+  - `curl` of a URL that ends in `.md`, `.json`, `.yaml`, `.yml`, `.xml`, `.html`, `.diff`, `.patch`, `.toml`, `.css`, `.js`, `.ts`, `.py` or `.sh`: that language, unless it prints headers (`-i`, `-I`, `-v`) or saves the file. A web page sent in the file's place is HTML.
+  - A block of valid JSON from any other command, such as `curl` of an API: JSON.
   - A block that reads as Markdown from any other command (`curl`, `gh issue view`): Markdown. It reads as Markdown when it has a heading of level 2 or deeper (`## `) and one more mark: another heading, a code fence, a list item, `**bold**`, `` `code` `` or a link. Shell comments (`# …`) alone do not count.
 
-  `cd`, `mkdir` and the like are skipped, so `cd docs && cat a.md` is Markdown. A pipeline is read through its filters, so `cat a.ts | head -40` is TypeScript.
+  `cd`, `mkdir` and the like are skipped, so `cd docs && cat a.md` is Markdown. So is a command whose output a file takes (`cat a.md > b.md`). A command after `do`, `then`, `else` or `{` is read like any other. A pipeline is read through its filters, so `cat a.ts | head -40` is TypeScript.
 - **Output shapes, line by line**, turned on by the programs in the command:
 
   | Command | Lines it colours |
   | --- | --- |
   | `ls -l` | mode, size, date, name (folders, links, executables); `total`; `folder:` headers |
-  | `grep -n`, `rg` | `path:line:` and `line:` hits; with a context flag (`-A`, `-B`, `-C`, `--context`, `-3`), `path-line-` context and `--` |
+  | `grep -n`, `rg` | `path:line:` and `line:` hits; with a context flag (`-A`, `-B`, `-C`, `--context`, `-3`), `path-line-` context and `--`. Only what the command's grep can print counts: after `grep ERROR app.log`, which prints neither, a line that opens with `12:30:45` stays as it is |
   | `plutil -p` | `"key" => value` pairs and `0 => value` items |
   | `git status` | `--short` status letters, `## branch...upstream`, `modified:` rows |
   | `wc` | counts and `total` |

@@ -46,6 +46,8 @@ export const lex = src => {
         next = /&\d*-?$/.test(o) ? null : 'redir'
         // `< file` (or `0< file`) feeds the segment's stdin: the word after it is kept as seg.stdin too
         isStdin = /^0?<$/.test(o)
+        // `> file`, `>> file`, `>| file` or `&> file` takes what the segment prints
+        if (/^(?:1?(?:>>?|>\|)|&>>?)$/.test(o)) seg.isSaved = true
       } else if (o !== '&>' && o !== '&>>') {
         endSegment(o)
         // what a subshell sets is gone after its `)`; a `case` pattern's `)` closes none
@@ -106,7 +108,8 @@ export const lex = src => {
           if (ch !== '`') { if (src[k] === '(') depth++; else if (src[k] === ')') depth-- }
           push(src[k], k, false); k++
         }
-        i = k + 1
+        // the loop stops at a closing backtick, and past a closing parenthesis: the character after `$(…)` is not its own
+        i = ch === '`' ? k + 1 : k
       } else { push(ch, i, false); i++ }
     }
     const word = { start, end: Math.min(i, src.length), value, map, literal, stretches }
@@ -137,6 +140,9 @@ export const lex = src => {
 /** Programs that run the next word as the real command (`env FOO=1 node`, `sudo ls`). */
 export const WRAPPERS = new Set(['env', 'sudo', 'time', 'exec', 'command', 'nohup', 'uv', 'run', 'poetry', 'pipx', 'npx', 'bunx', 'pnpm', 'dlx', 'xcrun', 'caffeinate'])
 
+/** Words of the shell's own that open a list of commands (`do cat a.md`). Not `if`, `while` and `until`: what follows them is a test. */
+const LIST_OPENERS = new Set(['do', 'then', 'else', '{'])
+
 /** A leading `NAME=value` word: an assignment, not the program. */
 export const ASSIGN = /^[A-Za-z_][A-Za-z0-9_]*=/
 
@@ -144,20 +150,40 @@ export const ASSIGN = /^[A-Za-z_][A-Za-z0-9_]*=/
 export const base = w => w.value.slice(w.value.lastIndexOf('/') + 1)
 
 /**
- * Finds the program a segment runs, past assignments and wrappers.
+ * Where a segment's program stands among its words, past `do`, `then`, `else` and `{`, assignments and wrappers.
+ *
+ * Called by {@link programOf}, and by outputs.mjs for the words after `export` and the like.
  *
  * @param seg - One segment from {@link lex}.
- * @returns `{ name, args }` (`args` the plain words after the program), or null for a segment of assignments only
+ * @returns the index of the program's word, or -1 for a segment with none (assignments only, or `then` on a line of its own)
+ * @example
+ * programIndexOf(lex('sudo FOO=1 cat a.md')[0]) // => 2
+ * programIndexOf(lex('then cat a.md')[0]) // => 1
+ */
+export const programIndexOf = seg => {
+  const ws = seg.words
+  let isListStart = true
+  for (let k = 0; k < ws.length; k++) {
+    const v = ws[k].value
+    // a list opener is one only as the segment's first words (`do { cat a.md`)
+    if (isListStart && LIST_OPENERS.has(v)) continue
+    isListStart = false
+    // assignments and wrappers stand before the program, a wrapper's own flags too
+    if (ASSIGN.test(v) || WRAPPERS.has(v) || (k > 0 && WRAPPERS.has(ws[k - 1].value) && v.startsWith('-'))) continue
+    return k
+  }
+  return -1
+}
+
+/**
+ * Finds the program a segment runs, by {@link programIndexOf}.
+ *
+ * @param seg - One segment from {@link lex}.
+ * @returns `{ name, args }` (`args` the plain words after the program), or null for a segment with no program
  * @example
  * programOf(lex('sudo FOO=1 cat a.md')[0]) // => { name: 'cat', args: ['a.md'] }
  */
 export const programOf = seg => {
-  const ws = seg.words
-  for (let k = 0; k < ws.length; k++) {
-    const v = ws[k].value
-    // assignments and wrappers stand before the program, a wrapper's own flags too
-    if (ASSIGN.test(v) || WRAPPERS.has(v) || (k > 0 && WRAPPERS.has(ws[k - 1].value) && v.startsWith('-'))) continue
-    return { name: base(ws[k]), args: ws.slice(k + 1).map(w => w.value) }
-  }
-  return null
+  const index = programIndexOf(seg)
+  return index === -1 ? null : { name: base(seg.words[index]), args: seg.words.slice(index + 1).map(w => w.value) }
 }

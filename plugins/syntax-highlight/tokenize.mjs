@@ -9,7 +9,7 @@ import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 
 import { BUNDLED, detectEditor, findGrammars, norm, readJsonc, readText, resolveTheme } from './editors.mjs'
-import { BLOCK, assignLines, columnsOf, countedNameAt, planOutput, readsApart, shapeGrammars, shapeScope } from './outputs.mjs'
+import { BLOCK, assignLines, columnsOf, countedNameAt, grammarScopeOf, planOutput, readsApart, shapeGrammars, shapeScope } from './outputs.mjs'
 import { ASSIGN, WRAPPERS, base, lex } from './shell.mjs'
 
 const require = createRequire(import.meta.url)
@@ -242,7 +242,7 @@ if (input.output !== undefined) {
     while (j < lines.length && scopes[j] === scopes[k]) j++
     const text = lines.slice(k, j).join('\n')
     if (scopes[k] !== null && scopes[k] !== blockScope) {
-      const inner = await tokenizeText(scopes[k], text)
+      const inner = await tokenizeText(grammarScopeOf(scopes[k], plan), text)
       for (let c = 0; c < inner.length; c++) styles[offset + c] = inner[c]
     }
     if (scopes[k] === shapeScope('wc')) {
