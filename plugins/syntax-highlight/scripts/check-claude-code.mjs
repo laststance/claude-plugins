@@ -554,6 +554,7 @@ export const drawFields = async (bundle, samples) => {
   const folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'check-claude-code-')))
   const server = path.basename(folder)
   let pid = 0
+  let socket = ''
   const tmux = (/** @type {string[]} */ ...args) => run('tmux', ['-L', server, '-f', '/dev/null', ...args], { env: drawEnvironment(folder), timeout: DRAW_TIMEOUT_MS })
   try {
     const cwd = path.join(folder, 'project')
@@ -567,8 +568,10 @@ export const drawFields = async (bundle, samples) => {
     fs.writeFileSync(path.join(sessions, `${sessionId}.jsonl`), transcriptOf(results, { sessionId, cwd }))
 
     const rows = results.length * DRAW_ROWS_PER_FIELD + DRAW_ROWS_AROUND
-    const started = await tmux('new-session', '-d', '-P', '-F', '#{pane_pid}', '-x', String(DRAW_COLUMNS), '-y', String(rows), '-c', cwd, bundle, '--resume', sessionId)
-    pid = Number(started.stdout)
+    const started = await tmux('new-session', '-d', '-P', '-F', '#{pane_pid} #{socket_path}', '-x', String(DRAW_COLUMNS), '-y', String(rows), '-c', cwd, bundle, '--resume', sessionId)
+    const [panePid, ...socketPath] = started.stdout.trim().split(' ')
+    pid = Number(panePid)
+    socket = socketPath.join(' ')
     const deadline = Date.now() + DRAW_TIMEOUT_MS
     // read the screen until the session's last line is on it; a binary that ended took its tmux server with it, and is thrown
     while (Date.now() < deadline) {
@@ -580,6 +583,8 @@ export const drawFields = async (bundle, samples) => {
   } finally {
     await tmux('kill-server').catch(() => {})
     if (pid > 0) await endOf(pid)
+    // a tmux server that has ended leaves its socket behind
+    if (socket !== '') fs.rmSync(socket, { force: true })
     fs.rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: DRAW_POLL_MS })
   }
 }
@@ -604,7 +609,7 @@ const endOf = async pid => {
 
 /** The environment {@link drawFields} runs in: what a terminal program needs, and nothing of the person's Claude Code. */
 const drawEnvironment = (/** @type {string} */ folder) => ({
-  ...Object.fromEntries(['PATH', 'HOME', 'USER', 'TMPDIR'].flatMap(name => (process.env[name] === undefined ? [] : [[name, process.env[name]]]))),
+  ...Object.fromEntries(['PATH', 'HOME', 'USER', 'TMPDIR', 'TMUX_TMPDIR'].flatMap(name => (process.env[name] === undefined ? [] : [[name, process.env[name]]]))),
   LC_ALL: 'en_US.UTF-8',
   TERM: 'xterm-256color',
   SHELL: '/bin/sh',

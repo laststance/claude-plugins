@@ -906,22 +906,28 @@ test('a new row, a row that is gone and a value that is not accepted are told ap
   assert.deepEqual(found, { newRows: ['gitOperation', 'someNewField'], goneRows: ['stderr'], refused: ['viewedImagePaths'] })
 })
 
-test('with a compiled Claude Code that draws the rows this mod knows the script exits 0, and leaves no folder behind', { skip: !HAS_TMUX }, () => {
+test('with a compiled Claude Code that draws the rows this mod knows the script exits 0, and leaves no folder and no tmux socket behind', { skip: !HAS_TMUX }, () => {
   // Arrange
   const bundle = writeCompiledClaude('compiled-same/versions/2.1.358', { rows: ROWS_OF_2_1_358 })
   write('compiled-same/projects/s.jsonl', resultRow(['stdout', 'stderr', 'gitOperation']))
   const types = write('compiled-same/types.d.ts', TYPES_WITH_GROUP_CONTRACT)
   const temp = path.join(WORKDIR, 'compiled-same/temp')
   fs.mkdirSync(temp)
+  // in /tmp, as a socket's path has room for about 100 characters
+  const sockets = fs.mkdtempSync('/tmp/check-sockets-')
 
   // Act
-  const done = runScript(['--bundle', bundle, '--projects', path.join(WORKDIR, 'compiled-same/projects'), '--types', types, '--days', '1'], { ...process.env, TMPDIR: temp })
+  const done = runScript(['--bundle', bundle, '--projects', path.join(WORKDIR, 'compiled-same/projects'), '--types', types, '--days', '1'], { ...process.env, TMPDIR: temp, TMUX_TMPDIR: sockets })
+  const left = fs.readdirSync(sockets, { recursive: true })
+  fs.rmSync(sockets, { recursive: true, force: true })
 
   // Assert
   assert.equal(done.code, 0, done.out + done.err)
   assert.match(done.out, /ok {3}bashEditDiff +a row\n/)
   assert.match(done.out, /ok {3}gitOperation +nothing\n/)
   assert.deepEqual(fs.readdirSync(temp), [])
+  // tmux made its own folder for the socket, which is gone from it
+  assert.deepEqual(left, [`tmux-${process.getuid?.()}`])
 })
 
 test('a compiled Claude Code that draws a row from a field this mod does not draw makes the script exit 1 and name it, not its value', { skip: !HAS_TMUX }, () => {
