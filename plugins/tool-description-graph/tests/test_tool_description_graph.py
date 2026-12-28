@@ -4,6 +4,7 @@ Each test runs the script as SKILL.md does. Stand-ins for `claude` and
 agent-proxy take the place of the real ones, so nothing is sent.
 """
 
+import datetime
 import json
 import os
 import signal
@@ -409,6 +410,42 @@ class ToolDescriptionGraphTests(unittest.TestCase):
         # Assert
         self.assertEqual(list((self.root / "temp").iterdir()), [])
 
+    def test_a_raw_log_of_a_killed_capture_can_be_graphed_with_from(self):
+        # Arrange
+        process, proxy_pid, folder = self.start_until_logged()
+        process.kill()
+        process.communicate(timeout=10)
+        os.kill(proxy_pid, signal.SIGKILL)
+        log = folder / "logs/1.request.txt"
+        log.write_text(json.dumps({"model": "m", "tools": [tool("Bash", "Runs.")], "messages": []}), encoding="utf-8")
+
+        # Act
+        run = self.start("--from", str(log))
+        printed, errors = run.communicate(timeout=30)
+
+        # Assert
+        self.assertEqual(run.returncode, 0, errors)
+        self.assertIn("1 tools in full", printed)
+        self.assertTrue(log.exists())
+
+    @unittest.skipIf(os.getuid() == 0, "root deletes a file whatever its folder allows")
+    def test_a_raw_log_that_could_not_be_deleted_is_deleted_by_a_later_run(self):
+        # Arrange: the first run after the kill has no right to delete the log
+        process, proxy_pid, folder = self.start_until_logged()
+        process.kill()
+        process.communicate(timeout=10)
+        os.kill(proxy_pid, signal.SIGKILL)
+        (folder / "logs").chmod(0o500)
+        self.graph_log([])
+        self.assertTrue((folder / "logs/1.request.txt").exists())
+        (folder / "logs").chmod(0o700)
+
+        # Act
+        self.graph_log([])
+
+        # Assert
+        self.assertEqual(list((self.root / "temp").iterdir()), [])
+
     def test_a_run_leaves_the_folder_of_a_capture_that_still_runs(self):
         # Arrange
         process, _, folder = self.start_until_logged()
@@ -431,14 +468,19 @@ class ToolDescriptionGraphTests(unittest.TestCase):
             if not name.endswith("new_1234"):
                 os.utime(temp / name, (day_ago, day_ago))
         (temp / "tool-description-graph-link1234").symlink_to(self.root / "project")
+        # A folder of someone's own that has the name of a capture's, and a lock file of another program
+        (temp / "tool-description-graph-lock1234").mkdir()
+        (temp / "tool-description-graph-lock1234/lock").write_text("4711\n", encoding="utf-8")
+        (temp / "tool-description-graph-lock1234/notes.md").touch()
 
         # Act
         self.graph_log([])
 
         # Assert
+        self.assertTrue((temp / "tool-description-graph-lock1234/notes.md").exists())
         self.assertEqual(
             sorted(path.name for path in temp.iterdir()),
-            ["tool-description-graph-link1234", "tool-description-graph-mine1234", "tool-description-graph-new_1234", "tool-description-graph-notes"],
+            ["tool-description-graph-link1234", "tool-description-graph-lock1234", "tool-description-graph-mine1234", "tool-description-graph-new_1234", "tool-description-graph-notes"],
         )
 
     def test_runs_that_finish_in_the_same_second_each_keep_their_own_files(self):
@@ -454,12 +496,46 @@ class ToolDescriptionGraphTests(unittest.TestCase):
         printed = [process.communicate(timeout=30)[0] for process in processes]
 
         # Assert: every run names two files that hold its own request
+        expected = ["model-0", "model-1", "model-2", "model-3", "model-4", "model-5"]
         saved = {path.stem: json.loads(path.read_text(encoding="utf-8"))["model"] for path in (self.root / "out").glob("*.json")}
-        self.assertEqual(sorted(saved.values()), [f"model-{number}" for number in range(6)])
-        for number, output in enumerate(printed):
+        self.assertEqual(sorted(saved.values()), expected)
+        for output, model in zip(printed, expected):
             page = Path(output.split("graph: ")[1].splitlines()[0])
-            self.assertEqual(saved[page.stem], f"model-{number}")
-            self.assertIn(f"model-{number}", page.read_text(encoding="utf-8"))
+            self.assertEqual(saved[page.stem], model)
+            self.assertIn(model, page.read_text(encoding="utf-8"))
+
+    def names_after_results_with(self, *suffixes):
+        """Graph a log when every second of the next minute has results with these endings; return the names the run printed."""
+        now = datetime.datetime.now()
+        earlier = [
+            self.root / "out" / f"{now + datetime.timedelta(seconds=second):%Y-%m-%d_%H%M%S}{suffix}"
+            for second in range(60) for suffix in suffixes
+        ]
+        for path in earlier:
+            path.write_text("earlier", encoding="utf-8")
+        log = self.root / "one.request.txt"
+        log.write_text(json.dumps({"model": "m", "tools": [tool("Bash", "Runs.")], "messages": []}), encoding="utf-8")
+
+        printed, errors = self.start("--from", str(log)).communicate(timeout=30)
+
+        self.assertEqual({path.read_text(encoding="utf-8") for path in earlier}, {"earlier"}, errors)
+        return printed
+
+    def test_a_run_in_the_second_of_another_takes_the_next_number(self):
+        # Act
+        second = self.names_after_results_with(".json", ".html")
+        third = self.names_after_results_with(".json", ".html", "-2.json", "-2.html")
+
+        # Assert
+        self.assertRegex(second, r"graph: .*_\d{6}-2\.html\ndata:  .*_\d{6}-2\.json\n")
+        self.assertRegex(third, r"graph: .*_\d{6}-3\.html\ndata:  .*_\d{6}-3\.json\n")
+
+    def test_a_graph_whose_json_was_deleted_is_not_written_over(self):
+        # Act
+        printed = self.names_after_results_with(".html")
+
+        # Assert
+        self.assertRegex(printed, r"graph: .*_\d{6}-2\.html\ndata:  .*_\d{6}-2\.json\n")
 
     def test_a_capture_stopped_while_agent_proxy_starts_leaves_no_proxy_running(self):
         # Arrange

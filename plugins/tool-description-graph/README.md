@@ -57,7 +57,7 @@ The graph (HTML) and its data (JSON) land in `~/.claude/tool-description-graph/`
 ## What it sends and keeps
 
 - A capture sends one real request, `Reply with exactly: ok`, with your own login and model, so it counts toward your usage. `--from` sends nothing.
-- The raw log of a capture holds your `CLAUDE.md` and messages. It stays in a private temporary folder, and the script deletes it at the end. A run that was killed (`SIGKILL`) cannot, so the next run deletes the folder it left. The two saved files hold tool names, descriptions and schemas. They also hold the names and versions of your plugins, and the text of their skills, agents and MCP server instructions.
+- The raw log of a capture holds your `CLAUDE.md` and messages. It stays in a private temporary folder, and the script deletes it at the end. A run that was killed (`SIGKILL`) cannot, so the next run deletes the folder it left, unless that run reads the log with `--from`. The two saved files hold tool names, descriptions and schemas. They also hold the names and versions of your plugins, and the text of their skills, agents and MCP server instructions.
 - The script runs `claude plugin list --json` to learn the plugin names. If that command fails, the graph has no **By plugin** card.
 - Text that a plugin's hook adds is not counted, because the request does not say which plugin it came from.
 - Tokens per tool and per plugin are estimates, from the request's own bytes per billed token.

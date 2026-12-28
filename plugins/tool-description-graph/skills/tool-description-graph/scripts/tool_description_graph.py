@@ -9,6 +9,7 @@ SKILL.md of tool-description-graph runs it. Standard library only.
 
 import argparse
 import codecs
+import contextlib
 import datetime
 import fcntl
 import itertools
@@ -42,6 +43,8 @@ FOLDER_PREFIX = "tool-description-graph-"
 CAPTURE_FOLDER = re.compile(rf"{re.escape(FOLDER_PREFIX)}[a-z0-9_]{{8}}")
 # Held locked in that folder for as long as its capture runs; the system lets go of it however the capture ends.
 LOCK_NAME = "lock"
+# What the lock file says, so a folder of someone's own that holds some `lock` is never taken for a capture's.
+LOCK_TEXT = "The folder of a tool-description-graph capture. The next run deletes it once the capture has ended.\n"
 # 0.3.0 and older left no lock. No capture runs this long, so an older folder of theirs is a leftover.
 UNLOCKED_LEFTOVER_SECONDS = 24 * 60 * 60
 # Managed settings on macOS and on Linux.
@@ -383,28 +386,52 @@ def lock_folder(folder):
     unnamed = folder / f"{LOCK_NAME}.new"
     lock = unnamed.open("w")
     fcntl.flock(lock, fcntl.LOCK_EX)
+    lock.write(LOCK_TEXT)
+    lock.flush()
     unnamed.rename(folder / LOCK_NAME)
     return lock
 
 
-def delete_leftover_folders():
+def delete_folder(folder, mark):
+    """Delete the folder of a capture, the file named `mark` last. `capture` calls it at its end, `delete_leftover_folders` for the others.
+
+    A later run knows the folder by that file. When this run is killed halfway,
+    or cannot delete a log, the file is still there and the later run goes on.
+    """
+    for entry in folder.iterdir():
+        if entry.name == mark:
+            continue
+        if entry.is_dir() and not entry.is_symlink():
+            shutil.rmtree(entry, ignore_errors=True)
+        else:
+            entry.unlink(missing_ok=True)
+    if all(entry.name == mark for entry in folder.iterdir()):
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def delete_leftover_folders(log):
     """Delete the folders of captures that were killed. `main` calls it first in every run.
 
     SIGKILL skips the cleanup of `capture`, and the raw log it leaves holds
     CLAUDE.md. Only this user's folders with the name and the files of a capture
     count, and one whose lock is still held belongs to a capture that runs.
+
+    @param log - The request this run reads (`--from`), or None. Its folder stays.
     """
     for folder in Path(tempfile.gettempdir()).glob(f"{FOLDER_PREFIX}*"):
         try:
             found = folder.lstat()
             if not (CAPTURE_FOLDER.fullmatch(folder.name) and stat.S_ISDIR(found.st_mode) and found.st_uid == os.getuid()):
                 continue
+            if log and folder.resolve() in log.resolve().parents:
+                continue
             if (folder / LOCK_NAME).is_file():
-                with (folder / LOCK_NAME).open() as lock:
+                with (folder / LOCK_NAME).open("rb") as lock:
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)  # raises OSError while its capture runs
-                    shutil.rmtree(folder, ignore_errors=True)
+                    if lock.read() == LOCK_TEXT.encode():
+                        delete_folder(folder, LOCK_NAME)
             elif (folder / "proxy.mjs").is_file() and time.time() - found.st_mtime > UNLOCKED_LEFTOVER_SECONDS:
-                shutil.rmtree(folder, ignore_errors=True)
+                delete_folder(folder, "proxy.mjs")
         except OSError:  # in use, or another run deleted it first
             continue
 
@@ -523,7 +550,8 @@ def capture(proxy, model, wait):
         if proxy_process:
             proxy_process.kill()
             proxy_process.wait()
-        shutil.rmtree(folder, ignore_errors=True)
+        with contextlib.suppress(OSError):  # the next run deletes what is left
+            delete_folder(folder, LOCK_NAME)
         if lock:
             lock.close()  # after the folder is gone, so no other run takes it for a leftover
         # Only this run's transcript: the id was made above.
@@ -537,20 +565,27 @@ def plain(screen):
     return re.sub(r"\s+", " ", text)
 
 
-def create_data_file(out, now):
-    """Create the empty JSON file of this run in `out` and return its path. `main` names the graph after it.
+def create_result_files(out, now):
+    """Create the empty JSON and HTML files of this run in `out` and return their paths. `main` writes them.
 
     Two runs can end in the same second. Only one can create a name, so the other
     takes the next one: `2026-12-28_173000.json`, then `2026-12-28_173000-2.json`.
+    A name counts as taken when either file exists, so a graph whose JSON was
+    deleted is not written over.
     """
     stamp = now.strftime("%Y-%m-%d_%H%M%S")
     for number in itertools.count(1):
-        path = out / (f"{stamp}.json" if number == 1 else f"{stamp}-{number}.json")
+        data_file = out / (f"{stamp}.json" if number == 1 else f"{stamp}-{number}.json")
+        graph_file = data_file.with_suffix(".html")
         try:
-            path.touch(exist_ok=False)
-            return path
+            data_file.touch(exist_ok=False)
         except FileExistsError:
             continue
+        try:
+            graph_file.touch(exist_ok=False)
+            return data_file, graph_file
+        except FileExistsError:
+            data_file.unlink()  # this run made it a moment ago, and it is empty
 
 
 def main():
@@ -563,26 +598,26 @@ def main():
     parser.add_argument("--wait", type=float, default=12, help="seconds MCP servers get to connect (default: 12)")
     parser.add_argument("--no-open", action="store_true", help="do not open the graph in the browser")
     options = parser.parse_args()
-    delete_leftover_folders()
+    log = options.log and options.log.expanduser()
+    delete_leftover_folders(log)
 
     now = datetime.datetime.now()
-    if options.log:
-        request, input_tokens = read_log(options.log.expanduser())
-        captured_at = datetime.datetime.fromtimestamp(options.log.expanduser().stat().st_mtime)
+    if log:
+        request, input_tokens = read_log(log)
+        captured_at = datetime.datetime.fromtimestamp(log.stat().st_mtime)
     else:
         request, input_tokens = capture(options.proxy.expanduser(), options.model, options.wait)
         captured_at = now
     if not request.get("tools"):
         fail("this request carries no tools")
     data = summarize(request, input_tokens, captured_at.isoformat(timespec="seconds"))
-    data["fromLog"] = bool(options.log)  # a logged request need not be the first one of its session
+    data["fromLog"] = bool(log)  # a logged request need not be the first one of its session
     installed = installed_plugins()
     data["plugins"] = None if installed is None else plugin_sizes(request, data, installed)
 
     out = options.out.expanduser()
     out.mkdir(parents=True, exist_ok=True)
-    data_file = create_data_file(out, now)
-    graph_file = data_file.with_suffix(".html")
+    data_file, graph_file = create_result_files(out, now)
     data_file.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     # `<` escaped so that a description holding `</script>` cannot end the data block.
     embedded = json.dumps(data, ensure_ascii=False).replace("<", "\\u003c")
