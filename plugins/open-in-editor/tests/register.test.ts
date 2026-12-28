@@ -17,15 +17,20 @@ describe('register', () => {
     expect(registeredNames).toEqual(['vscode', 'cursor', 'devin-desktop', 'webstorm', 'phpstorm', 'zed'])
   })
 
-  test('/zed opens the project root in Zed and keeps the line out of the model requests', async ($, on) => {
+  test('/zed opens the project root in Zed, says so in a toast and leaves nothing for the model to read', async ($, on) => {
     // Arrange
     const launchedArgv: (readonly string[])[] = []
+    const toastTexts: string[] = []
     on('session.start', (_, e) => ({ cwd: e.cwd }))
     on('command.register', (_, e) => ({ value: { command: e.name } }))
     on('session.root', () => ({ value: '/Users/me/work/app' }))
     on('process.run', (_, e) => {
       launchedArgv.push(e.argv)
       return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    })
+    on('ui.toast', (_, e) => {
+      toastTexts.push(e.text)
+      return { value: undefined }
     })
     await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
 
@@ -39,8 +44,10 @@ describe('register', () => {
 
     // Assert
     expect(launchedArgv).toEqual([['open', '-a', 'Zed', '/Users/me/work/app']])
-    expect(result.text).toBe('Opened /Users/me/work/app in Zed')
-    expect(result.isTextDisplayOnly).toBe(true)
+    expect(toastTexts).toEqual(['Opened /Users/me/work/app in Zed'])
+    // Either one would put `/zed` in the next request
+    expect(result.text).toBeUndefined()
+    expect(result.context).toBeUndefined()
   })
 
   test('each command launches its own macOS app, Devin Desktop as Devin.app', async ($, on) => {
@@ -109,9 +116,8 @@ describe('register', () => {
     expect(toastTexts).toEqual([
       "Could not open /Users/me/work/app in PhpStorm: Unable to find application named 'PhpStorm'",
     ])
-    expect(result.text).toBe(
-      "Could not open /Users/me/work/app in PhpStorm: Unable to find application named 'PhpStorm'",
-    )
+    expect(result.text).toBeUndefined()
+    expect(result.context).toBeUndefined()
   })
 
   test('a launch that cannot start shows a toast instead of failing silently', async ($, on) => {
@@ -138,6 +144,7 @@ describe('register', () => {
 
     // Assert
     expect(toastTexts).toEqual(['Could not open /Users/me/work/app in Cursor: open-in-editor: $.process.run: open timed out after 15000 ms'])
-    expect(result.text).toBe('Could not open /Users/me/work/app in Cursor: open-in-editor: $.process.run: open timed out after 15000 ms')
+    expect(result.text).toBeUndefined()
+    expect(result.context).toBeUndefined()
   })
 })

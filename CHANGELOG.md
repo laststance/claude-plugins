@@ -35,6 +35,7 @@ Add a line here in the same pull request that bumps a version in `plugin.json`.
 
 ## open-in-editor
 
+- **0.1.1** (2026-12-28): Claude no longer sees `/zed` and the other editor commands: they leave no row in the conversation, and a toast says what opened (#84)
 - **0.1.0** (2026-11-22): feat: add open-in-editor mod and laststance plugin marketplace
 
 ## open-repo
