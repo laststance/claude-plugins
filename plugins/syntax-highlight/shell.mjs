@@ -141,7 +141,7 @@ export const lex = src => {
 export const WRAPPERS = new Set(['env', 'sudo', 'time', 'exec', 'command', 'nohup', 'uv', 'run', 'poetry', 'pipx', 'npx', 'bunx', 'pnpm', 'dlx', 'xcrun', 'caffeinate'])
 
 /** Words of the shell's own that open a list of commands (`do cat a.md`). Not `if`, `while` and `until`: what follows them is a test. */
-const LIST_OPENERS = new Set(['do', 'then', 'else', '{'])
+export const LIST_OPENERS = new Set(['do', 'then', 'else', '{'])
 
 /** A leading `NAME=value` word: an assignment, not the program. */
 export const ASSIGN = /^[A-Za-z_][A-Za-z0-9_]*=/

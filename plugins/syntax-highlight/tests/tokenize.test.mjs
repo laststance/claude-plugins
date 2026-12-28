@@ -295,35 +295,38 @@ test('Markdown fetched in a for loop keeps its frontmatter and headings coloured
 
 /** The runs of one line as `[text, colour]`, for a line coloured by the grep shape. */
 const runsOf = line => line.map(({ t, fg }) => [t, fg])
-// what the bundled Dark+ theme gives a path and a line number of a grep row
-const PATH_COLOUR = runsOf(colourOutput('src/a.ts:12:x', 'grep -rn x src')[0])[0][1]
-const LINE_COLOUR = runsOf(colourOutput('src/a.ts:12:x', 'grep -rn x src')[0])[2][1]
 
 // Value: protects=the path of a hit ends at its first colon and the line number follows it; fails_when=a number inside the file's name (adr-0003-) is coloured as the line;
 //   no_claim=the bundled theme's colours stand in for the editor's
 test('a number inside a file name is part of the path, and the line number after it has the line colour', () => {
-  // Act
-  const [hit, context] = colourOutput('docs/adr-0003-rows.md:5:text\ndocs/adr-0003-rows.md-6-text', 'grep -rn -A 1 text docs')
+  // Arrange
+  const command = 'grep -rn -A 1 text docs'
+  const output = 'docs/adr-0003-rows.md:5:text\ndocs/adr-0003-rows.md-6-text'
 
-  // Assert
-  assert.notEqual(PATH_COLOUR, LINE_COLOUR)
-  assert.deepEqual(runsOf(hit).filter(([, colour]) => [PATH_COLOUR, LINE_COLOUR].includes(colour)), [['docs/adr-0003-rows.md', PATH_COLOUR], ['5', LINE_COLOUR]])
-  assert.deepEqual(runsOf(context).filter(([, colour]) => [PATH_COLOUR, LINE_COLOUR].includes(colour)), [['docs/adr-0003-rows.md', PATH_COLOUR], ['6', LINE_COLOUR]])
+  // Act
+  const [hit, context] = colourOutput(output, command)
+
+  // Assert: Dark+ draws a path in `#4ec9b0` and a line number in `#b5cea8`
+  assert.deepEqual(runsOf(hit), [['docs/adr-0003-rows.md', '#4ec9b0'], [':', null], ['5', '#b5cea8'], [':text', null]])
+  assert.deepEqual(runsOf(context), [['docs/adr-0003-rows.md', '#4ec9b0'], ['-', null], ['6', '#b5cea8'], ['-text', null]])
 })
 
 // Value: protects=a time or a date in the text of a hit is text, for a grep that prints line numbers alone, paths alone, or nothing; fails_when=`12:30` or `2026-12` is read as a path or a line;
 //   no_claim=as the test above
 test('a time in the text of a grep hit keeps the text colour', () => {
-  // Act
-  const [numbered] = colourOutput('12:2026-12-16 12:30:45 ERROR x', 'grep -n ERROR app.log')
-  const [named] = colourOutput('b.log:12:30:45 ERROR x', 'grep ERROR a.log b.log')
-  const [bare] = colourOutput('2026-12-16 12:30:45 ERROR x', 'grep ERROR app.log')
+  // Arrange
+  const numberedHit = '12:2026-12-16 12:30:45 ERROR x'
+  const namedHit = 'b.log:12:30:45 ERROR x'
+  const bareHit = '2026-12-16 12:30:45 ERROR x'
 
-  // Assert: the `:` has the text's colour in this theme
-  assert.deepEqual(runsOf(numbered)[0], ['12', LINE_COLOUR])
-  assert.equal(runsOf(numbered).at(-1)[0], ':2026-12-16 12:30:45 ERROR x')
-  assert.deepEqual(runsOf(named)[0], ['b.log', PATH_COLOUR])
-  assert.equal(runsOf(named).at(-1)[0], ':12:30:45 ERROR x')
+  // Act
+  const [numbered] = colourOutput(numberedHit, 'grep -n ERROR app.log')
+  const [named] = colourOutput(namedHit, 'grep ERROR a.log b.log')
+  const [bare] = colourOutput(bareHit, 'grep ERROR app.log')
+
+  // Assert: Dark+ draws a path in `#4ec9b0`, a line number in `#b5cea8`, and the `:` in the text's colour
+  assert.deepEqual(runsOf(numbered), [['12', '#b5cea8'], [':2026-12-16 12:30:45 ERROR x', null]])
+  assert.deepEqual(runsOf(named), [['b.log', '#4ec9b0'], [':12:30:45 ERROR x', null]])
   assert.deepEqual(runsOf(bare), [['2026-12-16 12:30:45 ERROR x', null]])
 })
 

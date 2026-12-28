@@ -2,7 +2,7 @@
 // have. Shared by the hooks module (to skip blocks with nothing to colour) and tokenize.mjs (to colour them): no Node,
 // no I/O. Every rule is deterministic: the same command and output always plan the same way.
 
-import { ASSIGN, base, lex, programIndexOf, programOf } from './shell.mjs'
+import { ASSIGN, LIST_OPENERS, base, lex, programIndexOf, programOf } from './shell.mjs'
 
 /**
  * @typedef {object} OutputPlan
@@ -214,9 +214,20 @@ export const shapeScope = id => `text.output.${id}`
  * grammarScopeOf('text.output.grep', { context: false, prefixes: ['line:'] }) // => 'text.output.grep.line'
  */
 export const grammarScopeOf = (scope, plan) =>
-  scope === shapeScope('grep') && plan.prefixes !== undefined ? grepScope(plan.prefixes, plan.context !== false) : scope
+  // a plan that names no prefixes allows every one, as in assignLines
+  scope === shapeScope('grep') ? grepScope(plan.prefixes ?? GREP_PREFIXES, plan.context !== false) : scope
 
-/** The scope of the grep grammar for these prefixes: each by its name without the colons, then `context`. */
+/**
+ * The scope of the grep grammar for these prefixes: each by its name without the colons, then `context`.
+ *
+ * Called by {@link shapeGrammars}, which registers each grammar under it, and by {@link grammarScopeOf}, which picks one.
+ *
+ * @param prefixes - What the grep can print before a row, in the order of {@link GREP_PREFIXES}.
+ * @param allowsContext - Whether the grep can print context rows (`-A`, `-B`, `-C`).
+ * @returns the scope
+ * @example
+ * grepScope(['path:line:', 'path:'], true) // => 'text.output.grep.path-line.path.context'
+ */
 const grepScope = (prefixes, allowsContext) =>
   [shapeScope('grep'), ...prefixes.map(prefix => prefix.slice(0, -1).replace(':', '-')), ...(allowsContext ? ['context'] : [])].join('.')
 
@@ -438,6 +449,24 @@ const fieldsOf = (word, known, isSet) => {
 /** Builtins that give a value to the variables they name: what it is, only a run of the command can tell. */
 const VARIABLE_WRITERS = new Set(['read', 'mapfile', 'readarray', 'getopts', 'unset', 'vared'])
 
+/** Words of the shell's own that can stand before a command: those that open a list, those that open a test, `!` and `time`. */
+const COMMAND_OPENERS = new Set([...LIST_OPENERS, 'if', 'elif', 'while', 'until', '!', 'time'])
+
+/**
+ * A segment's words from its command on, past the shell's own words before it (`do for f in a.ts`, `while read -r F`).
+ *
+ * Called by {@link namesWrittenBy} and {@link loopOf}, as a loop or a `read` most often stands behind such a word.
+ *
+ * @param segment - One segment from {@link lex}.
+ * @returns the words, none when the segment holds only the shell's own (`then` on a line of its own)
+ * @example
+ * commandWordsOf(lex('do for f in a.ts')[0]).map(word => word.value) // => ['for', 'f', 'in', 'a.ts']
+ */
+const commandWordsOf = ({ words }) => {
+  const start = words.findIndex(word => !COMMAND_OPENERS.has(word.value))
+  return start === -1 ? [] : words.slice(start)
+}
+
 /**
  * The names a segment gives a value that its text does not show: `read F`, `unset F`, `printf -v F`, `select F in`, `F+=`.
  *
@@ -452,11 +481,10 @@ const VARIABLE_WRITERS = new Set(['read', 'mapfile', 'readarray', 'getopts', 'un
 const namesWrittenBy = segment => {
   const appended = segment.words.flatMap(word => APPEND_ASSIGN.exec(word.value)?.[1] ?? [])
   // `select F in …`: the person at the terminal picks the value
-  if (segment.words[0]?.value === 'select' && segment.words.length > 1) return [...appended, segment.words[1].value]
-  // a loop reads its lines behind a word of the shell's own: `while read -r F`
-  const at = segment.words.findIndex(word => !['while', 'until', 'if', 'do', 'then', 'else', '!', '{'].includes(word.value) && !ASSIGN.test(word.value))
-  const program = segment.words[at]?.value
-  const args = segment.words.slice(at + 1).map(word => word.value)
+  const words = commandWordsOf(segment)
+  if (words[0]?.value === 'select' && words.length > 1) return [...appended, words[1].value]
+  // assignments stand before the program: `while IFS= read -r F`
+  const [program, ...args] = words.slice(words.findIndex(word => !ASSIGN.test(word.value))).map(word => word.value)
   if (VARIABLE_WRITERS.has(program)) return [...appended, ...args]
   if (program === 'printf' && args[0] === '-v' && args.length > 1) return [...appended, args[1]]
   return appended
@@ -470,7 +498,10 @@ const namesWrittenBy = segment => {
  * @example
  * loopOf(lex('for f in a.ts b.ts')[0]) // => { name: 'f', words: [<a.ts>, <b.ts>] }
  */
-const loopOf = ({ words }) => (words[0]?.value === 'for' && words[2]?.value === 'in' ? { name: words[1].value, words: words.slice(3) } : null)
+const loopOf = segment => {
+  const [opener, name, inWord, ...words] = commandWordsOf(segment)
+  return opener?.value === 'for' && inWord?.value === 'in' ? { name: name.value, words } : null
+}
 
 /**
  * Lexes a shell command and replaces known variables (`$NAME` and `${NAME}`) in every segment after their lasting
@@ -878,7 +909,17 @@ export const planOutput = (command, output) => {
   return { language, shapes, counted, columns, grepped, context, prefixes: GREP_PREFIXES.filter(prefix => prefixes.has(prefix)) }
 }
 
-/** Whether what a pipeline's last stage prints is in the block: not for a silent program, nor for one whose output a file takes. */
+/**
+ * Whether what a pipeline's last stage prints is in the block.
+ *
+ * Called by {@link planOutput} and {@link readsApart}, so both count the same programs as printing.
+ *
+ * @param seg - The stage's segment from {@link readSegments}.
+ * @param program - The program it runs, from `programOf`.
+ * @returns false for a program that prints nothing on success, and for one whose output a file takes, else true
+ * @example
+ * printsOutput(lex('cat a.md > b.md')[0], { name: 'cat', args: ['a.md'] }) // => false
+ */
 const printsOutput = (seg, program) => !SILENT.has(program.name) && seg.isSaved !== true
 
 /**
