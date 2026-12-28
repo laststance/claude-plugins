@@ -37,6 +37,10 @@ Add a line here in the same pull request that bumps a version in `plugin.json`.
 
 - **0.1.0** (2026-11-22): feat: add open-in-editor mod and laststance plugin marketplace
 
+## open-repo
+
+- **0.1.0** (2026-12-28): Add the open-repo mod: `/repo` opens the session's GitHub repository in your default browser and leaves nothing in the conversation (#83)
+
 ## purge-useless-tests
 
 - **0.1.4** (2026-12-05): purge-useless-tests 0.1.4: default model perplexity/pplx-decider-v1.3 (#11)

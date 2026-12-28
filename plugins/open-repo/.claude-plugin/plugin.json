@@ -1,0 +1,10 @@
+{
+  "name": "open-repo",
+  "version": "0.1.0",
+  "description": "/repo opens the session's GitHub repository in your default browser (macOS)",
+  "author": { "name": "Laststance.io", "url": "https://github.com/laststance" },
+  "homepage": "https://github.com/laststance/claude-plugins/tree/main/plugins/open-repo",
+  "repository": "https://github.com/laststance/claude-plugins",
+  "license": "MIT",
+  "keywords": ["claude-code-mod", "github", "repository", "browser"]
+}
