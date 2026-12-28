@@ -135,7 +135,7 @@ const colouredRows = new Map<string, true>()
 // isTooTallToRedraw): the block stays as Claude Code drew it while expanded
 const keptAsDrawn = new Map<string, true>()
 // standalone Command rows and MCP rows Claude Code drew on the main screen because their colours were not back (the wait
-// ran out, or a resumed call), by call: once the colours are back, such a row is drawn in colour only if the screen can
+// ran out) or before this mod was loaded (a resumed call), by call: once the colours are back, such a row is drawn in colour only if the screen can
 // redraw it whole
 const drawnPlain = new Map<string, true>()
 // standalone Command rows and MCP rows Claude Code drew that the main screen could not redraw whole once their colours were
@@ -1514,6 +1514,9 @@ export const register: Register = (on, userOptions) => {
     if (payload !== null && row !== null && resumedCalls.has(row)) {
       // a resumed call's row was painted by Claude Code before this mod was loaded: its colours are started, never waited for
       if (done === undefined) void highlight($, payload)
+      // until it is first coloured, its Command row counts as drawn plain, even when the colours warmColours started are back
+      // by its first drawing: it is coloured only if the main screen can redraw it whole
+      if (command !== null && isMainScreen(e) && !colouredRows.has(row)) remember(drawnPlain, row, true, MAX_CALLS)
     } else if (payload !== null && (done === undefined || done === 'pending')) {
       // any other row waits for colours still to come, a grouped one too: Claude Code would paint a plain row first, and
       // the main screen cannot repaint the rows of it that scroll off

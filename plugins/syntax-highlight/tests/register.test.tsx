@@ -1951,6 +1951,63 @@ test('a resumed call\'s row is not waited for', async ($, on) => {
   await row.unmount()
 })
 
+// Value: protects=a resumed 40-line Command row on an 80×24 main screen stays as Claude Code drew it before the mod was loaded, even when the session start had its colours back before its first drawing, while a resumed one-line row is coloured;
+//   fails_when=the tall row is drawn in colour at its first ask, so the rows of Claude Code's drawing that scrolled off stay plain above the new one; no_claim=the kit's worker stands in for node, and the kit draws no scrolling
+test('a resumed Command row taller than the main screen stays as Claude Code drew it when its colours are back before its first drawing', async ($, on) => {
+  // Arrange: a resumed conversation holding a 40-line and a one-line Bash call, whose commands the session start colours
+  // before either row is drawn on an 80×24 main screen
+  const tallCommand = Array.from({ length: 40 }, (_, n) => `echo step ${n}`).join('\n')
+  let redrawsAsked = 0
+  let onBothKept: () => void = () => {}
+  const bothKept = new Promise<void>(resolve => (onBothKept = resolve))
+  const conversation: SessionMessage[] = [
+    {
+      role: 'assistant',
+      text: '',
+      toolUses: [
+        { tool_use_id: 'call-resumed-tall', tool: 'Bash', input: { command: tallCommand }, result: { stdout: 'done\n', stderr: '', interrupted: false, isImage: false }, text: 'done\n' },
+        { tool_use_id: 'call-resumed-short', tool: 'Bash', input: { command: 'echo short' }, result: { stdout: 'short\n', stderr: '', interrupted: false, isImage: false }, text: 'short\n' },
+      ],
+    },
+  ]
+  on('ui.render', ($, e) => {
+    const { Text } = $.ui.resolve(e)
+
+    return <Text>{CLAUDE_CODE_DRAWS}</Text>
+  })
+  on('process.run', (_, e) => {
+    const asked = JSON.parse(String(e.init?.stdin ?? '{}')) as Record<string, unknown>
+    const lines = String(asked.command ?? '').split('\n').map(t => (t === '' ? [] : [{ t, fg: '#ff0000', b: false, i: false, u: false }]))
+
+    return { value: { exitCode: 0, stdout: JSON.stringify({ editor: 'test', theme: 'test', lines }), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  on('ui.invalidate', (_, e, next) => {
+    redrawsAsked += 1
+    // one redraw per command whose colours are kept; the plain outputs have nothing to colour
+    if (redrawsAsked === 2) onBothKept()
+
+    return next(e)
+  })
+  on('session.messages', () => ({ value: conversation }))
+  on('tool.register', (_, e) => ({ value: { tool: e.name } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: '/Users/me/project', surface: 'terminal', isInteractive: true })
+  await bothKept
+  const mainScreen = { columns: 80, rows: 24, isFullscreen: false }
+
+  // Act
+  const tallRow = await $.ui.mount({ ...commandRow('call-resumed-tall', tallCommand), viewport: mainScreen })
+  const shortRow = await $.ui.mount({ ...commandRow('call-resumed-short', 'echo short'), viewport: mainScreen })
+  const tallInFullscreen = await $.ui.mount({ ...commandRow('call-resumed-tall', tallCommand), viewport: { ...mainScreen, isFullscreen: true } })
+
+  // Assert: the tall row is Claude Code's on the main screen though its colours were back (fullscreen draws them at once,
+  // since a resumed row is not waited for), and the short row is coloured
+  expect((await textsOf(tallRow)).map(t => t.text)).toEqual([CLAUDE_CODE_DRAWS])
+  expect(await textsOf(tallInFullscreen)).toContainEqual({ text: 'echo step 39', color: COMMAND_RED })
+  expect(await textsOf(shortRow)).toContainEqual({ text: 'echo short', color: COMMAND_RED })
+  for (const handle of [tallInFullscreen, shortRow, tallRow]) await handle.unmount()
+})
+
 // Value: protects=the dot of a standalone and of a grouped row follows the call's result and its errors, not isRunning; fails_when=a call with no result has a green dot;
 //   no_claim=the theme's actual colours (the kit hands the colour names through)
 test('the dot is dim until the call has a result, then green, and red for an error or an interrupt', async ($, on) => {
