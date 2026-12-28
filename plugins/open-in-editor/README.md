@@ -25,15 +25,15 @@ From a shell:
 claude plugin install open-in-editor --marketplace laststance/claude-plugins
 ```
 
-Requires Claude Code 2.1.287 or later (tested with 2.1.330).
+Requires Claude Code 2.1.287 or later (tested with 2.1.358).
 
 ## How it works
 
 - Each command runs `open -a "<App>" <project root>`, so the editor's own CLI (`code`, `cursor`, `zed`, ...) does **not** need to be on your `PATH`. The app is found wherever macOS finds it, `/Applications` and `~/Applications` (JetBrains Toolbox) included.
 - The project root is the folder the session started in, or where `/cd` or a worktree move took it.
 - The commands run at once even while Claude is in the middle of a turn.
-- The output line (`Opened /path in Zed`) is for you only and is never sent to the model.
-- When the app is not installed or fails to launch, a toast shows the reason, such as `Unable to find application named 'PhpStorm'`.
+- Claude never sees the commands. They add no tool and no skill, and leave no row in the conversation, so no later request holds the command or the path.
+- A toast tells you what happened: `Opened /path in Zed`, or why the app did not open, such as `Unable to find application named 'PhpStorm'`.
 
 ## Development
 
