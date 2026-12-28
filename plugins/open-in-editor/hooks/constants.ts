@@ -28,3 +28,6 @@ export const EDITORS: readonly Editor[] = [
 
 /** How long `open -a` may take before the launch counts as failed. */
 export const OPEN_TIMEOUT_MS = 15_000
+
+/** How long a failure toast stays; its reason takes longer to read than the default 4 seconds give. */
+export const FAILURE_TOAST_MS = 10_000
