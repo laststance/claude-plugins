@@ -6,6 +6,7 @@ Add a line here in the same pull request that bumps a version in `plugin.json`.
 
 ## always-expand
 
+- **0.1.5** (2026-12-28): Claude no longer sees `/expand` or its answer, which is now a line in the transcript (#86)
 - **0.1.4** (2026-12-16): always-expand 0.1.4: installing the mod turns always-expanded rows on in the first interactive session (#56)
 - **0.1.3** (2026-12-03): always-expand 0.1.3: /expand and turning the mod off say when Verbose output could not be folded (#42)
 - **0.1.2** (2026-12-03): always-expand 0.1.2: sessions acting at the same moment keep each other's record (#35)
@@ -64,10 +65,12 @@ Add a line here in the same pull request that bumps a version in `plugin.json`.
 
 ## show-system-prompt
 
+- **0.1.1** (2026-12-28): Claude no longer sees `/show-system-prompt` when a pane shows the prompt, and the pane also says why the prompt cannot be shown (#86)
 - **0.1.0** (2026-12-24): Add the show-system-prompt mod (#65)
 
 ## swarm-agy
 
+- **0.1.2** (2026-12-28): Claude no longer sees `/swarm-agy status` and what the command answers. It still sees `/swarm-agy stop` when that ended a worker or dropped a report (#86)
 - **0.1.1** (2026-12-24): The worker rows also show under a status line of your own that has colours (#72)
 - **0.1.0** (2026-12-24): Add the swarm-agy mod (#70)
 

@@ -20,6 +20,8 @@ function world(on: On, script: Script) {
     clock,
     /** The messages Claude got, in order. */
     delivered: [] as string[],
+    /** The transcript lines the person reads. */
+    lines: [] as string[],
     /** Every message a worker got. */
     prompts: [] as string[],
     tools: [] as string[],
@@ -137,7 +139,10 @@ function world(on: On, script: Script) {
     if (args[0] === 'merge-base') return answer('', seen.isMerged ? 0 : 1)
     return answer('')
   })
-  on('ui.log', () => ({ value: undefined }))
+  on('ui.log', (_, e) => {
+    seen.lines.push(e.text)
+    return { value: undefined }
+  })
   on('state.get', (_, e) => ({ value: { value: state.get(e.key) as never, version: 1 } }))
   on('state.set', (_, e) => {
     state.set(e.key, e.value)
@@ -210,10 +215,39 @@ describe('/swarm-agy', () => {
 
     // Assert
     expect(seen.closed).toBe(0)
-    expect(answer.text?.startsWith('Could not hand the task to Claude: ')).toBe(true)
+    expect(seen.lines.at(-1)?.startsWith('Could not hand the task to Claude: ')).toBe(true)
+    expect(answer.text).toBeUndefined()
   })
 
-  test('/swarm-agy stop ends the workers and says how many', async ($, on) => {
+  test('/swarm-agy status tells the person, and leaves nothing for Claude to read', async ($, on) => {
+    // Arrange
+    const { seen } = world(on, () => ({ text: 'ok' }))
+    await start($)
+
+    // Act
+    const answer = await type($, 'status')
+
+    // Assert
+    expect(seen.lines).toEqual(['swarm-agy is on. No workers. Type /swarm-agy <task> to start some.'])
+    // Either one would put `/swarm-agy status` in the next request
+    expect(answer.text).toBeUndefined()
+    expect(answer.context).toBeUndefined()
+  })
+
+  test('/swarm-agy stop with nothing to stop tells the person, and leaves nothing for Claude to read', async ($, on) => {
+    // Arrange
+    const { seen } = world(on, () => ({ text: 'ok' }))
+    await start($)
+
+    // Act
+    const answer = await type($, 'stop')
+
+    // Assert
+    expect(seen.lines).toEqual(['Stopped 0 worker(s), dropped 0 report(s).'])
+    expect(answer.text).toBeUndefined()
+  })
+
+  test('/swarm-agy stop ends the workers, says how many, and stays in the conversation so that Claude waits for none', async ($, on) => {
     // Arrange
     const { seen } = world(on, () => ({ never: true }))
     await start($)
@@ -549,10 +583,10 @@ describe('a worktree that is there already', () => {
     await start($)
 
     // Act
-    const answer = await type($, 'status')
+    await type($, 'status')
 
     // Assert
-    expect(answer.text?.split('\n').at(-1)).toBe('worktree of no worker here: /work/app/.claude/worktrees/swarm-agy-fixer (swarm-agy/fixer, 1 uncommitted file(s))')
+    expect(seen.lines.at(-1)).toBe('worktree of no worker here: /work/app/.claude/worktrees/swarm-agy-fixer (swarm-agy/fixer, 1 uncommitted file(s))')
   })
 
   test('a new worker never takes it over, since another session may have a worker in it', async ($, on) => {

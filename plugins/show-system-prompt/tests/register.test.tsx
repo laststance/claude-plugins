@@ -93,8 +93,9 @@ describe('register', () => {
       expect(openedPanes).toEqual([
         { id: 'show-system-prompt', title: 'System prompt', placement: 'full', focus: true, closeOnEscape: true },
       ])
-      expect(result.text).toBe('Opened the system prompt')
-      expect(result.isTextDisplayOnly).toBe(true)
+      // Either one would put `/show-system-prompt` in the next request
+      expect(result.text).toBeUndefined()
+      expect(result.context).toBeUndefined()
     },
   )
 
@@ -132,22 +133,32 @@ describe('register', () => {
     expect((await pane.find({ type: 'Text' }))?.text).toBe('Be thorough.')
   })
 
-  test('a system prompt that cannot be composed says why and opens no pane', async ($, on) => {
+  test('a system prompt that cannot be composed: the pane says why', async ($, on) => {
     // Arrange
     // No hook answers prompt.compose here, so the mod's call rejects with the engine's reason
-    const openedPanes: unknown[] = []
-    on('ui.open', (_, e) => {
-      openedPanes.push(e)
-      return { value: { isPlaced: true } }
-    })
+    on('ui.open', () => ({ value: { isPlaced: true } }))
+
+    // Act
+    const result = await $.command.run(TYPED_COMMAND)
+    const pane = await $.ui.mount(PANE)
+
+    // Assert
+    expect((await pane.find({ type: 'Text' }))?.text).toBe(
+      'Could not show the system prompt: no implementation for prompt.compose',
+    )
+    expect(result.text).toBeUndefined()
+  })
+
+  test('a system prompt that cannot be composed under claude -p: the answer says why', async ($, on) => {
+    // Arrange
+    // No hook answers prompt.compose here, so the mod's call rejects with the engine's reason
+    on('ui.open', () => ({ value: { isPlaced: false, reason: 'no-surface: nothing draws this session' } }))
 
     // Act
     const result = await $.command.run(TYPED_COMMAND)
 
     // Assert
     expect(result.text).toBe('Could not show the system prompt: no implementation for prompt.compose')
-    expect(result.isTextDisplayOnly).toBe(true)
-    expect(openedPanes).toEqual([])
   })
 
   test('a color code in the system prompt does not blank the pane', async ($, on) => {
