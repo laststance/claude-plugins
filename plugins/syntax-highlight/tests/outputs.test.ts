@@ -819,6 +819,26 @@ describe('variables, Markdown by its text and grep context rows', () => {
     expect(beforePlan.language).toBeNull()
   })
 
+  // Value: protects=a command whose variables each repeat the one before ten times (eight times over, 10^9 characters) is planned at once and names no file, while a long path still does;
+  //   fails_when=the values are written out in full, which holds up the session or runs out of memory; no_claim=timing on a slower machine than the one that ran it
+  test('variables that multiply each other are not written out: the command is planned at once', () => {
+    // Arrange
+    const names = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I']
+    const multiplying = `A=aaaaaaaaaa;${names.slice(1).map((name, index) => `${name}=${`$${names[index]}`.repeat(10)}`).join(';')};cat "$I"`
+    const longPath = `F=${'folder/'.repeat(100)}guide.md; cat "$F"`
+
+    // Act
+    const startedAt = performance.now()
+    const multiplyingPlan = planOutput(multiplying, 'hello')
+    const elapsedMs = performance.now() - startedAt
+    const longPathPlan = planOutput(longPath, 'hello')
+
+    // Assert
+    expect(multiplyingPlan.language).toBeNull()
+    expect(elapsedMs).toBeLessThan(200)
+    expect(longPathPlan.language).toBe('md')
+  })
+
   test('a variable inside single quotes or after a backslash is left as written', () => {
     // Arrange
     const output = 'hello'

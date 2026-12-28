@@ -182,6 +182,12 @@ const DECLARE_BUILTINS = new Set(['export', 'local', 'readonly', 'declare', 'typ
 const APPEND_ASSIGN = /^([A-Za-z_][A-Za-z0-9_]*)\+=/
 
 /**
+ * How long a word may grow by the variables put into it. The longest path a system takes is 4,096 characters (Linux), and
+ * without a bound `B=$A$A…;C=$B$B…` grows tenfold with each assignment.
+ */
+const MAX_EXPANDED_WORD = 4096
+
+/**
  * Whether a character can open a shell variable name (`[A-Za-z_]`). Called by {@link expandWordParts} and
  * {@link isNameChar} when scanning `$NAME` and `${NAME}` references.
  *
@@ -241,7 +247,9 @@ const lastingAssignmentsOf = segment => {
  * parameter forms (`${NAME:-x}`, `${NAME%x}`) and literal characters untouched.
  *
  * Characters inserted from a variable's value are marked literal in the returned array so a later check never treats a
- * `$` or backtick inside an already-known value as unexpanded syntax. Called by {@link readSegments}.
+ * `$` or backtick inside an already-known value as unexpanded syntax. A value that would take the word past
+ * {@link MAX_EXPANDED_WORD} is not put in: its reference stays as written, so a variable built from it is not known either.
+ * Called by {@link readSegments}.
  *
  * @param text - The word's characters.
  * @param literalFlags - Parallel array from {@link lex} marking quoted or escaped characters.
@@ -270,8 +278,8 @@ const expandWordParts = (text, literalFlags, known) => {
           while (end < text.length && !literalFlags[end] && isNameChar(text[end])) end++
           if (text[end] === '}' && !literalFlags[end]) {
             const name = text.slice(index + 2, end)
-            if (known.has(name)) {
-              const replacement = known.get(name)
+            const replacement = known.get(name)
+            if (replacement !== undefined && result.length + replacement.length <= MAX_EXPANDED_WORD) {
               result += replacement
               // mark inserted characters literal so their own `$` or backticks are never re-expanded
               for (let pos = 0; pos < replacement.length; pos++) resultLiteral.push(true)
@@ -286,8 +294,8 @@ const expandWordParts = (text, literalFlags, known) => {
         let end = index + 2
         while (end < text.length && !literalFlags[end] && isNameChar(text[end])) end++
         const name = text.slice(index + 1, end)
-        if (known.has(name)) {
-          const replacement = known.get(name)
+        const replacement = known.get(name)
+        if (replacement !== undefined && result.length + replacement.length <= MAX_EXPANDED_WORD) {
           result += replacement
           // mark inserted characters literal so their own `$` or backticks are never re-expanded
           for (let pos = 0; pos < replacement.length; pos++) resultLiteral.push(true)
@@ -295,7 +303,7 @@ const expandWordParts = (text, literalFlags, known) => {
           index = end
           continue
         }
-        // leave an unknown `$NAME` verbatim and advance past its whole name
+        // leave an unknown `$NAME`, or one whose value is too long, verbatim and advance past its whole name
         result += text.slice(index, end)
         for (let pos = index; pos < end; pos++) resultLiteral.push(literalFlags[pos])
         index = end

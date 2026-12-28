@@ -135,8 +135,8 @@ const colouredRows = new Map<string, true>()
 // isTooTallToRedraw): the block stays as Claude Code drew it while expanded
 const keptAsDrawn = new Map<string, true>()
 // standalone Command rows and MCP rows Claude Code drew on the main screen because their colours were not back (the wait
-// ran out) or before this mod was loaded (a resumed call), by call: once the colours are back, such a row is drawn in colour only if the screen can
-// redraw it whole
+// ran out) or before this mod was loaded (a resumed call), by call: once the colours are back, such a row is drawn in
+// colour only if the screen can redraw it whole
 const drawnPlain = new Map<string, true>()
 // standalone Command rows and MCP rows Claude Code drew that the main screen could not redraw whole once their colours were
 // back (see isCommandTooTallToRedraw and isMcpRowTooTallToRedraw), by call: each stays as Claude Code drew it there for good

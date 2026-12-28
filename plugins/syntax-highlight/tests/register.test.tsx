@@ -1998,7 +1998,7 @@ test('a resumed Command row taller than the main screen stays as Claude Code dre
   // Act
   const tallRow = await $.ui.mount({ ...commandRow('call-resumed-tall', tallCommand), viewport: mainScreen })
   const shortRow = await $.ui.mount({ ...commandRow('call-resumed-short', 'echo short'), viewport: mainScreen })
-  const tallInFullscreen = await $.ui.mount({ ...commandRow('call-resumed-tall', tallCommand), viewport: { ...mainScreen, isFullscreen: true } })
+  const tallInFullscreen = await $.ui.mount({ ...commandRow('call-resumed-tall', tallCommand), requestId: 'call-resumed-tall-fullscreen', viewport: { ...mainScreen, isFullscreen: true } })
 
   // Assert: the tall row is Claude Code's on the main screen though its colours were back (fullscreen draws them at once,
   // since a resumed row is not waited for), and the short row is coloured

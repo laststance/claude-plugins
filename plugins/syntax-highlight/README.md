@@ -20,7 +20,7 @@ From a shell:
 claude plugin install syntax-highlight --marketplace laststance/claude-plugins
 ```
 
-Requires `node` on the PATH and Claude Code 2.1.330 or later (tested with 2.1.330, 2.1.332 and 2.1.335; the Command row and the MCP rows of 0.1.5 were checked on 2.1.350). Without `node` nothing can be coloured, and the mod says so once, in a toast.
+Requires `node` on the PATH and Claude Code 2.1.330 or later (tested with 2.1.330, 2.1.332 and 2.1.335; the Command row and the MCP rows of 0.1.5 were checked on 2.1.350 and 2.1.358). Without `node` nothing can be coloured, and the mod says so once, in a toast.
 
 **Coming from syntax-cmd?** Uninstall it (`claude plugin uninstall syntax-cmd@claude-syntax-cmd`): both mods redraw the same rows. Your edited `~/.claude/syntax-cmd/runners.json` is not read any more; copy it to `~/.claude/syntax-highlight/runners.json`.
 
