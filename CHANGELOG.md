@@ -81,7 +81,7 @@ Add a line here in the same pull request that bumps a version in `plugin.json`.
 
 ## tool-description-graph
 
-- **0.3.1** (2026-12-28): Two runs in the same second each keep their own files, and the raw log of a run that was killed is deleted by the next run (#63)
+- **0.3.1** (2026-12-28): Two runs in the same second each keep their own files, and the raw log of a run that was killed is deleted by the next run (#79)
 - **0.3.0** (2026-12-25): tool-description-graph 0.3.0: Table view sorts by any column, largest or smallest first (#73)
 - **0.2.1** (2026-12-24): tool-description-graph 0.2.1: a capture stops, and no longer presses Enter, when Claude Code opens a menu after the prompt was typed (#67)
 - **0.2.0** (2026-12-24): tool-description-graph 0.2.0: show how much each plugin adds to the request (#64)
