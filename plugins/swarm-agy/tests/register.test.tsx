@@ -16,12 +16,13 @@ type Script = (message: string, turn: number) => { text?: string; asks?: { title
 function world(on: On, script: Script) {
   const clock = mock.clock(on)
   const state = new Map<string, unknown>()
+  /** The transcript lines the person reads. */
+  const lines: string[] = []
   const seen = {
     clock,
     /** The messages Claude got, in order. */
     delivered: [] as string[],
-    /** The transcript lines the person reads. */
-    lines: [] as string[],
+    lines,
     /** Every message a worker got. */
     prompts: [] as string[],
     tools: [] as string[],

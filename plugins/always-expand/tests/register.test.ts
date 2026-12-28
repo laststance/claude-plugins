@@ -134,8 +134,8 @@ describe('register', () => {
   test('/expand turns always-expanded rows on when Verbose output is off', async ($, on) => {
     // Arrange
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
     mock.clock(on)
@@ -182,8 +182,8 @@ describe('register', () => {
   test('/expand folds rows again when Verbose output is on', async ($, on) => {
     // Arrange
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
     mock.clock(on)
@@ -229,8 +229,8 @@ describe('register', () => {
   test('a refused change says why instead of failing silently', async ($, on) => {
     // Arrange
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
     mock.clock(on)
@@ -1242,8 +1242,8 @@ describe('register', () => {
   test('/expand says so when another mod keeps rows folded, and leaves nothing to undo', async ($, on) => {
     // Arrange
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
     mock.clock(on)
@@ -1294,8 +1294,8 @@ describe('register', () => {
   test('/expand says so when another mod keeps rows unfolded, and turning the mod off still tries to fold them', async ($, on) => {
     // Arrange
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
     mock.clock(on)
@@ -1570,8 +1570,8 @@ describe('register', () => {
   test('/expand folds rows even when the store cannot be read', async ($, on) => {
     // Arrange
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
     mock.clock(on)
@@ -1669,8 +1669,8 @@ describe('register', () => {
   test('/expand unfolds rows in this session even when the person had turned Verbose output on in another one', async ($, on) => {
     // Arrange
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
     mock.clock(on)
@@ -1824,8 +1824,8 @@ describe('register', () => {
   test('/expand that folds the rows says so even when its record cannot be deleted', async ($, on) => {
     // Arrange
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
     mock.clock(on)
@@ -1881,8 +1881,8 @@ describe('register', () => {
   test('/expand says it could not turn rows on, and changes nothing, when the store cannot be written', async ($, on) => {
     // Arrange
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
     mock.clock(on)
@@ -1932,8 +1932,8 @@ describe('register', () => {
   test('/expand whose change fails says why, and leaves nothing for turning the mod off to undo', async ($, on) => {
     // Arrange
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
     mock.clock(on)
@@ -2424,8 +2424,8 @@ describe('register', () => {
     mock.clock(on)
     mock.store(on)
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
     // What settings.json holds, and what this session draws by: its own copy, read as it starts
@@ -2480,8 +2480,8 @@ describe('register', () => {
     mock.clock(on)
     mock.store(on)
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
     // What settings.json holds, and what this session draws by: its own copy, read as it starts
@@ -2536,8 +2536,8 @@ describe('register', () => {
   test('/expand that gives the person\'s Verbose output back says it is on, though the store cannot be written', async ($, on) => {
     // Arrange
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
     mock.clock(on, { now: 1_764_590_400_000 })
@@ -2694,8 +2694,8 @@ describe('register', () => {
     // /expand folded the rows a minute ago, in an earlier session
     const store = mockSharedStore(on, { foldedAt: 1_764_590_340_000 })
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
     // What settings.json holds, and what this session draws by: its own copy, read as it starts
@@ -2809,8 +2809,8 @@ describe('register', () => {
     mock.clock(on)
     mock.store(on)
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
     // What settings.json holds, and what this session draws by: its own copy, read as it starts
@@ -2920,8 +2920,8 @@ describe('register', () => {
   test('a refused /expand keeps the record that another session saved while it was refused', async ($, on) => {
     // Arrange
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
     mock.clock(on)
@@ -3126,8 +3126,8 @@ describe('register', () => {
   test('/expand records again, and goes on, when another session saved the record while it was reading', async ($, on) => {
     // Arrange
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
     mock.clock(on)
@@ -3184,8 +3184,8 @@ describe('register', () => {
   test('/expand says so, and changes nothing, when other sessions keep saving the record before it can', async ($, on) => {
     // Arrange
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
     mock.clock(on)
@@ -3239,8 +3239,8 @@ describe('register', () => {
   test('/expand turns rows on over the record of another /expand even when the store cannot be written', async ($, on) => {
     // Arrange
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
     mock.clock(on)
@@ -3675,8 +3675,8 @@ describe('register', () => {
     const clock = mock.clock(on, { now: 1_764_590_400_000 })
     const store = mockSharedStore(on)
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
     // What settings.json holds, and what this session draws by: its own copy, read as it starts
@@ -3791,8 +3791,8 @@ describe('register', () => {
     const clock = mock.clock(on, { now: 1_764_590_400_000 })
     const store = mockSharedStore(on)
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
     // What settings.json holds, and what this session draws by: its own copy, read as it starts
@@ -3856,8 +3856,8 @@ describe('register', () => {
   test('/expand records what turning the mod off has to undo even when the store cannot be read, as long as it can be written', async ($, on) => {
     // Arrange
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
     mock.clock(on)
@@ -3907,8 +3907,8 @@ describe('register', () => {
   test('a refused /expand takes back the record it made even when the store cannot be read, as long as it can be written', async ($, on) => {
     // Arrange
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
     mock.clock(on)
@@ -3952,8 +3952,8 @@ describe('register', () => {
   test('/expand names the reason the store gives when it cannot save the record', async ($, on) => {
     // Arrange
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
     mock.clock(on)
@@ -4002,8 +4002,8 @@ describe('register', () => {
   test('/expand names the reason when it cannot read the Verbose output row', async ($, on) => {
     // Arrange
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
     mock.clock(on)
@@ -4029,8 +4029,8 @@ describe('register', () => {
   test('/expand goes on when the saved setting cannot be read, as it does when the store cannot be read', async ($, on) => {
     // Arrange
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
     mock.clock(on)
@@ -4081,8 +4081,8 @@ describe('register', () => {
   test('/expand says the fold was not saved, and keeps the record turning the mod off undoes, when Claude Code cannot write settings.json', async ($, on) => {
     // Arrange
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
     const clock = mock.clock(on, { now: 1_764_590_400_000 })
@@ -4122,8 +4122,8 @@ describe('register', () => {
     const clock = mock.clock(on, { now: 1_764_590_400_000 })
     const store = mockSharedStore(on)
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
     const setting = mockVerboseSetting(on, { isSaved: false, isRow: false })
@@ -4171,8 +4171,8 @@ describe('register', () => {
   test('/expand folding the person\'s own Verbose output says the fold was not saved, and records no fold', async ($, on) => {
     // Arrange
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
     const clock = mock.clock(on, { now: 1_764_590_400_000 })
@@ -4204,8 +4204,8 @@ describe('register', () => {
   test('/expand records its fold once the saved setting reads back as off a few polls after Claude Code answered', async ($, on) => {
     // Arrange
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
     const clock = mock.clock(on, { now: 1_764_590_400_000 })
@@ -4273,8 +4273,8 @@ describe('register', () => {
     mock.clock(on)
     const store = mockSharedStore(on)
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
     const setting = mockVerboseSetting(on, { isSaved: false, isRow: false })
@@ -4305,8 +4305,8 @@ describe('register', () => {
     const store = mockSharedStore(on)
     store.isBroken = true
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
     const setting = mockVerboseSetting(on, { isSaved: false, isRow: false })
@@ -4326,8 +4326,8 @@ describe('register', () => {
     const store = mockSharedStore(on)
     store.isBroken = true
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
     on('session.start', (_, e) => ({ cwd: e.cwd }))
@@ -4363,8 +4363,8 @@ describe('register', () => {
   test('/expand folding rows that another session folded saves a new fold record without the mark of the person\'s own', async ($, on) => {
     // Arrange
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
     mock.clock(on, { now: 1_764_590_400_000 })
@@ -4389,8 +4389,8 @@ describe('register', () => {
   test('/expand folding the Verbose output that the person turned on earlier saves a fold record marked as the person\'s own', async ($, on) => {
     // Arrange
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
     mock.clock(on, { now: 1_764_590_400_000 })
@@ -4416,8 +4416,8 @@ describe('register', () => {
   test('a refused /expand puts back the fold record it replaced', async ($, on) => {
     // Arrange
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
     mock.clock(on, { now: 1_764_590_400_000 })
@@ -4442,8 +4442,8 @@ describe('register', () => {
   test('a refused /expand over a fold record of the person\'s own Verbose output records nothing', async ($, on) => {
     // Arrange
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
     mock.clock(on, { now: 1_764_590_400_000 })
@@ -4470,8 +4470,8 @@ describe('register', () => {
   test('a refused /expand puts back the record of the person\'s own Verbose output being on', async ($, on) => {
     // Arrange
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
     mock.clock(on, { now: 1_764_590_400_000 })
@@ -4659,8 +4659,8 @@ describe('register', () => {
   test('/expand giving the person\'s Verbose output back keeps the record that another session saved meanwhile', async ($, on) => {
     // Arrange
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
     mock.clock(on, { now: 1_764_590_400_000 })
@@ -4689,8 +4689,8 @@ describe('register', () => {
   test('a refused /expand leaves the record that another session saved while it was refused, over the fold record it replaced', async ($, on) => {
     // Arrange
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
     mock.clock(on, { now: 1_764_590_400_000 })
@@ -4719,8 +4719,8 @@ describe('register', () => {
   test('a refused /expand still says why when the store cannot take back the record it made', async ($, on) => {
     // Arrange
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
     mock.clock(on)
@@ -4788,8 +4788,8 @@ describe('register', () => {
   test('/expand still says the fold was not saved when the clock cannot sleep', async ($, on) => {
     // Arrange
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
     on('clock.now', () => ({ value: 1_764_590_400_000 }))
@@ -4827,8 +4827,8 @@ describe('register', () => {
     // The store file is quoted in its own parse error, with a newline and an escape code in it
     on('store.get', () => ({ deny: `bad\nline\u001b[31m${'x'.repeat(400)}` }))
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
     mockVerboseSetting(on, { isSaved: true, isRow: true })
@@ -4886,8 +4886,8 @@ describe('register', () => {
     const store = mockSharedStore(on)
     const setting = mockVerboseSetting(on, { isSaved: false, isRow: false })
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
 
@@ -4908,8 +4908,8 @@ describe('register', () => {
     const store = mockSharedStore(on)
     const setting = mockVerboseSetting(on, { isSaved: false, isRow: false })
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
 
@@ -4928,8 +4928,8 @@ describe('register', () => {
     const store = mockSharedStore(on, { foldedAt: 1_764_590_340_000 })
     const setting = mockVerboseSetting(on, { isSaved: false, isRow: false })
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
 
@@ -4952,8 +4952,8 @@ describe('register', () => {
       configWriteCount += 1
     }
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
 
@@ -4989,8 +4989,8 @@ describe('register', () => {
     const setting = mockVerboseSetting(on, { isSaved: false, isRow: false })
     setting.refusal = 'set by your organization'
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
 
@@ -5042,8 +5042,8 @@ describe('register', () => {
       row = saved
       return { value: e.value }
     })
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
 
@@ -5064,8 +5064,8 @@ describe('register', () => {
     store.isReadBroken = true
     const setting = mockVerboseSetting(on, { isSaved: false, isRow: false })
     const transcriptLines: string[] = []
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
 
@@ -5092,8 +5092,8 @@ describe('register', () => {
       configWrites.push(e.value)
       return { value: e.value }
     })
-    on('ui.log', (_, e) => {
-      transcriptLines.push(e.text)
+    on('ui.log', (_, event) => {
+      transcriptLines.push(event.text)
       return { value: undefined }
     })
 
