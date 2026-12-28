@@ -11,6 +11,7 @@ import argparse
 import codecs
 import datetime
 import fcntl
+import itertools
 import json
 import os
 import pty
@@ -19,6 +20,7 @@ import select
 import shutil
 import signal
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -35,6 +37,13 @@ PROXY_SOURCE = "https://gist.github.com/mattpocock/5b3d76ea21f5f698aefded47a9cea
 DEFAULT_OUT = CONFIG_DIR / "tool-description-graph"
 TEMPLATE = Path(__file__).resolve().parent.parent / "templates/graph.html"
 PROMPT = "Reply with exactly: ok"
+FOLDER_PREFIX = "tool-description-graph-"
+# A capture's temporary folder: the prefix and the eight characters `tempfile.mkdtemp` adds.
+CAPTURE_FOLDER = re.compile(rf"{re.escape(FOLDER_PREFIX)}[a-z0-9_]{{8}}")
+# Held locked in that folder for as long as its capture runs; the system lets go of it however the capture ends.
+LOCK_NAME = "lock"
+# 0.3.0 and older left no lock. No capture runs this long, so an older folder of theirs is a leftover.
+UNLOCKED_LEFTOVER_SECONDS = 24 * 60 * 60
 # Managed settings on macOS and on Linux.
 MANAGED_SETTINGS = (
     Path("/Library/Application Support/ClaudeCode/managed-settings.json"),
@@ -365,6 +374,41 @@ def stop_at_open_menu(drawn):
         )
 
 
+def lock_folder(folder):
+    """Mark `folder` as in use and return the open lock file. `capture` holds it until it ends.
+
+    The file gets its name once it is locked, so `delete_leftover_folders` of
+    another run never finds it unlocked while this capture runs.
+    """
+    unnamed = folder / f"{LOCK_NAME}.new"
+    lock = unnamed.open("w")
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    unnamed.rename(folder / LOCK_NAME)
+    return lock
+
+
+def delete_leftover_folders():
+    """Delete the folders of captures that were killed. `main` calls it first in every run.
+
+    SIGKILL skips the cleanup of `capture`, and the raw log it leaves holds
+    CLAUDE.md. Only this user's folders with the name and the files of a capture
+    count, and one whose lock is still held belongs to a capture that runs.
+    """
+    for folder in Path(tempfile.gettempdir()).glob(f"{FOLDER_PREFIX}*"):
+        try:
+            found = folder.lstat()
+            if not (CAPTURE_FOLDER.fullmatch(folder.name) and stat.S_ISDIR(found.st_mode) and found.st_uid == os.getuid()):
+                continue
+            if (folder / LOCK_NAME).is_file():
+                with (folder / LOCK_NAME).open() as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)  # raises OSError while its capture runs
+                    shutil.rmtree(folder, ignore_errors=True)
+            elif (folder / "proxy.mjs").is_file() and time.time() - found.st_mtime > UNLOCKED_LEFTOVER_SECONDS:
+                shutil.rmtree(folder, ignore_errors=True)
+        except OSError:  # in use, or another run deleted it first
+            continue
+
+
 def start_proxy(proxy, folder):
     """Run a private copy of agent-proxy on a free port and return (process, port).
 
@@ -438,10 +482,11 @@ def capture(proxy, model, wait):
     # Python skips `finally` on these signals, and the raw log would stay on disk.
     for number in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(number, lambda received, _frame: sys.exit(128 + received))
-    folder = Path(tempfile.mkdtemp(prefix="tool-description-graph-"))  # mode 0700: the raw log holds CLAUDE.md
+    folder = Path(tempfile.mkdtemp(prefix=FOLDER_PREFIX))  # mode 0700: the raw log holds CLAUDE.md
     session_id = str(uuid.uuid4())
-    proxy_process = claude_pid = terminal = None
+    lock = proxy_process = claude_pid = terminal = None
     try:
+        lock = lock_folder(folder)
         proxy_process, port = start_proxy(proxy, folder)
         claude_pid, terminal = start_claude(port, model, session_id)
         started, screen, typed, entered = time.monotonic(), "", False, False
@@ -479,6 +524,8 @@ def capture(proxy, model, wait):
             proxy_process.kill()
             proxy_process.wait()
         shutil.rmtree(folder, ignore_errors=True)
+        if lock:
+            lock.close()  # after the folder is gone, so no other run takes it for a leftover
         # Only this run's transcript: the id was made above.
         for transcript in (CONFIG_DIR / "projects").glob(f"*/{session_id}.jsonl"):
             transcript.unlink()
@@ -488,6 +535,22 @@ def plain(screen):
     """Strip terminal control sequences so error messages and the trust check see only text."""
     text = re.sub(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;?<>=]*[ -/]*[@-~]|\x1b.", " ", screen)
     return re.sub(r"\s+", " ", text)
+
+
+def create_data_file(out, now):
+    """Create the empty JSON file of this run in `out` and return its path. `main` names the graph after it.
+
+    Two runs can end in the same second. Only one can create a name, so the other
+    takes the next one: `2026-12-28_173000.json`, then `2026-12-28_173000-2.json`.
+    """
+    stamp = now.strftime("%Y-%m-%d_%H%M%S")
+    for number in itertools.count(1):
+        path = out / (f"{stamp}.json" if number == 1 else f"{stamp}-{number}.json")
+        try:
+            path.touch(exist_ok=False)
+            return path
+        except FileExistsError:
+            continue
 
 
 def main():
@@ -500,6 +563,7 @@ def main():
     parser.add_argument("--wait", type=float, default=12, help="seconds MCP servers get to connect (default: 12)")
     parser.add_argument("--no-open", action="store_true", help="do not open the graph in the browser")
     options = parser.parse_args()
+    delete_leftover_folders()
 
     now = datetime.datetime.now()
     if options.log:
@@ -517,12 +581,13 @@ def main():
 
     out = options.out.expanduser()
     out.mkdir(parents=True, exist_ok=True)
-    base = out / now.strftime("%Y-%m-%d_%H%M%S")
-    base.with_suffix(".json").write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    data_file = create_data_file(out, now)
+    graph_file = data_file.with_suffix(".html")
+    data_file.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     # `<` escaped so that a description holding `</script>` cannot end the data block.
     embedded = json.dumps(data, ensure_ascii=False).replace("<", "\\u003c")
     page = TEMPLATE.read_text(encoding="utf-8").replace("__DATA__", embedded)
-    base.with_suffix(".html").write_text(page, encoding="utf-8")
+    graph_file.write_text(page, encoding="utf-8")
 
     total = round(sum(tool["bytes"] for tool in data["tools"]) / data["bytesPerToken"])
     print(f"{len(data['tools'])} tools in full, about {total:,} tokens; {len(data['deferred'])} by name only")
@@ -533,9 +598,9 @@ def main():
         print(f"{len(data['plugins'])} plugins, about {plugin_total:,} tokens")
         for plugin in [plugin for plugin in data["plugins"] if plugin["bytes"]][:5]:
             print(f"{plugin['tokens']:>7,}  {plugin['name']}")
-    print(f"graph: {base}.html\ndata:  {base}.json")
+    print(f"graph: {graph_file}\ndata:  {data_file}")
     if not options.no_open:
-        subprocess.run(["open" if sys.platform == "darwin" else "xdg-open", f"{base}.html"], check=False)
+        subprocess.run(["open" if sys.platform == "darwin" else "xdg-open", str(graph_file)], check=False)
 
 
 if __name__ == "__main__":
