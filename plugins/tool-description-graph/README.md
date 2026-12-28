@@ -52,12 +52,12 @@ You can also ask in your own words, such as "which MCP server or plugin fills my
 
 In the graph, open **Table view** and click a column name to sort by it. Numbers start with the largest, Tool and Source with A. Click again for the other order.
 
-The graph (HTML) and its data (JSON) land in `~/.claude/tool-description-graph/`, or under `$CLAUDE_CONFIG_DIR` when you set it.
+The graph (HTML) and its data (JSON) land in `~/.claude/tool-description-graph/`, or under `$CLAUDE_CONFIG_DIR` when you set it. Each run gets its own two files, named for the time it started.
 
 ## What it sends and keeps
 
 - A capture sends one real request, `Reply with exactly: ok`, with your own login and model, so it counts toward your usage. `--from` sends nothing.
-- The raw log of a capture holds your `CLAUDE.md` and messages. It stays in a private temporary folder, and the script deletes it at the end. The two saved files hold tool names, descriptions and schemas. They also hold the names and versions of your plugins, and the text of their skills, agents and MCP server instructions.
+- The raw log of a capture holds your `CLAUDE.md` and messages. It stays in a private temporary folder, and the script deletes it at the end. A run that was killed (`SIGKILL`) cannot, so the next run deletes the folder it left, unless that run reads the log with `--from`. The two saved files hold tool names, descriptions and schemas. They also hold the names and versions of your plugins, and the text of their skills, agents and MCP server instructions.
 - The script runs `claude plugin list --json` to learn the plugin names. If that command fails, the graph has no **By plugin** card.
 - Text that a plugin's hook adds is not counted, because the request does not say which plugin it came from.
 - Tokens per tool and per plugin are estimates, from the request's own bytes per billed token.
