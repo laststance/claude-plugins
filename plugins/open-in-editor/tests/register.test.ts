@@ -4,10 +4,10 @@ describe('register', () => {
   test('the typeahead offers a command for each of the six editors', async ($, on) => {
     // Arrange
     const registeredNames: string[] = []
-    on('session.start', (_, e) => ({ cwd: e.cwd }))
-    on('command.register', (_, e) => {
-      registeredNames.push(e.name)
-      return { value: { command: e.name } }
+    on('session.start', (_, event) => ({ cwd: event.cwd }))
+    on('command.register', (_, event) => {
+      registeredNames.push(event.name)
+      return { value: { command: event.name } }
     })
 
     // Act
@@ -21,15 +21,15 @@ describe('register', () => {
     // Arrange
     const launchedArgv: (readonly string[])[] = []
     const toastTexts: string[] = []
-    on('session.start', (_, e) => ({ cwd: e.cwd }))
-    on('command.register', (_, e) => ({ value: { command: e.name } }))
+    on('session.start', (_, event) => ({ cwd: event.cwd }))
+    on('command.register', (_, event) => ({ value: { command: event.name } }))
     on('session.root', () => ({ value: '/Users/me/work/app' }))
-    on('process.run', (_, e) => {
-      launchedArgv.push(e.argv)
+    on('process.run', (_, event) => {
+      launchedArgv.push(event.argv)
       return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     })
-    on('ui.toast', (_, e) => {
-      toastTexts.push(e.text)
+    on('ui.toast', (_, event) => {
+      toastTexts.push(event.text)
       return { value: undefined }
     })
     await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
@@ -53,11 +53,11 @@ describe('register', () => {
   test('each command launches its own macOS app, Devin Desktop as Devin.app', async ($, on) => {
     // Arrange
     const launchedArgv: (readonly string[])[] = []
-    on('session.start', (_, e) => ({ cwd: e.cwd }))
-    on('command.register', (_, e) => ({ value: { command: e.name } }))
+    on('session.start', (_, event) => ({ cwd: event.cwd }))
+    on('command.register', (_, event) => ({ value: { command: event.name } }))
     on('session.root', () => ({ value: '/Users/me/work/app' }))
-    on('process.run', (_, e) => {
-      launchedArgv.push(e.argv)
+    on('process.run', (_, event) => {
+      launchedArgv.push(event.argv)
       return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     })
     await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
@@ -86,8 +86,8 @@ describe('register', () => {
   test('an editor that is not installed shows a toast with the reason', async ($, on) => {
     // Arrange
     const toastTexts: string[] = []
-    on('session.start', (_, e) => ({ cwd: e.cwd }))
-    on('command.register', (_, e) => ({ value: { command: e.name } }))
+    on('session.start', (_, event) => ({ cwd: event.cwd }))
+    on('command.register', (_, event) => ({ value: { command: event.name } }))
     on('session.root', () => ({ value: '/Users/me/work/app' }))
     on('process.run', () => ({
       value: {
@@ -98,8 +98,8 @@ describe('register', () => {
         isStderrTruncated: false,
       },
     }))
-    on('ui.toast', (_, e) => {
-      toastTexts.push(e.text)
+    on('ui.toast', (_, event) => {
+      toastTexts.push(event.text)
       return { value: undefined }
     })
     await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
@@ -123,13 +123,13 @@ describe('register', () => {
   test('a launch that cannot start shows a toast instead of failing silently', async ($, on) => {
     // Arrange
     const toastTexts: string[] = []
-    on('session.start', (_, e) => ({ cwd: e.cwd }))
-    on('command.register', (_, e) => ({ value: { command: e.name } }))
+    on('session.start', (_, event) => ({ cwd: event.cwd }))
+    on('command.register', (_, event) => ({ value: { command: event.name } }))
     on('session.root', () => ({ value: '/Users/me/work/app' }))
     // A refusal rejects the mod's $.process.run, as a launch that never starts does
     on('process.run', () => ({ deny: 'open timed out after 15000 ms' }))
-    on('ui.toast', (_, e) => {
-      toastTexts.push(e.text)
+    on('ui.toast', (_, event) => {
+      toastTexts.push(event.text)
       return { value: undefined }
     })
     await $.session.start({ cwd: '/Users/me/work/app', surface: 'terminal', isInteractive: true })
