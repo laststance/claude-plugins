@@ -103,7 +103,7 @@ This is a guardrail against a habit, not a security boundary.
 - A `cp` or `mv` of a protected file to a plain word that has an extension (`docs.d`) is taken for a file, though it may be a directory; one to a plain word with none (`archive`) is taken for a directory, so it is refused.
 - A PowerShell parameter abbreviation is read as a path parameter when it starts one (`-Pa`, `-o`), even when another parameter of that cmdlet starts the same way.
 - Bringing a committed copy back (`git checkout -- TODOS.md`, `git restore`, `git stash pop`) is not looked at: it restores content the repository already has. Nor is a patch that changes the file (`git apply`, `patch`), whose text is not read.
-- A command of more than 2,000,000 characters, or inside more than five shells (`bash -c "bash -c '…'"`), is passed on unread.
+- A command of more than 2,000,000 characters, or inside five or more shells (`bash -c "bash -c '…'"`), is passed on unread.
 - A hook that fails is passed by, as Claude Code does for any hook: a guard that breaks does not stop your commands and edits. Run `claude --debug` to see whether one did.
 
 ## How it works

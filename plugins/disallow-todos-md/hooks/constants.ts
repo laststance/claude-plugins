@@ -203,7 +203,10 @@ export const SHELL_TOOLS: ReadonlyMap<string, ShellDialect> = new Map<string, Sh
   ['Monitor', 'posix'],
 ])
 
-/** How many shells deep a command is read (`bash -c "bash -c '…'"`); a command nested deeper is passed on unread. */
+/**
+ * How many levels of a command are read: the command line itself, and what up to four shells inside it run
+ * (`bash -c "bash -c '…'"`). A command inside five or more shells is passed on unread.
+ */
 export const MAX_SHELL_DEPTH = 5
 
 /** How many `$( )` and backtick lists deep the reader goes; text nested deeper is read as part of the command around it. */
