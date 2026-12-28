@@ -69,7 +69,7 @@ Add a line here in the same pull request that bumps a version in `plugin.json`.
 
 ## syntax-highlight
 
-- **0.1.6** (2026-12-28): A time in a log line is no longer read as a grep hit, and a number in a file name (`adr-0003-rows.md:5:`) no longer as its line; files printed in a loop or a condition, fetched with `curl` or read with `git show REV:path` are coloured (#81)
+- **0.1.6** (2026-12-28): A time in a log line is no longer read as a grep hit, and a number in a file name (`adr-0003-rows.md:5:`) no longer as its line; files printed in a loop or a condition, fetched with `curl` or read with `git show REV:path` are coloured; the output of `git status -sb` is no longer read as Markdown (#81)
 - **0.1.5** (2026-12-28): A command taller than the screen is coloured from its first row and laid out as Claude Code lays it out; Markdown read through a shell variable, fetched with `curl` or returned by an MCP tool is coloured; a date is no longer read as a grep row (#77)
 - **0.1.4** (2026-12-03): syntax-highlight 0.1.4: worker failure notice and retry, Claude Code upgrade check, resumed-session colouring (#38)
 - **0.1.3** (2026-11-28): Show and colour the output of grouped Bash calls in syntax-highlight 0.1.3 (#6) (#7)

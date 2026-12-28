@@ -251,6 +251,9 @@ const APPEND_ASSIGN = /^([A-Za-z_][A-Za-z0-9_]*)\+=/
  */
 const MAX_EXPANDED_WORD = 4096
 
+/** Into how many words one unquoted variable is split at most. Past it the word stays whole, so a long list repeated many times stays cheap. */
+const MAX_FIELDS = 100
+
 /**
  * Whether a character can open a shell variable name (`[A-Za-z_]`). Called by {@link expandWordParts} and
  * {@link isNameChar} when scanning `$NAME` and `${NAME}` references.
@@ -304,8 +307,7 @@ const lastingAssignmentsOf = segment => {
  * with the value or, when nothing in the command sets the name, with the default. All other parameter forms (`${NAME%x}`)
  * and literal characters stay untouched.
  *
- * Characters inserted from a variable's value are marked literal in the returned array so a later check never treats a
- * `$` or backtick inside an already-known value as unexpanded syntax. A value that would take the word past
+ * A `$` or a backtick inside a variable's value is text, as in the shell, and is not read again. A value that would take the word past
  * {@link MAX_EXPANDED_WORD} is not put in: its reference stays as written, so a variable built from it is not known either.
  * Called by {@link replaceWord} and {@link fieldsOf}, and by {@link readSegments} for the value of an assignment.
  *
@@ -313,18 +315,22 @@ const lastingAssignmentsOf = segment => {
  *   between quotes it stands in (`stretches`), from {@link lex}.
  * @param known - Map of variable names known before this point to their string values.
  * @param isSet - Whether the command sets a name, to a known value or not: only a name it does not set takes its default.
- * @returns `{ value, literal, changed, breaks }` with the substituted text, updated literal flags, whether anything changed,
- *   and where in the text stands blank space from the value of an unquoted variable, at which the shell splits the word
+ * @returns
+ * - `value`: the text with the values put in
+ * - `changed`: whether any was
+ * - `isRuntime`: whether the text still needs a run of the shell to be known (`$(cmd)`, a backtick, a variable not known)
+ * - `breaks`: where blank space from the value of an unquoted variable stands, at which the shell splits the word; at most
+ *   {@link MAX_FIELDS}, as past it the word is not split
  * @example
  * expandWordParts({ value: '$F', literal: [false, false], stretches: [0, 0] }, new Map([['F', 'a.md']]), () => true).value // => 'a.md'
  */
 const expandWordParts = ({ value: text, literal: literalFlags, stretches }, known, isSet) => {
   // skip scanning when the text holds no `$`
-  if (!text.includes('$')) return { value: text, literal: literalFlags, changed: false, breaks: [] }
+  if (!text.includes('$')) return { value: text, changed: false, isRuntime: literalFlags.some((isLiteral, at) => !isLiteral && text[at] === '`'), breaks: [] }
   let result = ''
   const breaks = []
-  const resultLiteral = []
   let changed = false
+  let isRuntime = false
   let index = 0
   // scan the text once left to right so expansion runs in linear time
   while (index < text.length) {
@@ -346,26 +352,29 @@ const expandWordParts = ({ value: text, literal: literalFlags, stretches }, know
         const replacement = isReference ? known.get(name) ?? (isSet(name) ? undefined : fallback?.value) : undefined
         if (replacement !== undefined && result.length + replacement.length <= MAX_EXPANDED_WORD) {
           // an even stretch is outside quotes
-          if (stretches[index] % 2 === 0) for (const { index: blankAt } of replacement.matchAll(/\s/g)) breaks.push(result.length + blankAt)
+          if (stretches[index] % 2 === 0) {
+            for (const { index: blankAt } of replacement.matchAll(/\s/g)) {
+              if (breaks.length === MAX_FIELDS) break
+              breaks.push(result.length + blankAt)
+            }
+          }
           result += replacement
-          // mark inserted characters literal so their own `$` or backticks are never re-expanded
-          for (let pos = 0; pos < replacement.length; pos++) resultLiteral.push(true)
           changed = true
           index = end
           continue
         }
         // leave a name that is not known, or one whose value is too long, verbatim and advance past its whole name
         result += text.slice(index, nameEnd)
-        for (let pos = index; pos < nameEnd; pos++) resultLiteral.push(literalFlags[pos])
+        isRuntime = true
         index = nameEnd
         continue
       }
     }
+    if (!literalFlags[index] && (text[index] === '$' || text[index] === '`')) isRuntime = true
     result += text[index]
-    resultLiteral.push(literalFlags[index])
     index++
   }
-  return { value: result, literal: resultLiteral, changed, breaks }
+  return { value: result, changed, isRuntime, breaks }
 }
 
 /**
@@ -387,26 +396,6 @@ const defaultAt = (text, at, isPlain) => {
 }
 
 /**
- * Whether an expanded assignment value still holds a non-literal `$` or backtick, meaning it depends on runtime shell
- * evaluation (`$(cmd)`, backticks, or an unknown variable) and cannot be known statically.
- *
- * Called by {@link readSegments} before marking an assigned name as known.
- *
- * @param text - The expanded right-hand side of a lasting assignment.
- * @param literalFlags - Parallel array marking characters that are literal or came from a known variable.
- * @returns true when any non-literal `$` or backtick remains
- * @example
- * hasUnexpandedSpecial('$(ls)', [false, false, false, false, false]) // => true
- */
-const hasUnexpandedSpecial = (text, literalFlags) => {
-  // inspect every character once for any remaining non-literal `$` or backtick
-  for (let index = 0; index < text.length; index++) {
-    if (!literalFlags[index] && (text[index] === '$' || text[index] === '`')) return true
-  }
-  return false
-}
-
-/**
  * Substitutes known variables into a word object, keeping its `start` and `end` offsets untouched.
  *
  * Called by {@link readSegments} for each word in `redirs` and `stdin`, which name one file each.
@@ -422,9 +411,6 @@ const replaceWord = (word, known, isSet) => {
   const expanded = expandWordParts(word, known, isSet)
   return expanded.changed ? { ...word, value: expanded.value } : word
 }
-
-/** Into how many words one unquoted variable is split at most. Past it the word stays whole, so a long list repeated many times stays cheap. */
-const MAX_FIELDS = 100
 
 /**
  * Substitutes known variables into a word of a command, and splits it as the shell does: `F='a.md b.ts'; cat $F` reads two
@@ -564,7 +550,7 @@ const readSegments = command => {
       // in its own only assignment the name is not set yet: `F="${F:-notes.md}"` takes the default
       const expanded = expandWordParts(assigned, known, other => other !== name && isSet(other))
       // leave the variable unknown when any non-literal `$` or backtick remains after expansion
-      if (hasUnexpandedSpecial(expanded.value, expanded.literal)) continue
+      if (expanded.isRuntime) continue
       if (segment.subshell !== null) subshellNames.push({ name, end: segment.subshell.end })
       if (isPureAssignment) known.set(name, expanded.value)
       else pendingKnown.set(name, expanded.value)
@@ -885,7 +871,7 @@ export const planOutput = (command, output) => {
   }
 
   const languages = [...printed].filter(lang => lang !== null)
-  const named = languages.length === 1 ? languages[0] : languages.length === 0 ? (sniffJson(output) ?? sniffMarkdown(output)) : null
+  const named = languages.length === 1 ? languages[0] : languages.length === 0 ? (sniffJson(output) ?? sniffMarkdown(output, names.has('git status'))) : null
   // a server can answer with a web page about the file instead of the file (`…/blob/main/README.md`)
   const language = names.has('curl') && languages.length === 1 && HTML_PAGE.test(output) ? 'html' : named
   const shapes = SHAPES.filter(shape => shape.programs.some(name => names.has(name))).map(shape => shape.id)
@@ -962,6 +948,12 @@ const FENCE_LINE = /^ {0,3}(`{3,}|~{3,})([^]*)/
 /** Level 2–6 Markdown heading. Runs in O(1) time (anchored at `^`, bounded quantifier). */
 const DEEP_HEADING = /^#{2,6} \S/
 
+/**
+ * The branch line of `git status -b`: `## main...origin/main [ahead 1]`, `## main` with no upstream, a detached HEAD, a
+ * repository with no commit. Runs in linear time (`\S+` ends at the first blank).
+ */
+const BRANCH_LINE = /^## (?:HEAD \(no branch\)|(?:No commits yet|Initial commit) on \S+|\S+(?: \[[^\]]+\])?)$/
+
 /** Level 1 Markdown heading. Runs in O(1) time. */
 const TOP_HEADING = /^# \S/
 
@@ -1002,12 +994,15 @@ const hasInlineMarkdownMark = line => {
  * decided. Called by {@link planOutput}.
  *
  * @param output - The Output block's text.
+ * @param hasGitStatus - Whether the command runs `git status`, whose branch line looks like a heading: a `##` line of its
+ *   form then counts for nothing.
  * @returns `'md'` when the text is Markdown, else null
  * @example
  * sniffMarkdown('## What it does\n- Keeps headings coloured') // => 'md'
  * sniffMarkdown('# comment\n- item') // => null
+ * sniffMarkdown('## main...origin/main\n- item', true) // => null
  */
-export const sniffMarkdown = output => {
+export const sniffMarkdown = (output, hasGitStatus = false) => {
   // skip blocks past the sniffing cap so scanning stays bounded
   if (output.length > MAX_SNIFF) return null
   // the marks of the code block the line stands in, '' outside any
@@ -1028,7 +1023,7 @@ export const sniffMarkdown = output => {
       openFence = isClosing ? '' : fence
       marks++
       if (hasDeepHeading && marks >= 2) return 'md'
-    } else if (openFence === '') {
+    } else if (openFence === '' && !(hasGitStatus && BRANCH_LINE.test(line))) {
       // outside fences a line counts once: as a deep heading, else as one other mark
       if (DEEP_HEADING.test(line)) {
         hasDeepHeading = true

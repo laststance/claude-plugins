@@ -15,7 +15,7 @@ export function shapeScope(id: string): string
 export function shapeGrammars(): Record<string, { scopeName: string; patterns: unknown[] }>
 export function grammarScopeOf(scope: string, plan: OutputPlan): string
 export function planOutput(command: string, output: string): OutputPlan
-export function sniffMarkdown(output: string): 'md' | null
+export function sniffMarkdown(output: string, hasGitStatus?: boolean): 'md' | null
 export function assignLines(lines: string[], plan: OutputPlan): (string | null)[]
 export function hasColour(lines: string[], plan: OutputPlan): boolean
 export function readsApart(command: string): boolean

@@ -1004,6 +1004,24 @@ describe('variables, Markdown by its text and grep context rows', () => {
     expect(markdownResult).toBe('md')
   })
 
+  // Value: protects=the branch line `git status -b` prints first is no Markdown heading; fails_when=`## main...origin/main` and a commit message with backticks make the whole block Markdown; no_claim=a branch line that a script prints without naming git status
+  test('git status -sb before a git log is not Markdown, and Markdown printed after a git status is', () => {
+    // Arrange
+    const log = '1093f5a Fix the `x` flag of `y`\n- one'
+    const notMarkdown = ['## main...origin/main', '## main...origin/main [ahead 1, behind 2]', '## fix/a.b-c', '## HEAD (no branch)', '## No commits yet on main']
+    const markdown = '## main...origin/main\n M a.ts\n## What it does\n- Keeps headings coloured'
+
+    // Act
+    const languages = notMarkdown.map(branch => planOutput('git status -sb; git log --oneline -2', `${branch}\n${log}`).language)
+    const issueLanguage = planOutput('git status -sb; gh issue view 1', markdown).language
+    const headingLanguage = planOutput('gh issue view 1', '## Usage\n- one').language
+
+    // Assert
+    expect(languages).toEqual([null, null, null, null, null])
+    expect(issueLanguage).toBe('md')
+    expect(headingLanguage).toBe('md')
+  })
+
   test('a line of 200,000 brackets, stars or backticks is read in linear time', () => {
     // Arrange
     const brackets = '## a\n' + '['.repeat(200_000 - 5)
