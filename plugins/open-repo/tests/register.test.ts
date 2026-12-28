@@ -30,6 +30,7 @@ describe('register', () => {
     })
     on('process.run', (_, e) => {
       startedArgv.push(e.argv)
+      // Only git's answer is read; `open` prints nothing
       const stdout = e.argv[0] === 'git' ? 'https://github.com/laststance/claude-plugins.git\n' : ''
       return { value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     })
@@ -62,6 +63,7 @@ describe('register', () => {
     on('session.root', () => ({ value: '/Users/me/work/app' }))
     on('process.run', (_, e) => {
       startedArgv.push(e.argv)
+      // Only git's answer is read; `open` prints nothing
       const stdout = e.argv[0] === 'git' ? 'git@github.com:laststance/claude-plugins.git\n' : ''
       return { value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     })
@@ -90,6 +92,7 @@ describe('register', () => {
     on('session.root', () => ({ value: '/Users/me/work/app' }))
     on('process.run', (_, e) => {
       startedArgv.push(e.argv)
+      // git names the remote, ssh the host behind it
       const stdoutOf: Record<string, string> = {
         git: 'git@github-work:acme/shop.git\n',
         ssh: 'host github-work\nuser git\nhostname github.com\nport 22\n',
@@ -110,7 +113,7 @@ describe('register', () => {
     // Assert
     expect(startedArgv).toEqual([
       ['git', '-C', '/Users/me/work/app', 'remote', 'get-url', 'origin'],
-      ['ssh', '-G', '--', 'github-work'],
+      ['ssh', '-G', '--', 'git@github-work'],
       ['open', 'https://github.com/acme/shop'],
     ])
   })
@@ -122,7 +125,9 @@ describe('register', () => {
     on('command.register', (_, e) => ({ value: { command: e.name } }))
     on('session.root', () => ({ value: '/Users/me/work/app' }))
     on('process.run', (_, e) => {
+      // The address the browser would get
       if (e.argv[0] === 'open') openedAddresses.push(e.argv[1])
+      // git names the remote, ssh the host behind it
       const stdoutOf: Record<string, string> = {
         git: 'ssh://git@ssh.github.com:443/acme/shop.git\n',
         ssh: 'host ssh.github.com\nhostname ssh.github.com\nport 22\n',
@@ -151,8 +156,11 @@ describe('register', () => {
     on('command.register', (_, e) => ({ value: { command: e.name } }))
     on('session.root', () => ({ value: '/Users/me/work/app' }))
     on('process.run', (_, e) => {
+      // A refusal rejects the mod's $.process.run, as a missing program does
       if (e.argv[0] === 'ssh') return { deny: 'ssh: command not found' }
+      // The address the browser would get
       if (e.argv[0] === 'open') openedAddresses.push(e.argv[1])
+      // Only git's answer is read; `open` prints nothing
       const stdout = e.argv[0] === 'git' ? 'git@github.example.com:acme/shop.git\n' : ''
       return { value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     })

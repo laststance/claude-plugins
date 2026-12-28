@@ -35,7 +35,7 @@ A toast tells you what happened: `Opened https://github.com/laststance/claude-pl
 - It asks git for the `origin` remote of the session's project root: the folder the session started in, or where `/cd` or a worktree move took it. A remote added during the session counts.
 - HTTPS and SSH remotes both work. A host alias from `~/.ssh/config`, such as `git@github-work:acme/shop.git`, opens the host it stands for.
 - A user name, password or token in the remote is left out of the address.
-- The page is `https://<host>/<owner>/<name>`, so GitHub Enterprise works too, as does any other host with that form of address.
+- The page is `https://<host>/<owner>/<name>`, or `http://` when the remote itself is plain HTTP. So GitHub Enterprise works too, as does any other host with that form of address.
 
 ## Development
 

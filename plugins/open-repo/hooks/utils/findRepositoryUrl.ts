@@ -1,7 +1,8 @@
 import type { EngineInterface } from 'claude-code'
 
-import { COMMAND_TIMEOUT_MS, GITHUB_SSH_OVER_HTTPS_HOST, GITHUB_WEB_HOST } from '../constants'
+import { COMMAND_TIMEOUT_MS } from '../constants'
 import { parseRemoteUrl } from './parseRemoteUrl'
+import { resolveSshHost } from './resolveSshHost'
 
 /**
  * Finds the web page of a project's `origin` remote; the `/repo` command calls it on each run, so a remote added mid-session counts.
@@ -22,6 +23,7 @@ export async function findRepositoryUrl($: EngineInterface, projectRoot: string)
     ['git', '-C', projectRoot, 'remote', 'get-url', 'origin'],
     { timeoutMs: COMMAND_TIMEOUT_MS },
   )
+  // No repository or no `origin`: git's own words say which
   if (exitCode !== 0) {
     throw new Error(stderr.trim() || `git exited with code ${exitCode}`)
   }
@@ -32,39 +34,8 @@ export async function findRepositoryUrl($: EngineInterface, projectRoot: string)
     throw new Error('its origin remote has no web page')
   }
 
-  const webHost = location.isSsh ? await resolveSshHost($, location.host) : location.host
-  return `${location.webProtocol}//${webHost}/${location.repositoryPath}`
-}
-
-/**
- * Turns an SSH remote's host into the host that serves its web page; {@link findRepositoryUrl} calls it for SSH remotes only.
- *
- * People with two GitHub accounts name one `github-work` in `~/.ssh/config`, a name no browser can open.
- *
- * @param $ - The engine interface of the hook that runs the command.
- * @param sshHost - The host as the remote spells it.
- * @returns
- * - For `github.com`: itself, without asking `ssh`
- * - For an alias: the `HostName` that `~/.ssh/config` gives it, `ssh.github.com` read as `github.com`
- * - When `ssh` fails or knows no other name: `sshHost`
- * @example
- * await resolveSshHost($, 'github-work') // Host github-work / HostName github.com
- * // => "github.com"
- */
-async function resolveSshHost($: EngineInterface, sshHost: string): Promise<string> {
-  // The usual case needs no second process
-  if (sshHost === GITHUB_WEB_HOST) {
-    return sshHost
-  }
-
-  let hostName = sshHost
-  try {
-    // `-G` prints the settings ssh would use and connects to nothing
-    const { stdout } = await $.process.run(['ssh', '-G', '--', sshHost], { timeoutMs: COMMAND_TIMEOUT_MS })
-    hostName = /^hostname (\S+)$/m.exec(stdout)?.[1] ?? sshHost
-  } catch {
-    // Without ssh, the host as spelled is the best guess
-  }
-
-  return hostName === GITHUB_SSH_OVER_HTTPS_HOST ? GITHUB_WEB_HOST : hostName
+  const { webProtocol, host, repositoryPath, sshDestination } = location
+  // Only ssh knows aliases; an HTTP(S) host is the web host already
+  const webHost = sshDestination === null ? host : await resolveSshHost($, host, sshDestination)
+  return `${webProtocol}//${webHost}/${repositoryPath}`
 }

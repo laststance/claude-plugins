@@ -12,10 +12,10 @@ describe('parseRemoteUrl', () => {
 
     // Assert
     expect(location).toEqual({
-      isSsh: false,
       webProtocol: 'https:',
       host: 'github.example.com',
       repositoryPath: 'acme/shop',
+      sshDestination: null,
     })
   })
 
@@ -29,8 +29,8 @@ describe('parseRemoteUrl', () => {
 
     // Assert
     expect(locations).toEqual([
-      { isSsh: false, webProtocol: 'https:', host: 'github.com', repositoryPath: 'acme/shop' },
-      { isSsh: false, webProtocol: 'https:', host: 'github.com', repositoryPath: 'acme/shop' },
+      { webProtocol: 'https:', host: 'github.com', repositoryPath: 'acme/shop', sshDestination: null },
+      { webProtocol: 'https:', host: 'github.com', repositoryPath: 'acme/shop', sshDestination: null },
     ])
   })
 
@@ -43,10 +43,10 @@ describe('parseRemoteUrl', () => {
 
     // Assert
     expect(location).toEqual({
-      isSsh: true,
       webProtocol: 'https:',
       host: 'github.com',
       repositoryPath: 'acme/acme.github.io',
+      sshDestination: 'git@github.com',
     })
   })
 
@@ -60,8 +60,8 @@ describe('parseRemoteUrl', () => {
 
     // Assert
     expect(locations).toEqual([
-      { isSsh: true, webProtocol: 'https:', host: 'github.example.com', repositoryPath: 'acme/shop' },
-      { isSsh: false, webProtocol: 'http:', host: 'localhost:3000', repositoryPath: 'acme/shop' },
+      { webProtocol: 'https:', host: 'github.example.com', repositoryPath: 'acme/shop', sshDestination: 'git@github.example.com' },
+      { webProtocol: 'http:', host: 'localhost:3000', repositoryPath: 'acme/shop', sshDestination: null },
     ])
   })
 
