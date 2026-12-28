@@ -1,13 +1,14 @@
 // How this mod treats each field of a Bash result record: the `toolUseResult` of a transcript row, and the `output` of a
 // `ToolUse` or `ToolResult` render event. Read from Claude Code 2.1.335's Bash result renderer and from the records of
-// its sessions.
+// its sessions; the last four of `notRead` came later and were seen by having 2.1.358 draw them (docs/adr/0002).
 //
 // Two readers keep it true:
 // - tests/bash-result-fields.test.tsx draws a record holding each field and checks the ToolResult hook acts as the field's
 //   role says (`colourableResult` in hooks/register.tsx), so a role moved here without the code, or the code changed
 //   without here, fails a test.
-// - scripts/check-claude-code.mjs compares the fields the installed Claude Code's renderer reads, and the keys of recent
-//   records, with this table after an upgrade (docs/adr/0002, README "After a Claude Code upgrade").
+// - scripts/check-claude-code.mjs compares the fields the installed Claude Code's renderer reads (or, when its code cannot
+//   be read, the rows it draws from each field), and the keys of recent records, with this table after an upgrade
+//   (docs/adr/0002, README "After a Claude Code upgrade").
 
 /**
  * The roles a field of a Bash result can have, each with the fields that have it.
@@ -50,6 +51,10 @@ export const BASH_RESULT_FIELDS = {
     'ghRateLimitHint',
     'gitOperation',
     'hiddenRunFailure',
+    'backgroundLimitMs',
+    'backgroundedAfterJob',
+    'exitMeaning',
+    'savedMemories',
   ],
 }
 

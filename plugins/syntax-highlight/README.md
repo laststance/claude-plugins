@@ -20,7 +20,7 @@ From a shell:
 claude plugin install syntax-highlight --marketplace laststance/claude-plugins
 ```
 
-Requires `node` on the PATH and Claude Code 2.1.330 or later (tested with 2.1.330, 2.1.332 and 2.1.335; the Command row and the MCP rows of 0.1.5 were checked on 2.1.350 and 2.1.358). Without `node` nothing can be coloured, and the mod says so once, in a toast.
+Requires `node` on the PATH and Claude Code 2.1.330 or later (tested with 2.1.330, 2.1.332, 2.1.335 and 2.1.358; the Command row and the MCP rows of 0.1.5 were checked on 2.1.350 too). Without `node` nothing can be coloured, and the mod says so once, in a toast.
 
 **Coming from syntax-cmd?** Uninstall it (`claude plugin uninstall syntax-cmd@claude-syntax-cmd`): both mods redraw the same rows. Your edited `~/.claude/syntax-cmd/runners.json` is not read any more; copy it to `~/.claude/syntax-highlight/runners.json`.
 
@@ -96,16 +96,17 @@ The mod draws a Bash result's stdout and leaves to Claude Code the rows it draws
 node plugins/syntax-highlight/scripts/check-claude-code.mjs
 ```
 
-It writes nothing and prints names and counts only, never the contents of a record. It compares the table in [`bash-result-fields.mjs`](bash-result-fields.mjs) with:
+It prints names and counts only, never the contents of a record. It compares the table in [`bash-result-fields.mjs`](bash-result-fields.mjs) with:
 
-- the fields the installed Claude Code's Bash result renderer reads, found in its binary (its destructuring of the result, and every name it reads as a property of that result, up to the end of its function); no program is run to find them, and the Claude Code version is read from where the install keeps its files (a folder or file named for it in the last three parts of the path, or the `package.json` beside `cli.js`);
+- the rows the installed Claude Code draws under a stdout. Its code is compiled (2.1.358; 2.1.350 could not be read either), so the script has it draw: it resumes a made-up session in `tmux`, one Bash call per field, and looks which calls show more than their stdout. This takes about 2 seconds, sends nothing and loads none of your settings, plugins or hooks. The session holds one value of each field from your records, in a private temporary folder that is deleted when the check ends, by Ctrl-C too. It needs `tmux` on the PATH. In a Claude Code whose code is text (2.1.335 and before) the script reads the fields from the renderer instead, and runs nothing;
+- the version, read from where the install keeps its files (a folder or file named for it in the last three parts of the path, or the `package.json` beside `cli.js`), to tie the API types below to it;
 - the keys of the results of Bash calls (records with a `stdout`) in the last 3 days of `~/.claude/projects/**/*.jsonl`, or of `$CLAUDE_CONFIG_DIR/projects` when that is set (`--days N`, `--projects DIR`); a file or folder there that cannot be read is said so, and is not a pass;
 - the API types' statements about grouped calls (docs/adr/0003): `.claude-plugin/types/` is written when the mod loads, so run `claude --plugin-dir plugins/syntax-highlight` once after the upgrade, or pass `--types FILE`: without them, or with types that cannot be tied to the installed Claude Code (their first line names the one that wrote them: another one, or no version found for the installed one, which `--bundle` with a path that names it fixes), the check is not done and exits 2. A file passed with `--types` is held to the installed version only when both are named.
 
-Exit code 0: nothing new. 1: look at the lines marked `NEW`, `GONE` or `LOOK` (this wins over 2 when both hold, so a change found is not hidden by a source that was not read). 2: a source could not be read, and the check says nothing (the renderer changed shape in the bundle: read it by hand, as [docs/adr/0002](docs/adr/0002-claude-code-draws-sibling-rows.md) did). For a field it reports:
+Exit code 0: nothing new. 1: look at the lines marked `NEW`, `GONE` or `LOOK` (this wins over 2 when both hold, so a change found is not hidden by a source that was not read). 2: a source could not be read, and the check says nothing (the made-up session was not drawn: look at such a result in a session of your own, as [docs/adr/0002](docs/adr/0002-claude-code-draws-sibling-rows.md) says). For a field it reports:
 
 - Claude Code draws a row from it under the stdout: list it under `siblingRow` in the table and handle it in `colourableResult` (`hooks/register.tsx`), so a coloured block keeps that row;
-- it draws nothing under a non-empty stdout: list it under `noRow` (the renderer reads it) or `notRead` (it does not). Embedding Claude Code's drawing for such a field alone makes it draw "(No output)".
+- it draws nothing under a non-empty stdout: list it under `notRead` (or `noRow`, when the renderer's code can be read and reads it). Embedding Claude Code's drawing for such a field alone makes it draw "(No output)".
 
 `tests/bash-result-fields.test.tsx` fails when the table and what the hook does with a field disagree. What the script cannot see is how a group draws: with the mod loaded, have Claude run `ls`, `cat README.md` and `grep -n mod README.md` in one turn. Each should be its own row, its command highlighted, its output under it. Two more checks need a terminal, as the test kit does not wrap text:
 
