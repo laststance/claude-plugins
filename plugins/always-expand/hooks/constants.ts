@@ -19,8 +19,8 @@ export const EXPANDED_BY_MOD_KEY = 'expandedByMod'
 export const SAVE_TRUST_MS = 5_000
 
 /**
- * How many times in all `/expand` reads the store and decides, before it says so and gives up: it reads again only when
- * another session wrote between its read and its record, so at most twice.
+ * The most times `/expand` reads the store and decides before it says so and gives up: the first read, and up to two more,
+ * each when another session wrote between its read and its record.
  */
 export const RECORD_ATTEMPTS = 3
 
