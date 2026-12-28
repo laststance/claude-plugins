@@ -249,19 +249,21 @@ const lastingAssignmentsOf = segment => {
  * Characters inserted from a variable's value are marked literal in the returned array so a later check never treats a
  * `$` or backtick inside an already-known value as unexpanded syntax. A value that would take the word past
  * {@link MAX_EXPANDED_WORD} is not put in: its reference stays as written, so a variable built from it is not known either.
- * Called by {@link readSegments}.
+ * Called by {@link replaceWord} and {@link fieldsOf}, and by {@link readSegments} for the value of an assignment.
  *
- * @param text - The word's characters.
- * @param literalFlags - Parallel array from {@link lex} marking quoted or escaped characters.
+ * @param word - The word's characters (`value`), and for each whether it is quoted or escaped (`literal`) and the stretch
+ *   between quotes it stands in (`stretches`), from {@link lex}.
  * @param known - Map of variable names known before this point to their string values.
- * @returns `{ value, literal, changed }` with the substituted text, updated literal flags and whether anything changed
+ * @returns `{ value, literal, changed, breaks }` with the substituted text, updated literal flags, whether anything changed,
+ *   and where in the text stands blank space from the value of an unquoted variable, at which the shell splits the word
  * @example
- * expandWordParts('$F', [false, false], new Map([['F', 'a.md']])).value // => 'a.md'
+ * expandWordParts({ value: '$F', literal: [false, false], stretches: [0, 0] }, new Map([['F', 'a.md']])).value // => 'a.md'
  */
-const expandWordParts = (text, literalFlags, known) => {
+const expandWordParts = ({ value: text, literal: literalFlags, stretches }, known) => {
   // skip scanning when no variable is known or the text holds no `$`
-  if (known.size === 0 || !text.includes('$')) return { value: text, literal: literalFlags, changed: false }
+  if (known.size === 0 || !text.includes('$')) return { value: text, literal: literalFlags, changed: false, breaks: [] }
   let result = ''
+  const breaks = []
   const resultLiteral = []
   let changed = false
   let index = 0
@@ -269,33 +271,21 @@ const expandWordParts = (text, literalFlags, known) => {
   while (index < text.length) {
     // only an unescaped, non-single-quoted `$` opens a variable reference
     if (text[index] === '$' && !literalFlags[index]) {
-      if (text[index + 1] === '{' && !literalFlags[index + 1]) {
-        // `${NAME}`: match only a bare variable name closed immediately by `}`
-        let end = index + 2
-        if (end < text.length && !literalFlags[end] && isNameStart(text[end])) {
-          end++
-          // consume the longest run of name characters
-          while (end < text.length && !literalFlags[end] && isNameChar(text[end])) end++
-          if (text[end] === '}' && !literalFlags[end]) {
-            const name = text.slice(index + 2, end)
-            const replacement = known.get(name)
-            if (replacement !== undefined && result.length + replacement.length <= MAX_EXPANDED_WORD) {
-              result += replacement
-              // mark inserted characters literal so their own `$` or backticks are never re-expanded
-              for (let pos = 0; pos < replacement.length; pos++) resultLiteral.push(true)
-              changed = true
-              index = end + 1
-              continue
-            }
-          }
-        }
-      } else if (index + 1 < text.length && !literalFlags[index + 1] && isNameStart(text[index + 1])) {
-        // `$NAME`: consume the longest run of name characters so `$F_2` never expands `$F`
-        let end = index + 2
-        while (end < text.length && !literalFlags[end] && isNameChar(text[end])) end++
-        const name = text.slice(index + 1, end)
-        const replacement = known.get(name)
+      const isBraced = text[index + 1] === '{' && !literalFlags[index + 1]
+      const nameStart = isBraced ? index + 2 : index + 1
+      // a name runs over plain characters up to the next quote: `"$F"md` is `$F` and `md`
+      const isPlain = at => at < text.length && !literalFlags[at] && stretches[at] === stretches[index]
+      if (isPlain(nameStart) && isNameStart(text[nameStart])) {
+        // the longest run of name characters, so `$F_2` never expands `$F`
+        let nameEnd = nameStart + 1
+        while (isPlain(nameEnd) && isNameChar(text[nameEnd])) nameEnd++
+        // `${NAME}` holds a bare name closed at once by `}`; any other form is left as written
+        const isReference = !isBraced || (isPlain(nameEnd) && text[nameEnd] === '}')
+        const end = isBraced ? nameEnd + 1 : nameEnd
+        const replacement = isReference ? known.get(text.slice(nameStart, nameEnd)) : undefined
         if (replacement !== undefined && result.length + replacement.length <= MAX_EXPANDED_WORD) {
+          // an even stretch is outside quotes
+          if (stretches[index] % 2 === 0) for (const { index: blankAt } of replacement.matchAll(/\s/g)) breaks.push(result.length + blankAt)
           result += replacement
           // mark inserted characters literal so their own `$` or backticks are never re-expanded
           for (let pos = 0; pos < replacement.length; pos++) resultLiteral.push(true)
@@ -303,10 +293,10 @@ const expandWordParts = (text, literalFlags, known) => {
           index = end
           continue
         }
-        // leave an unknown `$NAME`, or one whose value is too long, verbatim and advance past its whole name
-        result += text.slice(index, end)
-        for (let pos = index; pos < end; pos++) resultLiteral.push(literalFlags[pos])
-        index = end
+        // leave a name that is not known, or one whose value is too long, verbatim and advance past its whole name
+        result += text.slice(index, nameEnd)
+        for (let pos = index; pos < nameEnd; pos++) resultLiteral.push(literalFlags[pos])
+        index = nameEnd
         continue
       }
     }
@@ -314,7 +304,7 @@ const expandWordParts = (text, literalFlags, known) => {
     resultLiteral.push(literalFlags[index])
     index++
   }
-  return { value: result, literal: resultLiteral, changed }
+  return { value: result, literal: resultLiteral, changed, breaks }
 }
 
 /**
@@ -340,22 +330,78 @@ const hasUnexpandedSpecial = (text, literalFlags) => {
 /**
  * Substitutes known variables into a word object, keeping its `start` and `end` offsets untouched.
  *
- * Called by {@link readSegments} for each word in `words`, `redirs` and `stdin`.
+ * Called by {@link readSegments} for each word in `redirs` and `stdin`, which name one file each.
  *
  * @param word - One word object from {@link lex}.
  * @param known - Map of variable names known from earlier segments.
  * @returns the original word when nothing changed, or a shallow copy with the substituted `value`
  * @example
- * replaceWord({ start: 0, end: 2, value: '$F', map: [0, 1], literal: [false, false] }, new Map([['F', 'a.md']])).value // => 'a.md'
+ * replaceWord({ start: 0, end: 2, value: '$F', map: [0, 1], literal: [false, false], stretches: [0, 0] }, new Map([['F', 'a.md']])).value // => 'a.md'
  */
 const replaceWord = (word, known) => {
-  const expanded = expandWordParts(word.value, word.literal, known)
+  const expanded = expandWordParts(word, known)
   return expanded.changed ? { ...word, value: expanded.value } : word
+}
+
+/** Into how many words one unquoted variable is split at most. Past it the word stays whole, so a long list repeated many times stays cheap. */
+const MAX_FIELDS = 100
+
+/**
+ * Substitutes known variables into a word of a command, and splits it as the shell does: `F='a.md b.ts'; cat $F` reads two
+ * files, `cat "$F"` one.
+ *
+ * Called by {@link readSegments} for each word in `words`. zsh does not split, but there such a word names no file, so the
+ * command prints nothing the split could colour wrongly.
+ *
+ * @param word - One word object from {@link lex}.
+ * @param known - Map of variable names known from earlier segments.
+ * @returns the words the shell sees: the original alone when nothing changed, an assignment always whole
+ * @example
+ * fieldsOf(lex('$F')[0].words[0], new Map([['F', 'a.md b.ts']])).map(word => word.value) // => ['a.md', 'b.ts']
+ * fieldsOf(lex('"$F"')[0].words[0], new Map([['F', 'a.md b.ts']])).map(word => word.value) // => ['a.md b.ts']
+ */
+const fieldsOf = (word, known) => {
+  const { value, changed, breaks } = expandWordParts(word, known)
+  if (!changed) return [word]
+  if (breaks.length === 0 || breaks.length >= MAX_FIELDS || ASSIGN.test(word.value)) return [{ ...word, value }]
+  // cut at each blank, and drop the empty texts between two of them
+  return [...breaks, value.length].map((end, k) => value.slice(k === 0 ? 0 : breaks[k - 1] + 1, end)).filter(field => field !== '').map(field => ({ ...word, value: field }))
+}
+
+/** Builtins that give a value to the variables they name: what it is, only a run of the command can tell. */
+const VARIABLE_WRITERS = new Set(['read', 'mapfile', 'readarray', 'getopts', 'unset', 'vared'])
+
+/**
+ * The names a segment gives a value that its text does not show: `read F`, `unset F`, `printf -v F`, `for F in`, `F+=`.
+ *
+ * Called by {@link readSegments}, which then never takes such a name as known, whatever else the command assigns to it.
+ *
+ * @param segment - One segment from {@link lex}.
+ * @returns the names; for a builtin of {@link VARIABLE_WRITERS} every word after it, as a flag or a prompt names no variable
+ * @example
+ * namesWrittenBy(lex('read -r F <<< app.ts')[0]) // => ['-r', 'F']
+ * namesWrittenBy(lex('cat a.md')[0]) // => []
+ */
+const namesWrittenBy = segment => {
+  const appended = segment.words.flatMap(word => APPEND_ASSIGN.exec(word.value)?.[1] ?? [])
+  // `for F in …` and `select F in …`
+  if (['for', 'select'].includes(segment.words[0]?.value) && segment.words.length > 1) return [...appended, segment.words[1].value]
+  // a loop reads its lines behind a word of the shell's own: `while read -r F`
+  const at = segment.words.findIndex(word => !['while', 'until', 'if', 'do', 'then', 'else', '!', '{'].includes(word.value) && !ASSIGN.test(word.value))
+  const program = segment.words[at]?.value
+  const args = segment.words.slice(at + 1).map(word => word.value)
+  if (VARIABLE_WRITERS.has(program)) return [...appended, ...args]
+  if (program === 'printf' && args[0] === '-v' && args.length > 1) return [...appended, args[1]]
+  return appended
 }
 
 /**
  * Lexes a shell command and replaces known variables (`$NAME` and `${NAME}`) in every segment after their lasting
  * assignment, so commands that read a file through a variable (`F=CHANGELOG.md; sed -n '1,9p' "$F"`) still name it.
+ *
+ * A variable is known when the command assigns it once and changes it in no other way ({@link namesWrittenBy}). One a
+ * subshell assigns is known in that subshell alone. One assigned after `&&` or `||` counts as assigned: should it be
+ * skipped, the name is most often empty, and a command that reads it prints nothing to colour.
  *
  * Called by {@link planOutput} and {@link readsApart} in place of {@link lex}.
  *
@@ -367,13 +413,10 @@ const replaceWord = (word, known) => {
 const readSegments = command => {
   const segments = lex(command)
   const assignmentCounts = new Map()
-  const appendedNames = new Set()
-  // first pass: count lasting assignments and spot any `NAME+=value` words anywhere in the command
+  const writtenNames = new Set()
+  // first pass: count lasting assignments and note the names changed in any other way, anywhere in the command
   for (const segment of segments) {
-    for (const word of segment.words) {
-      const appendMatch = APPEND_ASSIGN.exec(word.value)
-      if (appendMatch !== null) appendedNames.add(appendMatch[1])
-    }
+    for (const name of namesWrittenBy(segment)) writtenNames.add(name)
     for (const word of lastingAssignmentsOf(segment)) {
       const name = word.value.slice(0, word.value.indexOf('='))
       assignmentCounts.set(name, (assignmentCounts.get(name) ?? 0) + 1)
@@ -381,12 +424,16 @@ const readSegments = command => {
   }
 
   const known = new Map()
+  // the names known in a subshell alone, with the index of the first segment after it; the innermost ends first
+  const subshellNames = []
   const resolved = []
   // second pass: expand each segment from earlier known variables, then record its own lasting assignments
-  for (const segment of segments) {
+  for (const [index, segment] of segments.entries()) {
+    // a subshell that has ended takes its variables with it
+    while (subshellNames.length > 0 && subshellNames.at(-1).end <= index) known.delete(subshellNames.pop().name)
     const nextSegment = known.size === 0 ? segment : {
       ...segment,
-      words: segment.words.map(word => replaceWord(word, known)),
+      words: segment.words.flatMap(word => fieldsOf(word, known)),
       redirs: segment.redirs.map(word => replaceWord(word, known)),
       ...(segment.stdin ? { stdin: replaceWord(segment.stdin, known) } : {}),
     }
@@ -400,13 +447,13 @@ const readSegments = command => {
     for (const word of assignments) {
       const equalsIndex = word.value.indexOf('=')
       const name = word.value.slice(0, equalsIndex)
-      // a variable is known only when assigned once across the whole command and never appended to
-      if (assignmentCounts.get(name) !== 1 || appendedNames.has(name)) continue
-      const rhsValue = word.value.slice(equalsIndex + 1)
-      const rhsLiteral = word.literal.slice(equalsIndex + 1)
-      const expanded = expandWordParts(rhsValue, rhsLiteral, known)
+      // a variable is known only when assigned once across the whole command and changed in no other way
+      if (assignmentCounts.get(name) !== 1 || writtenNames.has(name)) continue
+      const assigned = { value: word.value.slice(equalsIndex + 1), literal: word.literal.slice(equalsIndex + 1), stretches: word.stretches.slice(equalsIndex + 1) }
+      const expanded = expandWordParts(assigned, known)
       // leave the variable unknown when any non-literal `$` or backtick remains after expansion
       if (hasUnexpandedSpecial(expanded.value, expanded.literal)) continue
+      if (segment.subshell !== null) subshellNames.push({ name, end: segment.subshell.end })
       if (isPureAssignment) known.set(name, expanded.value)
       else pendingKnown.set(name, expanded.value)
     }
@@ -721,8 +768,8 @@ const sniffJson = output => {
   try { JSON.parse(text); return 'json' } catch { return null }
 }
 
-/** Fence line opening or closing a fenced code block (0–3 spaces, then three backticks or tildes). Runs in O(1) time. */
-const FENCE_LINE = /^ {0,3}(?:```|~~~)/
+/** Fence line opening a fenced code block (0–3 spaces, then three or more backticks or tildes), and what follows the marks. */
+const FENCE_LINE = /^ {0,3}(`{3,}|~{3,})([^]*)/
 
 /** Level 2–6 Markdown heading. Runs in O(1) time (anchored at `^`, bounded quantifier). */
 const DEEP_HEADING = /^#{2,6} \S/
@@ -775,7 +822,8 @@ const hasInlineMarkdownMark = line => {
 export const sniffMarkdown = output => {
   // skip blocks past the sniffing cap so scanning stays bounded
   if (output.length > MAX_SNIFF) return null
-  let isInFence = false
+  // the marks of the code block the line stands in, '' outside any
+  let openFence = ''
   let hasDeepHeading = false
   let marks = 0
   let lineStart = 0
@@ -784,12 +832,15 @@ export const sniffMarkdown = output => {
     const newlineIndex = output.indexOf('\n', lineStart)
     const lineEnd = newlineIndex === -1 ? output.length : newlineIndex
     const line = output.slice(lineStart, lineEnd)
-    // a fence line opens or closes a fenced block and counts as one mark
-    if (FENCE_LINE.test(line)) {
-      isInFence = !isInFence
+    const [, fence, afterFence] = FENCE_LINE.exec(line) ?? [null, '', '']
+    // a block ends at a line of the marks that opened it, as many or more, with nothing after them: a ```` block can show ``` lines
+    const isClosing = openFence !== '' && fence.startsWith(openFence) && afterFence.trim() === ''
+    // a fence line that opens or closes a block counts as one mark
+    if (isClosing || (openFence === '' && fence !== '')) {
+      openFence = isClosing ? '' : fence
       marks++
       if (hasDeepHeading && marks >= 2) return 'md'
-    } else if (!isInFence) {
+    } else if (openFence === '') {
       // outside fences a line counts once: as a deep heading, else as one other mark
       if (DEEP_HEADING.test(line)) {
         hasDeepHeading = true
@@ -935,8 +986,10 @@ const GREP_CONTEXT_FLAGS = new Set([
   '--after-context', '--before-context', '--context',
   '--after', '--before',
   '--passthru', '--passthrough',
-  '-W', '--function-context',
 ])
+
+/** git grep's own flags for the whole function around a hit. ag's `-W` is the width of a row, and the others have neither. */
+const GIT_GREP_CONTEXT_FLAGS = new Set(['-W', '--function-context'])
 
 /**
  * Weak `grep` shape test used when the command's grep cannot print context rows: keeps `path:12:`, `path:` and `12:`
@@ -962,7 +1015,7 @@ const hasContextFlag = program => {
   const { flags } = grepArgs(program)
   // inspect each parsed flag for a named context flag or a single-digit shorthand (`-3`)
   for (const flag of flags) {
-    if (GREP_CONTEXT_FLAGS.has(flag) || /^-\d$/.test(flag)) return true
+    if (GREP_CONTEXT_FLAGS.has(flag) || /^-\d$/.test(flag) || (program.name === 'git' && GIT_GREP_CONTEXT_FLAGS.has(flag))) return true
   }
   return false
 }

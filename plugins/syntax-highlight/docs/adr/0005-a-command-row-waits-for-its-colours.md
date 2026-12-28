@@ -24,7 +24,7 @@ On Claude Code 2.1.350, with a probe mod and tmux:
 
 - A command's text appears once its colours are made, about 0.1 s after Claude Code has it. A worker that fails or takes longer than `ROW_WAIT_MS` hands the row to Claude Code. While three payloads in a row have failed (`LASTING_FAILURES`), no row waits.
 - A row Claude Code did draw first because the wait ran out is drawn in colour later only when it fits the main screen; a taller one stays Claude Code's, as a tall Output block does ([0004](0004-resumed-transcripts-are-drawn-before-mods-can-colour-them.md)). The count knows the row's own height, not what is drawn under it.
-- A resumed call's row is never waited for: Claude Code painted it before the mod was loaded. Its rows still on screen are coloured, and the rows that scrolled off stay plain above them.
+- A resumed call's row is never waited for: Claude Code painted it before the mod was loaded. It is coloured only when the whole row fits the main screen, as in the point above. Of one that fits, the part that has already scrolled off stays plain.
 - A grouped row waits for its command too, so a long grouped command is coloured and no longer kept plain.
 - The dot is dim until the call has a result. A row whose top scrolls off while the call runs keeps a dim dot, as Claude Code's own row does, and not a green one.
 - Lines after the first start at column 6, one column left of where they were. The layout is Claude Code's as read from 2.1.350: a release that changes it makes the two drawings differ again, and the live check in the README shows it.

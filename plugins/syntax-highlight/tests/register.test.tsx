@@ -2416,6 +2416,26 @@ test('an MCP row Claude Code drew before the mod could answer is not waited for,
   for (const handle of [tall, short, expanded]) await handle.unmount()
 })
 
+// Value: protects=an MCP row drawn before its group is known (verbose mode draws a resumed group's rows first) is drawn again once the group names it, and then coloured;
+//   fails_when=the group event asks for no redraw, so the row stays plain until something else redraws it; why_new=the other tests mount the group first; no_claim=the order Claude Code raises the events in
+test('an MCP row drawn before the group that names it is coloured once the group is drawn', async ($, on) => {
+  // Arrange: the row is drawn first, with its result
+  const seen = standInForClaudeCodeDrawingMcpRows(on)
+  on('process.run', (_, e) => redLinesOf(e.init?.stdin))
+  const row = await $.ui.mount(mcpRowWith('mcp-early', NOTE_RESULT))
+  const beforeGroup = (await textsOf(row)).map(t => t.text)
+  const redrawsBefore = seen.invalidations
+
+  // Act: the group's drawing alone, with no redraw by the test
+  const expanded = await $.ui.mount(groupOfCalls('group-mcp-early', [{ id: 'mcp-early', tool: READ_NOTE }], true))
+  await seen.untilInvalidations(redrawsBefore + 2)
+
+  // Assert: one redraw for the group's record and one for the colours
+  expect(beforeGroup).toEqual([CLAUDE_CODE_DRAWS])
+  expect(await textsOf(row)).toContainEqual({ text: '## Status', color: OUTPUT_RED })
+  for (const handle of [row, expanded]) await handle.unmount()
+})
+
 // Value: protects=a group of MCP calls alone is left folded as Claude Code draws it, and a group that holds a Bash call is still unfolded into rows, its MCP calls with it;
 //   fails_when=an MCP call makes a group unfold; no_claim=none beyond protects
 test('a group of MCP calls alone stays as Claude Code draws it, and a group that holds a Bash call is unfolded with its MCP calls', async ($, on) => {
