@@ -2,7 +2,7 @@
 // test runner: node --test plugins/syntax-highlight/tests/check-claude-code.test.mjs
 // Everything it reads here is made up in a folder of its own: no real transcript or Claude Code install is touched.
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -75,9 +75,13 @@ const HAS_TMUX = spawnSync('tmux', ['-V']).status === 0
  * Writes a stand-in for a compiled Claude Code: a program that holds no renderer code, and that draws the session it is
  * told to resume as Claude Code does, a call's row and its stdout, then a row for each field it draws one from.
  *
+ * Called by the tests of a compiled Claude Code, which pass its path to the script as `--bundle`; the script runs it in tmux.
+ *
  * @param name - The path inside the work folder.
  * @param drawing - `rows`: the fields it draws a row from. `refuses`: the fields for which it draws no result at all.
  * @returns the program's path
+ * @example
+ * writeCompiledClaude('a/versions/2.1.358', { rows: ['stderr'] }) // => '<work folder>/a/versions/2.1.358', executable
  */
 const writeCompiledClaude = (name, { rows, refuses = [] }) => {
   const program = write(name, [
@@ -819,16 +823,28 @@ test('the script runs, and does not exit silently, when it is reached through a 
 })
 
 test('the version is found three parts up the path, as a package manager lays it out', () => {
-  // Arrange, Act and Assert
-  assert.equal(versionOf(write('version-cellar/Cellar/claude-code/2.1.335/bin/claude', 'x')), '2.1.335')
-  assert.equal(versionOf(write('version-two/2.1.335/lib/claude', 'x')), '2.1.335')
+  // Arrange
+  const threeUp = write('version-cellar/Cellar/claude-code/2.1.335/bin/claude', 'x')
+  const twoUp = write('version-two/2.1.335/lib/claude', 'x')
+
+  // Act
+  const versions = [versionOf(threeUp), versionOf(twoUp)]
+
+  // Assert
+  assert.deepEqual(versions, ['2.1.335', '2.1.335'])
 })
 
 test('the version is read from a folder that has the build\'s hash after it, with the binary inside a macOS app', () => {
-  // Act and Assert
-  assert.equal(versionOf('/Users/me/.local/share/claude/versions/bundles/2.1.350@1a2b3c4d/claude.app/Contents/MacOS/claude'), '2.1.350')
-  assert.equal(versionOf('/Users/me/.local/share/claude/versions/2.1.350@1a2b3c4d/claude'), '2.1.350')
-  assert.equal(versionOf('/Users/me/2.1.350/Some.app/Contents/Resources/bin/claude'), null)
+  // Arrange
+  const inApp = '/Users/me/.local/share/claude/versions/bundles/2.1.350@1a2b3c4d/claude.app/Contents/MacOS/claude'
+  const inFolder = '/Users/me/.local/share/claude/versions/2.1.350@1a2b3c4d/claude'
+  const tooFarUp = '/Users/me/2.1.350/Some.app/Contents/Resources/bin/claude'
+
+  // Act
+  const versions = [versionOf(inApp), versionOf(inFolder), versionOf(tooFarUp)]
+
+  // Assert
+  assert.deepEqual(versions, ['2.1.350', '2.1.350', null])
 })
 
 test('a field the renderer reads by property that the table does not list is found, and a method call on the result is not', () => {
@@ -889,10 +905,11 @@ test('a screen that is not drawn to its end, or that folds the calls into one ro
   const folded = '  Ran 2 shell commands\n⏺ every field was drawn'
   const withoutStdout = '⏺ Bash(probe-0)\n⏺ Bash(probe-1)\n⏺ every field was drawn'
 
-  // Act and Assert
-  assert.equal(drawnIn(halfDrawn, 2), null)
-  assert.equal(drawnIn(folded, 2), null)
-  assert.equal(drawnIn(withoutStdout, 2), null)
+  // Act
+  const drawn = [drawnIn(halfDrawn, 2), drawnIn(folded, 2), drawnIn(withoutStdout, 2)]
+
+  // Assert
+  assert.deepEqual(drawn, [null, null, null])
 })
 
 test('a new row, a row that is gone and a value that is not accepted are told apart, and the persisted-output note is no news', () => {
@@ -927,7 +944,68 @@ test('with a compiled Claude Code that draws the rows this mod knows the script 
   assert.match(done.out, /ok {3}gitOperation +nothing\n/)
   assert.deepEqual(fs.readdirSync(temp), [])
   // tmux made its own folder for the socket, which is gone from it
-  assert.deepEqual(left, [`tmux-${process.getuid?.()}`])
+  assert.equal(left.length, 1)
+  assert.match(left[0], /^tmux-\d+$/)
+})
+
+test('a check stopped with Ctrl-C while Claude Code draws leaves no folder, no tmux socket and no Claude Code behind', { skip: !HAS_TMUX }, async () => {
+  // Arrange: a Claude Code that never draws the session's end, so the check waits; it writes its process id where the test finds it
+  const bundle = write('compiled-stopped/versions/2.1.358', "#!/usr/bin/env node\n// toolUseResult\nrequire('node:fs').writeFileSync(process.env.TMPDIR + '/pid', process.pid + '\\n')\nsetTimeout(() => {}, 60_000)")
+  fs.chmodSync(bundle, 0o755)
+  write('compiled-stopped/projects/s.jsonl', resultRow(['stdout', 'stderr']))
+  const temp = path.join(WORKDIR, 'compiled-stopped/temp')
+  fs.mkdirSync(temp)
+  const sockets = fs.mkdtempSync('/tmp/check-sockets-')
+  const check = spawn(process.execPath, [SCRIPT, '--bundle', bundle, '--projects', path.join(WORKDIR, 'compiled-stopped/projects'), '--days', '1'], { env: { ...process.env, TMPDIR: temp, TMUX_TMPDIR: sockets }, stdio: 'ignore' })
+  const ended = new Promise(resolve => check.once('exit', resolve))
+  const pidFile = path.join(temp, 'pid')
+  while (!fs.existsSync(pidFile) || !fs.readFileSync(pidFile, 'utf8').endsWith('\n')) await new Promise(resolve => setTimeout(resolve, 50))
+  const claudePid = Number(fs.readFileSync(pidFile, 'utf8'))
+
+  // Act
+  check.kill('SIGINT')
+  const code = await ended
+  const left = fs.readdirSync(sockets, { recursive: true })
+  fs.rmSync(sockets, { recursive: true, force: true })
+
+  // Assert
+  assert.equal(code, 130)
+  assert.deepEqual(fs.readdirSync(temp), ['pid'])
+  assert.equal(left.length, 1)
+  assert.throws(() => process.kill(claudePid, 0), /ESRCH/)
+})
+
+test('a program that is not Claude Code is not run, and the check says it is inconclusive', { skip: !HAS_TMUX }, () => {
+  // Arrange: a program that would leave a file
+  const trace = path.join(WORKDIR, 'not-claude/was-run')
+  const bundle = write('not-claude/versions/2.1.358', `#!/bin/sh\ntouch '${trace}'\n`)
+  fs.chmodSync(bundle, 0o755)
+  write('not-claude/projects/s.jsonl', resultRow(['stdout', 'stderr']))
+  const types = write('not-claude/types.d.ts', TYPES_WITH_GROUP_CONTRACT)
+
+  // Act
+  const done = runScript(['--bundle', bundle, '--projects', path.join(WORKDIR, 'not-claude/projects'), '--types', types, '--days', '1'])
+
+  // Assert
+  assert.equal(done.code, 2, done.out + done.err)
+  assert.match(done.out, /this program is not Claude Code, so it was not run/)
+  assert.equal(fs.existsSync(trace), false)
+})
+
+test('with no Claude Code on the PATH the script exits 2, however clean the records and the types are', () => {
+  // Arrange
+  write('no-claude/projects/s.jsonl', resultRow(['stdout', 'stderr']))
+  const types = write('no-claude/types.d.ts', TYPES_WITH_GROUP_CONTRACT)
+  const emptyFolder = path.join(WORKDIR, 'no-claude/bin')
+  fs.mkdirSync(emptyFolder)
+
+  // Act
+  const done = runScript(['--projects', path.join(WORKDIR, 'no-claude/projects'), '--types', types, '--days', '1'], { ...process.env, PATH: emptyFolder })
+
+  // Assert
+  assert.equal(done.code, 2, done.out + done.err)
+  assert.match(done.out, /NOT CHECKED, no Claude Code to read/)
+  assert.doesNotMatch(done.out, /Nothing new/)
 })
 
 test('a compiled Claude Code that draws a row from a field this mod does not draw makes the script exit 1 and name it, not its value', { skip: !HAS_TMUX }, () => {

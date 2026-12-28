@@ -16,7 +16,7 @@
 // seen drawing, there were no records, or the types are missing or were written by another Claude Code): look by hand, as
 // docs/adr/0002 says. When both hold, 1 is the code: a change found is not hidden by a source that was not read.
 
-import { execFile } from 'node:child_process'
+import { execFile, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -41,8 +41,6 @@ const run = promisify(execFile)
 // how long Claude Code gets to draw the made-up session, which takes about 2 s, and how often the screen is read meanwhile
 const DRAW_TIMEOUT_MS = 20_000
 const DRAW_POLL_MS = 100
-// how long Claude Code gets to end by itself once its terminal is gone: it still writes in its config folder meanwhile
-const DRAW_EXIT_MS = 5_000
 // the screen the session is drawn on: a field takes up to 8 rows, and a row that scrolled off is not read
 const DRAW_COLUMNS = 200
 const DRAW_ROWS_PER_FIELD = 8
@@ -276,6 +274,7 @@ export const countKeysInTranscript = async (file, keys, root = null, samples = n
       records++
       for (const [key, value] of Object.entries(result)) {
         keys.set(key, (keys.get(key) ?? 0) + 1)
+        // one value is enough to have Claude Code draw the field, and the rest stay out of memory
         if (!samples.has(key)) samples.set(key, value)
       }
     }
@@ -482,7 +481,9 @@ export const compareWithTable = (renderer, keys) => ({
  *
  * @param {Array<Record<string, unknown>>} results - What each call's result holds beside its stdout.
  * @param {{ sessionId: string; cwd: string }} session - The session's id, and the folder it ran in.
- * @returns {string} the transcript's lines
+ * @returns {string} the transcript's lines: one for the prompt, two for each call and its result, one for the last answer
+ * @example
+ * transcriptOf([{}, { stderr: 'text' }], { sessionId: '…', cwd: '/tmp/a' }).trim().split('\n').length // => 6
  */
 export const transcriptOf = (results, { sessionId, cwd }) => {
   const rows = []
@@ -492,13 +493,14 @@ export const transcriptOf = (results, { sessionId, cwd }) => {
     rows.push(JSON.stringify({ parentUuid, isSidechain: false, type, message, uuid, timestamp: new Date(rows.length * 1000).toISOString(), userType: 'external', cwd, sessionId, version: '2.1.358', ...more }))
     parentUuid = uuid
   }
-  const answer = (id, content) => ({ id, type: 'message', role: 'assistant', model: 'claude', content, stop_reason: null, stop_sequence: null, usage: { input_tokens: 0, output_tokens: 0 } })
+  const answer = (messageId, content) => ({ id: messageId, type: 'message', role: 'assistant', model: 'claude', content, stop_reason: null, stop_sequence: null, usage: { input_tokens: 0, output_tokens: 0 } })
   add('user', { role: 'user', content: 'draw' })
-  results.forEach((result, n) => {
-    const id = `toolu_probe${n}`
-    const stdout = `probe-${n}`
-    add('assistant', answer(`msg_${n}`, [{ type: 'tool_use', id, name: 'Bash', input: { command: stdout } }]))
-    add('user', { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: stdout, is_error: false }] }, {
+  // a call for each result, so a row on the screen belongs to one field alone
+  results.forEach((result, callIndex) => {
+    const toolUseId = `toolu_probe${callIndex}`
+    const stdout = `probe-${callIndex}`
+    add('assistant', answer(`msg_${callIndex}`, [{ type: 'tool_use', id: toolUseId, name: 'Bash', input: { command: stdout } }]))
+    add('user', { role: 'user', content: [{ type: 'tool_result', tool_use_id: toolUseId, content: stdout, is_error: false }] }, {
       toolUseResult: { stdout, stderr: '', interrupted: false, isImage: false, noOutputExpected: false, ...result },
     })
   })
@@ -523,14 +525,18 @@ export const transcriptOf = (results, { sessionId, cwd }) => {
 export const drawnIn = (screen, count) => {
   const lines = screen.split('\n').map(line => line.trim()).filter(line => line !== '')
   const end = lines.findIndex(line => line.includes(DRAW_END))
-  const starts = Array.from({ length: count }, (_, n) => lines.findIndex(line => line.includes(`Bash(probe-${n})`)))
+  const starts = Array.from({ length: count }, (_, callIndex) => lines.findIndex(line => line.includes(`Bash(probe-${callIndex})`)))
+  // a screen still being drawn, or one that folds the calls, would show a row as missing
   if (end === -1 || starts.includes(-1)) return null
   // the rows between a call and the next one, with the call's own number taken out so that they compare
-  const bodies = starts.map((start, n) => lines.slice(start + 1, starts[n + 1] ?? end).map(line => line.replace(`probe-${n}`, 'probe')))
+  const bodies = starts.map((start, callIndex) => lines.slice(start + 1, starts[callIndex + 1] ?? end).map(line => line.replace(`probe-${callIndex}`, 'probe')))
   const plain = bodies[0]
+  // every call is compared with the first: when that one is not a lone stdout, no comparison holds
   if (plain.length !== 1 || !plain[0].endsWith('probe')) return null
   return bodies.map(body => {
+    // the same as a lone stdout: the field drew nothing
     if (body.join('\n') === plain[0]) return 'nothing'
+    // with the stdout there, what is left is the field's row; without it, Claude Code did not take the result at all
     return body.some(line => line.endsWith('probe')) ? 'row' : 'refused'
   })
 }
@@ -542,6 +548,9 @@ export const drawnIn = (screen, count) => {
  * no setting, plugin or hook of the person is loaded, and with an address that answers nothing, so nothing can be sent.
  * Verbose output is on: without it Claude Code may fold the calls into one row, and shows fewer rows under a stdout.
  *
+ * The session holds values from the person's records, so its folder is deleted however this ends: at the end, on an error,
+ * and when the script is told to stop (Ctrl-C, a closed terminal, SIGTERM). Only SIGKILL leaves it, readable by the person alone.
+ *
  * @param {string} bundle - The Claude Code binary, which is run.
  * @param {Map<string, unknown>} samples - The fields to draw, each with one value.
  * @returns {Promise<Map<string, 'nothing' | 'row' | 'refused'>>} what {@link drawnIn} says of each field; rejects with the
@@ -551,11 +560,33 @@ export const drawnIn = (screen, count) => {
  */
 export const drawFields = async (bundle, samples) => {
   fs.accessSync(bundle, fs.constants.X_OK)
+  // a wrong --bundle, or another program called `claude`, is not to be run: Claude Code names this key in what it writes
+  if (windowsAround(bundle, 'toolUseResult', 0, 0).length === 0) throw new Error('this program is not Claude Code, so it was not run')
   const folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'check-claude-code-')))
   const server = path.basename(folder)
-  let pid = 0
   let socket = ''
-  const tmux = (/** @type {string[]} */ ...args) => run('tmux', ['-L', server, '-f', '/dev/null', ...args], { env: drawEnvironment(folder), timeout: DRAW_TIMEOUT_MS })
+  const env = drawEnvironment(folder)
+  const tmux = (/** @type {string[]} */ ...args) => run('tmux', ['-L', server, '-f', '/dev/null', ...args], { env, timeout: DRAW_TIMEOUT_MS })
+  // ends the session and deletes what it left; nothing in it waits, so a signal's handler can run it too
+  const cleanUp = () => {
+    const tmuxNow = (/** @type {string[]} */ ...args) => spawnSync('tmux', ['-L', server, ...args], { env, encoding: 'utf8', timeout: DRAW_TIMEOUT_MS }).stdout ?? ''
+    // killed while tmux still holds it, so its number cannot belong to another program, and before its folder goes: a
+    // Claude Code that ends by itself writes there first
+    for (const pid of tmuxNow('list-panes', '-a', '-F', '#{pane_pid}').split('\n').map(Number)) {
+      // an empty line reads as 0, which would name this script's own group
+      if (pid > 1) process.kill(pid, 'SIGKILL')
+    }
+    tmuxNow('kill-server')
+    // a tmux server that has ended leaves its socket behind
+    if (socket !== '') fs.rmSync(socket, { force: true })
+    fs.rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: DRAW_POLL_MS })
+  }
+  const stopSignals = /** @type {const} */ (['SIGINT', 'SIGTERM', 'SIGHUP'])
+  const onStop = (/** @type {NodeJS.Signals} */ signal) => {
+    cleanUp()
+    process.exit(128 + os.constants.signals[signal])
+  }
+  for (const signal of stopSignals) process.once(signal, onStop)
   try {
     const cwd = path.join(folder, 'project')
     const sessionId = randomUUID()
@@ -568,46 +599,33 @@ export const drawFields = async (bundle, samples) => {
     fs.writeFileSync(path.join(sessions, `${sessionId}.jsonl`), transcriptOf(results, { sessionId, cwd }))
 
     const rows = results.length * DRAW_ROWS_PER_FIELD + DRAW_ROWS_AROUND
-    const started = await tmux('new-session', '-d', '-P', '-F', '#{pane_pid} #{socket_path}', '-x', String(DRAW_COLUMNS), '-y', String(rows), '-c', cwd, bundle, '--resume', sessionId)
-    const [panePid, ...socketPath] = started.stdout.trim().split(' ')
-    pid = Number(panePid)
-    socket = socketPath.join(' ')
+    const started = await tmux('new-session', '-d', '-P', '-F', '#{socket_path}', '-x', String(DRAW_COLUMNS), '-y', String(rows), '-c', cwd, bundle, '--resume', sessionId)
+    socket = started.stdout.trim()
     const deadline = Date.now() + DRAW_TIMEOUT_MS
     // read the screen until the session's last line is on it; a binary that ended took its tmux server with it, and is thrown
     while (Date.now() < deadline) {
       const drawn = drawnIn((await tmux('capture-pane', '-p')).stdout, results.length)
-      if (drawn !== null) return new Map([...samples.keys()].map((field, n) => [field, drawn[n + 1]]))
+      // the first call holds no field, so a field's call is one further on
+      if (drawn !== null) return new Map([...samples.keys()].map((field, fieldIndex) => [field, drawn[fieldIndex + 1]]))
       await new Promise(resolve => setTimeout(resolve, DRAW_POLL_MS))
     }
     throw new Error(`the made-up session was not on the screen after ${DRAW_TIMEOUT_MS / 1000} s`)
   } finally {
-    await tmux('kill-server').catch(() => {})
-    if (pid > 0) await endOf(pid)
-    // a tmux server that has ended leaves its socket behind
-    if (socket !== '') fs.rmSync(socket, { force: true })
-    fs.rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: DRAW_POLL_MS })
+    cleanUp()
+    for (const signal of stopSignals) process.off(signal, onStop)
   }
 }
 
 /**
- * Waits until a process has ended, and kills it when it has not after {@link DRAW_EXIT_MS}. Called by {@link drawFields}
- * before it deletes the folder the process writes in.
+ * The environment {@link drawFields} runs tmux and Claude Code in: what a terminal program needs, and nothing of the person's
+ * Claude Code.
  *
- * @param {number} pid - The process.
- * @returns {Promise<void>} once the process is gone, or was told to go
+ * @param {string} folder - The private temporary folder of the made-up session; its `config` stands in for `~/.claude`.
+ * @returns {Record<string, string | undefined>} a few variables of the person's own (`PATH`, `HOME`, the temporary folders),
+ *   and those that keep Claude Code in the folder and off the network
+ * @example
+ * drawEnvironment('/tmp/check-claude-code-a1').CLAUDE_CONFIG_DIR // => '/tmp/check-claude-code-a1/config'
  */
-const endOf = async pid => {
-  const deadline = Date.now() + DRAW_EXIT_MS
-  try {
-    // signal 0 only asks whether the process is there: it throws once it is not
-    while (process.kill(pid, 0) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, DRAW_POLL_MS))
-    process.kill(pid, 'SIGKILL')
-  } catch {
-    // ended
-  }
-}
-
-/** The environment {@link drawFields} runs in: what a terminal program needs, and nothing of the person's Claude Code. */
 const drawEnvironment = (/** @type {string} */ folder) => ({
   ...Object.fromEntries(['PATH', 'HOME', 'USER', 'TMPDIR', 'TMUX_TMPDIR'].flatMap(name => (process.env[name] === undefined ? [] : [[name, process.env[name]]]))),
   LC_ALL: 'en_US.UTF-8',
@@ -745,7 +763,11 @@ const main = async argv => {
   } catch (error) {
     bundleError = error
   }
-  if (bundleError !== null) {
+  if (bundle === null) {
+    // with no Claude Code to look at, the records and the types alone cannot say "nothing new"
+    isInconclusive = true
+    say('Bash result renderer: NOT CHECKED, no Claude Code to read.')
+  } else if (bundleError !== null) {
     // one source that cannot be read leaves the others to be checked
     isInconclusive = true
     say(`Bash result renderer: could not read the bundle: ${printable(String(bundleError), 300)}`)
@@ -786,7 +808,7 @@ const main = async argv => {
     say(`Records: could not read ${printable(settings.projects, 300)}: ${printable(String(error), 300)}`)
   }
 
-  // --- the rows Claude Code draws, when the code that draws them could not be read
+  // --- the rows Claude Code draws, when the code that draws them could not be read (a compiled one)
   let drawing = { newRows: /** @type {string[]} */ ([]), goneRows: /** @type {string[]} */ ([]), refused: /** @type {string[]} */ ([]) }
   if (bundle !== null && bundleError === null && renderer === null) {
     say()
@@ -801,6 +823,7 @@ const main = async argv => {
         const mark = drawing.newRows.includes(field) ? 'NEW ' : drawing.goneRows.includes(field) ? 'GONE' : drawing.refused.includes(field) ? '??  ' : 'ok  '
         say(`  ${mark} ${printable(field).padEnd(32)} ${DRAWN_TEXT[drawn.get(field) ?? 'refused']}${ROWS_LEFT_OUT.has(field) ? ' (known, left out: docs/adr/0002)' : ''}`)
       }
+      // a result that was not drawn says nothing of its field, neither that it draws a row nor that it does not
       if (drawing.refused.length > 0) {
         isInconclusive = true
         say(`  Claude Code drew nothing for a result with ${drawing.refused.map(name => printable(name)).join(', ')}: it does not accept the value. Look at one in a session.`)
@@ -854,10 +877,12 @@ const main = async argv => {
     say('  If Claude Code draws a row from it under the stdout: add it to `siblingRow` in bash-result-fields.mjs and to colourableResult in hooks/register.tsx, so the block keeps that row.')
     say('  If it draws nothing under a non-empty stdout: put it in `noRow`. (Embedding Claude Code\'s drawing for a field that draws nothing makes it draw "(No output)".)')
   }
+  // the case the check is for: a coloured block would drop this row
   if (drawing.newRows.length > 0) {
     needsLook = true
     say(`LOOK: Claude Code draws a row from ${drawing.newRows.map(name => printable(name)).join(', ')}, which a coloured block would drop. Add it to \`siblingRow\` in bash-result-fields.mjs and to colourableResult in hooks/register.tsx.`)
   }
+  // the hook asks for a row that is no longer there
   if (drawing.goneRows.length > 0) {
     needsLook = true
     say(`LOOK: Claude Code no longer draws a row from ${drawing.goneRows.join(', ')}. The hook still asks it to under a coloured block, and with nothing else to draw it draws "(No output)": take the field out of \`siblingRow\` and out of colourableResult.`)
