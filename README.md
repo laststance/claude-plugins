@@ -11,6 +11,7 @@ Claude Code plugins and mods by [Laststance.io](https://github.com/laststance). 
 | [disallow-todos-md](plugins/disallow-todos-md) | Refuses writes to `TODOS.md` and `TODO.md`, by file tools, MCP tools and shell commands, and tells Claude to file each follow-up item as an issue in the project's tracker instead | (mod) |
 | [lsp-serena](plugins/lsp-serena) | Connects [Serena](https://github.com/oraios/serena) with its language server tools only, so Claude can rename, replace and delete code by symbol. No memory tools; made to run with serena-activate | (MCP server) |
 | [open-in-editor](plugins/open-in-editor) | Opens the session's project root in your editor of choice (macOS) | `/vscode` `/cursor` `/devin-desktop` `/webstorm` `/phpstorm` `/zed` |
+| [open-repo](plugins/open-repo) | Opens the session's GitHub repository in your default browser, and leaves nothing of it in the conversation (macOS) | `/repo` |
 | [serena-activate](plugins/serena-activate) | Briefs Claude on Serena in the system prompt and puts its tools in front, so it is used without being asked | (mod) |
 | [show-system-prompt](plugins/show-system-prompt) | Shows the system prompt of the running session, and nothing else | `/show-system-prompt` |
 | [swarm-agy](plugins/swarm-agy) | Hands parallel work to Antigravity CLI workers on Gemini models, shows them under the prompt and brings their reports back to Claude | `/swarm-agy` |
