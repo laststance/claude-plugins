@@ -2,6 +2,8 @@
 
 A Claude Code plugin that connects [Serena](https://github.com/oraios/serena) with its language server (LSP) tools **only**. Claude can read *and write* code by symbol: rename, replace, insert, delete. Serena's memory tools, and its file and text-search tools, are off.
 
+![Claude renames openItems to listOpen with Serena's Rename Symbol tool, and git diff --stat shows both changed files](docs/lsp-serena.gif)
+
 ## Why
 
 The official LSP plugins for Claude Code only read: definitions, references, diagnostics. Claude cannot rename a symbol with them. Serena can, but it also brings a memory system beside Claude Code's own, and file tools that Claude Code already has.

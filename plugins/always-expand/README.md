@@ -2,6 +2,8 @@
 
 A Claude Code mod that adds `/expand`: a toggle that keeps every collapsed row drawn in full, the way `ctrl+o` shows it. No more `… +27 lines (ctrl+o to expand)` or `Thought for 3s (ctrl+o to expand)`.
 
+![Typing /expand unfolds the output of a Bash call from one line to all twelve; typing it again folds it back](docs/always-expand.gif)
+
 ```text
 ⏺ Bash(seq 1 30)            ⏺ Bash(seq 1 30)
   ⎿  1                        ⎿  1

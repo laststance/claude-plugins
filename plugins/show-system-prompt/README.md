@@ -2,6 +2,8 @@
 
 A Claude Code mod that shows the system prompt of the running session, and only that. Type `/show-system-prompt` to read it as the model does, Markdown marks included.
 
+![Typing /show-system-prompt opens a pane with the system prompt, which scrolls and closes with Esc](docs/show-system-prompt.gif)
+
 ## Install
 
 At the prompt of a Claude Code terminal session:

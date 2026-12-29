@@ -2,6 +2,8 @@
 
 A Claude Code mod that makes [Serena](https://github.com/oraios/serena) ready in every session **without Claude having to do anything**.
 
+![The toast Serena ✓ todo appears, and Claude answers where a function is used by calling Serena without being asked](docs/serena-activate.gif)
+
 ## Why
 
 Serena's own SessionStart hook (`serena-hooks activate`) only *asks* Claude to call `activate_project` and to read the instructions manual. Claude often skips that, and with the recommended Claude Code setup (`--context claude-code --project-from-cwd`) there is no `activate_project` tool at all: the server already activated the project when it started. Claude never learns that Serena is ready, and falls back to `Read` and `Grep`.

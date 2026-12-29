@@ -2,6 +2,8 @@
 
 A Claude Code mod that opens the GitHub repository of the session's project in your default browser. macOS only.
 
+![Typing /repo opens the project's GitHub page in Safari, and a toast in the terminal says so](docs/open-repo.gif)
+
 | Command | Opens |
 | --- | --- |
 | `/repo` | The web page of the project's `origin` remote, such as `https://github.com/laststance/claude-plugins` |

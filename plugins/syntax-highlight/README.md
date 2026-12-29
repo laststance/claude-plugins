@@ -2,6 +2,8 @@
 
 A Claude Code mod that syntax-highlights the commands Claude runs **and what they print**, using your editor's colour theme and TextMate grammars. Markdown files, JSON, diffs, `ls -l` listings, `grep -n` hits and `plutil -p` dumps come out coloured instead of plain grey-on-black, and so does a Markdown note an MCP tool returns.
 
+![Claude runs cat, jq and grep; the commands and the Markdown, JSON and grep hits they print are coloured](docs/syntax-highlight.gif)
+
 ![Bash commands and their output, coloured](docs/syntax-highlight.png)
 
 It is a fork of [syntax-cmd](https://github.com/Lucasbk38/claude-syntax-cmd) by Lucasbk38, which colours the commands; this fork adds the output. Everything syntax-cmd does is kept.

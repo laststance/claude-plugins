@@ -2,6 +2,8 @@
 
 A Claude Code mod that hands parallel work to [Antigravity CLI](https://antigravity.google/docs/cli/) workers on Gemini models. Claude splits the task and checks the results; the reading, searching and rewriting runs on your Antigravity plan instead of your Claude quota.
 
+![Claude starts three Gemini workers, one per file; rows under the prompt show what each does, then their reports arrive and Claude sums them up](docs/swarm-agy.gif)
+
 ![Five workers under the prompt: one waits with a question, which has just reached Claude, and four run](docs/swarm-agy.png)
 
 - **Two-way messages.** A worker's report or question reaches Claude by itself, and Claude's answer goes back to the same worker, which still knows what it did.
