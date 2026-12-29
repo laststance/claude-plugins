@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 
 import { findShellWrite } from '../hooks/utils/findShellWrite'
+import { measureGrowth } from './measureGrowth'
 
 describe('variables that a command line assigned', () => {
   test('refuses a write through a variable that eval, bash -c and su -c read from the shell around them', () => {
@@ -94,37 +95,33 @@ describe('variables that a command line assigned', () => {
 })
 
 describe('what a command line may add by replacing variables', () => {
-  test('reads a command that copies one long value into a hundred thousand words without growing without limit', () => {
-    // Arrange
-    const longValue = 'x'.repeat(9000)
-    const copies = Array.from({ length: 100_000 }, (_, index) => `$A${index % 10}`).join(' ')
-    const command = `A0=${longValue}\necho ${copies}\necho y >> TODOS.md`
+  test('replaces no more variables once the copies of one long value have added a million characters', { timeoutMs: 120_000 }, () => {
+    // Arrange: each copy adds 4,000 characters, so 240 copies stay under a million and 260 do not
+    const commandOf = (copyCount: number) =>
+      `A=${'x'.repeat(4_000)}\nFILE=TODOS.md\necho ${'$A '.repeat(copyCount)}\necho y >> "$FILE"`
 
     // Act
-    // gstack-timing-ok: the budget keeps this near a tenth of a second; the bound below is the contract
-    const startedAt = performance.now()
-    const written = findShellWrite(command, 'posix')
-    const elapsedMs = performance.now() - startedAt
+    const writtenUnderTheLimit = findShellWrite(commandOf(240), 'posix')
+    const writtenPastTheLimit = findShellWrite(commandOf(260), 'posix')
 
     // Assert
-    expect(written).toBe('TODOS.md')
-    expect(elapsedMs).toBeLessThan(3000)
+    expect(writtenUnderTheLimit).toBe('TODOS.md')
+    expect(writtenPastTheLimit).toBeUndefined()
   })
 
-  test('reads a command that assigns a hundred thousand plain variables before the one that holds TODOS.md', () => {
+  test('reads sixteen thousand plain variables in time proportional to their count, and still knows the one after them that holds TODOS.md', { timeoutMs: 120_000 }, () => {
     // Arrange
-    const assignments = Array.from({ length: 100_000 }, (_, index) => `V${index}=x`).join('\n')
-    const command = `${assignments}\nFILE=TODOS.md\necho y >> "$FILE"`
+    const commandOf = (count: number) => {
+      const assignments = Array.from({ length: count }, (_, index) => `V${index}=x`).join('\n')
+      return `${assignments}\nFILE=TODOS.md\necho y >> "$FILE"`
+    }
 
     // Act
-    // gstack-timing-ok: linear in the length of the command; the bound below is the contract
-    const startedAt = performance.now()
-    const written = findShellWrite(command, 'posix')
-    const elapsedMs = performance.now() - startedAt
+    const { result: written, growth } = measureGrowth(command => findShellWrite(command, 'posix'), commandOf, 16_000)
 
     // Assert
     expect(written).toBe('TODOS.md')
-    expect(elapsedMs).toBeLessThan(3000)
+    expect(growth).toBeLessThan(3)
   })
 })
 
@@ -194,22 +191,32 @@ describe('shell syntax that changes what a > or a delimiter means', () => {
     expect(written).toBe('TODOS.md')
   })
 
-  test('reads a command line of a hundred thousand substitutions in a heredoc and in env -S without failing', () => {
+  test('reads three hundred thousand substitutions in a heredoc and four hundred thousand words in env -S without failing', { timeoutMs: 120_000 }, () => {
     // Arrange
     const heredoc = `cat <<EOF\n${'$(a) '.repeat(300_000)}\nEOF\necho x >> TODOS.md`
     const envStrings = `env -S '${'a '.repeat(400_000)}'; echo x >> TODOS.md`
 
     // Act
-    // gstack-timing-ok: linear in the length of the command; the bounds below are the contract
-    const startedAt = performance.now()
     const writtenAfterHeredoc = findShellWrite(heredoc, 'posix')
     const writtenAfterEnvStrings = findShellWrite(envStrings, 'posix')
-    const elapsedMs = performance.now() - startedAt
 
     // Assert
     expect(writtenAfterHeredoc).toBe('TODOS.md')
     expect(writtenAfterEnvStrings).toBe('TODOS.md')
-    expect(elapsedMs).toBeLessThan(5000)
+  })
+
+  test('reads the substitutions in a heredoc and the words in env -S in time proportional to their count', { timeoutMs: 120_000 }, () => {
+    // Arrange
+    const heredocOf = (count: number) => `cat <<EOF\n${'$(a) '.repeat(count)}\nEOF\necho x >> TODOS.md`
+    const envStringsOf = (count: number) => `env -S '${'a '.repeat(count)}'; echo x >> TODOS.md`
+
+    // Act
+    const heredoc = measureGrowth(command => findShellWrite(command, 'posix'), heredocOf, 40_000)
+    const envStrings = measureGrowth(command => findShellWrite(command, 'posix'), envStringsOf, 80_000)
+
+    // Assert
+    expect(heredoc.growth).toBeLessThan(3)
+    expect(envStrings.growth).toBeLessThan(3)
   })
 })
 
@@ -272,18 +279,15 @@ describe('Windows shells and cmd', () => {
 })
 
 describe('a PowerShell list of paths that is very long', () => {
-  test('reads a list of a hundred and fifty thousand paths written with blanks after the commas, and finds TODO.md at its end', () => {
+  test('reads a list of sixteen thousand paths written with blanks after the commas in time proportional to its length, and finds TODO.md at its end', { timeoutMs: 120_000 }, () => {
     // Arrange
-    const command = `Set-Content ${'a.md, '.repeat(150_000)}TODO.md -Value x`
+    const commandOf = (count: number) => `Set-Content ${'a.md, '.repeat(count)}TODO.md -Value x`
 
     // Act
-    // gstack-timing-ok: the words of a list are joined once; the bound below is the contract
-    const startedAt = performance.now()
-    const written = findShellWrite(command, 'powershell')
-    const elapsedMs = performance.now() - startedAt
+    const { result: written, growth } = measureGrowth(command => findShellWrite(command, 'powershell'), commandOf, 16_000)
 
     // Assert
     expect(written).toBe('TODO.md')
-    expect(elapsedMs).toBeLessThan(3000)
+    expect(growth).toBeLessThan(3)
   })
 })

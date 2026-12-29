@@ -1,0 +1,75 @@
+/** How many times as long as the short command the long one is. */
+const LENGTH_FACTOR = 16
+
+/** How often both sides are timed; the least time of each side counts, since load only ever adds to a time. */
+const ROUND_COUNT = 4
+
+/**
+ * How often they are timed when they are quick. When the system gives the processor to another program for a moment, a
+ * read of 3 ms takes 10 to 250 ms: on a busy machine that hits every second or third read, and at times four in a row.
+ */
+const QUICK_ROUND_COUNT = 20
+
+/** The sides are quick when the least time of either is under this: one side alone may have been held up in each round so far. */
+const QUICK_SIDE_MS = 50
+
+/** What {@link measureGrowth} answers. */
+export type GrowthMeasurement<Result> = {
+  /** What the reader answered for the long command. */
+  result: Result
+  /** The time of one long read divided by the time of sixteen short ones. */
+  growth: number
+}
+
+/** The milliseconds that `run` takes. */
+function millisecondsOf(run: () => void): number {
+  // gstack-timing-ok: only compared with another time taken right beside it, never with a fixed limit
+  const startedAtMs = performance.now()
+  run()
+  return performance.now() - startedAtMs
+}
+
+/**
+ * Tells how the time of a reader grows with the length of what it reads, whatever the speed and the load of the machine.
+ *
+ * Why it exists: a limit in milliseconds fails when the machine is busy and nothing is wrong. Here one read of a long
+ * command is timed against sixteen reads of a command a sixteenth as long. Both sides last equally long when the time is in
+ * proportion to the length, so load slows both. Called by the tests of commands that could make the hook slow, which
+ * expect a growth of less than 3.
+ *
+ * @param read - The reader under test.
+ * @param commandOf - Builds a command from a count. When the reader must not pay for the product of two lengths, both grow with the count.
+ * @param count - The count of the long command, a multiple of sixteen.
+ * @returns
+ * - `result`: what the reader answered for the long command
+ * - `growth`: about 1 for a time in proportion to the length, up to 16 for a time that grows with its square
+ * @example
+ * measureGrowth(command => findShellWrite(command, 'posix'), count => `${'true; '.repeat(count)}echo x >> TODOS.md`, 8_000)
+ * // => { result: 'TODOS.md', growth: 1.02 }
+ */
+export function measureGrowth<Result>(
+  read: (command: string) => Result,
+  commandOf: (count: number) => string,
+  count: number,
+): GrowthMeasurement<Result> {
+  const shortCommand = commandOf(count / LENGTH_FACTOR)
+  const longCommand = commandOf(count)
+  // Not timed: the first read also pays for compiling the reader
+  const result = read(longCommand)
+
+  let leastShortMs = Infinity
+  let leastLongMs = Infinity
+  let roundCount = ROUND_COUNT
+  for (let round = 0; round < roundCount; round += 1) {
+    const shortMs = millisecondsOf(() => {
+      for (let readCount = 0; readCount < LENGTH_FACTOR; readCount += 1) read(shortCommand)
+    })
+    const longMs = millisecondsOf(() => read(longCommand))
+    leastShortMs = Math.min(leastShortMs, shortMs)
+    leastLongMs = Math.min(leastLongMs, longMs)
+    // More rounds for quick sides, whatever the growth is so far: stopping at a good one could hide a slow reader
+    if (Math.min(leastShortMs, leastLongMs) < QUICK_SIDE_MS) roundCount = QUICK_ROUND_COUNT
+  }
+
+  return { result, growth: leastLongMs / leastShortMs }
+}

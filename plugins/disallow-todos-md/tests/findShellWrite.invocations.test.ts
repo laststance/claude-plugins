@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 
 import { findShellWrite } from '../hooks/utils/findShellWrite'
+import { measureGrowth } from './measureGrowth'
 
 describe('what a shell is told to run', () => {
   test('reads only the first -c of a shell, and not a -c that follows a script file', () => {
@@ -243,45 +244,62 @@ describe('PowerShell, with a preview', () => {
 })
 
 describe('commands that could make the hook slow, in time proportional to their length', () => {
-  test('reads a flag that is eighty thousand letters long, in every shape that a flag pattern could take the square of its time on', () => {
+  test('reads a flag that is forty thousand letters long, in every shape that a flag pattern could take the square of its time on', { timeoutMs: 120_000 }, () => {
     // Arrange
-    const longFlags = [
-      `bash -${'c'.repeat(80_000)}! x`,
-      `git mv -${'n'.repeat(80_000)}! a b`,
-      `curl '-${'o'.repeat(80_000)}\nx' https://example.test/a`,
-      `wget -${'O'.repeat(80_000)}\nx https://example.test/a`,
-      `sort -${'o'.repeat(80_000)}\nx in.txt`,
-      `curl -${'O'.repeat(80_000)}! https://example.test/a`,
+    const longFlagCommands: ((count: number) => string)[] = [
+      count => `bash -${'c'.repeat(count)}! x`,
+      count => `git mv -${'n'.repeat(count)}! a b`,
+      count => `curl '-${'o'.repeat(count)}\nx' https://example.test/a`,
+      count => `wget '-${'O'.repeat(count)}\nx' https://example.test/a`,
+      count => `sort '-${'o'.repeat(count)}\nx' in.txt`,
+      count => `curl -${'O'.repeat(count)}! https://example.test/a`,
     ]
 
     // Act
-    // gstack-timing-ok: each flag is read in one pass; the bound below is the contract
-    const startedAt = performance.now()
-    for (const command of longFlags) findShellWrite(command, 'posix')
-    const elapsedMs = performance.now() - startedAt
+    const slowCommands = longFlagCommands
+      .filter(commandOf => measureGrowth(command => findShellWrite(command, 'posix'), commandOf, 40_000).growth >= 3)
+      .map(commandOf => commandOf(1))
 
     // Assert
-    expect(elapsedMs).toBeLessThan(3000)
+    expect(slowCommands).toEqual([])
   })
 
-  test('reads thirty thousand -c flags, unclosed ${A:- openers and a heredoc with a long delimiter and many lines', () => {
+  test('reads eight thousand -c flags in time proportional to their count, and finds the write after them', { timeoutMs: 120_000 }, () => {
     // Arrange
-    const manyShellFlags = `${'bash -c x '.repeat(30_000)}; echo y >> TODOS.md`
-    const manyOpeners = `echo ${'${A:-'.repeat(60_000)}; echo y >> TODO.md`
-    const longDelimiter = `cat <<'${'$'.repeat(2000)}'\n${'line\n'.repeat(100_000)}${'$'.repeat(2000)}\necho y >> TODOS.md`
+    const commandOf = (count: number) => `${'bash -c x '.repeat(count)}; echo y >> TODOS.md`
 
     // Act
-    // gstack-timing-ok: linear in the length of the command; the bound below is the contract
-    const startedAt = performance.now()
-    const writtenAfterFlags = findShellWrite(manyShellFlags, 'posix')
-    const writtenAfterOpeners = findShellWrite(manyOpeners, 'posix')
-    const writtenAfterDelimiter = findShellWrite(longDelimiter, 'posix')
-    const elapsedMs = performance.now() - startedAt
+    const { result: written, growth } = measureGrowth(command => findShellWrite(command, 'posix'), commandOf, 8_000)
 
     // Assert
-    expect(writtenAfterFlags).toBe('TODOS.md')
-    expect(writtenAfterOpeners).toBe('TODO.md')
-    expect(writtenAfterDelimiter).toBe('TODOS.md')
-    expect(elapsedMs).toBeLessThan(5000)
+    expect(written).toBe('TODOS.md')
+    expect(growth).toBeLessThan(3)
+  })
+
+  test('reads twenty thousand unclosed ${A:- openers in time proportional to their count, and finds the write after them', { timeoutMs: 120_000 }, () => {
+    // Arrange
+    const commandOf = (count: number) => `echo ${'${A:-'.repeat(count)}; echo y >> TODO.md`
+
+    // Act
+    const { result: written, growth } = measureGrowth(command => findShellWrite(command, 'posix'), commandOf, 20_000)
+
+    // Assert
+    expect(written).toBe('TODO.md')
+    expect(growth).toBeLessThan(3)
+  })
+
+  test('reads a heredoc of sixty-four thousand lines without paying for its long delimiter on each line, and finds the write after it', { timeoutMs: 120_000 }, () => {
+    // Arrange: the delimiter grows with the lines, up to 1,280 characters, so that their product shows in the growth
+    const commandOf = (count: number) => {
+      const delimiter = '$'.repeat(count / 50)
+      return `cat <<'${delimiter}'\n${'line\n'.repeat(count)}${delimiter}\necho y >> TODOS.md`
+    }
+
+    // Act
+    const { result: written, growth } = measureGrowth(command => findShellWrite(command, 'posix'), commandOf, 64_000)
+
+    // Assert
+    expect(written).toBe('TODOS.md')
+    expect(growth).toBeLessThan(3)
   })
 })

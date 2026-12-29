@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 
 import { findShellWrite } from '../hooks/utils/findShellWrite'
+import { measureGrowth } from './measureGrowth'
 
 // Edge cases that the pre-landing review found in the shell rules, each with the command that showed it.
 
@@ -392,49 +393,44 @@ describe('PowerShell, beyond the usual cmdlet forms', () => {
 })
 
 describe('a command line made to be slow to read', () => {
-  test('does not stall on a hundred thousand spaces after a > inside a script that names the file', () => {
-    // Arrange
-    const command = `python3 -c "print('TODOS.md'); x >${' '.repeat(100_000)}y"`
-    const startedAt = Date.now()
+  test('does not stall on forty thousand spaces after a > inside a script that names the file', { timeoutMs: 120_000 }, () => {
+    // Arrange: a pattern that backtracks over the spaces takes the square of their time
+    const commandOf = (count: number) => `python3 -c "print('TODOS.md'); x >${' '.repeat(count)}y"`
 
     // Act
-    const written = findShellWrite(command, 'posix')
+    const { result: written, growth } = measureGrowth(command => findShellWrite(command, 'posix'), commandOf, 40_000)
 
     // Assert
     expect(written).toBeUndefined()
-    // gstack-timing-ok: the time bound is the contract, a pattern that backtracks over the whitespace takes seconds here
-    expect(Date.now() - startedAt).toBeLessThan(3000)
+    expect(growth).toBeLessThan(3)
   })
 
-  test('does not stall on a hundred thousand spaces between a path call and the method that writes', () => {
-    // Arrange
-    const command = `python3 -c "Path('TODOS.md')${' '.repeat(100_000)}.stat()"`
-    const startedAt = Date.now()
+  test('does not stall on forty thousand spaces between a path call and its method', { timeoutMs: 120_000 }, () => {
+    // Arrange: a pattern that backtracks over the spaces takes the square of their time. The `open` at the end is needed:
+    // without it the engine drops the script before it tries the pattern of `Path(…).open('a')`
+    const commandOf = (count: number) => `python3 -c "Path('TODOS.md')${' '.repeat(count)}.stat(); print(open)"`
 
     // Act
-    const written = findShellWrite(command, 'posix')
+    const { result: written, growth } = measureGrowth(command => findShellWrite(command, 'posix'), commandOf, 40_000)
 
     // Assert
     expect(written).toBeUndefined()
-    // gstack-timing-ok: the time bound is the contract, a pattern that backtracks over the whitespace takes seconds here
-    expect(Date.now() - startedAt).toBeLessThan(3000)
+    expect(growth).toBeLessThan(3)
   })
 
-  test('does not stall on eighty thousand PowerShell here-string openers with no line break', () => {
-    // Arrange
-    const command = "@' ".repeat(80_000)
-    const startedAt = Date.now()
+  test('does not stall on sixty-four thousand PowerShell here-string openers with no line break after them', { timeoutMs: 120_000 }, () => {
+    // Arrange: a reader that scans to the end for each opener takes the square of their time; the comment makes each scan long
+    const commandOf = (count: number) => `${"@' ".repeat(count)}#${'x'.repeat(count * 25)}`
 
     // Act
-    const written = findShellWrite(command, 'powershell')
+    const { result: written, growth } = measureGrowth(command => findShellWrite(command, 'powershell'), commandOf, 64_000)
 
     // Assert
     expect(written).toBeUndefined()
-    // gstack-timing-ok: the time bound is the contract, a reader that scans to the end for each opener takes seconds here
-    expect(Date.now() - startedAt).toBeLessThan(3000)
+    expect(growth).toBeLessThan(3)
   })
 
-  test('does not fail on thirty thousand assignments of the path to different variables', () => {
+  test('does not fail on thirty thousand assignments of the path to different variables', { timeoutMs: 120_000 }, () => {
     // Arrange
     const assignments = Array.from({ length: 30_000 }, (_, index) => `v${index} = 'TODOS.md'`).join('\n')
     const command = `python3 -c "${assignments}\nopen(v1, 'a')"`
