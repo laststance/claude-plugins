@@ -2,6 +2,8 @@
 
 A Claude Code plugin that graphs the tool descriptions Claude Code sends to Anthropic. It captures the first request of a new session through a local logging proxy, ranks every tool and MCP server by size, and shows each full description. It also shows how much each installed plugin adds to the request through its skills, agents, MCP tools and MCP server instructions.
 
+![/tool-description-graph captures a request, then the graph in Safari ranks sources, plugins and tools by tokens](docs/tool-description-graph.gif)
+
 ## Install
 
 At the prompt of a Claude Code terminal session:

@@ -2,6 +2,8 @@
 
 A Claude Code mod that keeps follow-up work out of a `TODOS.md` file. It refuses any write that would create or change a file named `TODOS.md` or `TODO.md` (any directory, any letter case), by a file tool, an MCP tool or a shell command, and tells Claude to file the item as an issue in the project's tracker instead.
 
+![A write to TODOS.md is refused, and Claude files the item as a GitHub issue instead](docs/disallow-todos-md.gif)
+
 ```
 ⏺ Write(TODOS.md)
   ⎿  disallow-todos-md: refusing to write /repo/TODOS.md. Follow-up work is tracked in the project's issue

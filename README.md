@@ -19,6 +19,82 @@ Claude Code plugins and mods by [Laststance.io](https://github.com/laststance). 
 | [thinking-log](plugins/thinking-log) | Shows Claude's thinking as dim lines in the normal transcript, above what it led to | (mod) |
 | [tool-description-graph](plugins/tool-description-graph) | Graphs the tool descriptions Claude Code sends to Anthropic, ranked by size, so you can see which tool, MCP server or plugin fills the context | `/tool-description-graph` |
 
+## Demos
+
+Recorded with Claude Code 2.1.358 on a small demo project. Waits are shortened.
+
+### [always-expand](plugins/always-expand)
+
+`/expand` unfolds the output, `/expand` again folds it.
+
+![Typing /expand unfolds the output of a Bash call from one line to all twelve; typing it again folds it back](plugins/always-expand/docs/always-expand.gif)
+
+### [desktop-notification](plugins/desktop-notification)
+
+Claude asks for permission while you are in another app. A click on the notification brings the terminal back.
+
+![Claude asks for permission while Safari is in front; a macOS notification slides in, and a click on it brings Terminal back with the question](plugins/desktop-notification/docs/desktop-notification.gif)
+
+### [disallow-todos-md](plugins/disallow-todos-md)
+
+The write to `TODOS.md` is refused, and Claude files a GitHub issue instead.
+
+![A write to TODOS.md is refused, and Claude files the item as a GitHub issue instead](plugins/disallow-todos-md/docs/disallow-todos-md.gif)
+
+### [lsp-serena](plugins/lsp-serena)
+
+One `rename_symbol` call renames a function in every file that uses it. Recorded with serena-activate and Verbose output on.
+
+![Claude renames openItems to listOpen with Serena's Rename Symbol tool, and git diff --stat shows both changed files](plugins/lsp-serena/docs/lsp-serena.gif)
+
+### [open-in-editor](plugins/open-in-editor)
+
+`/vscode` opens the project in VS Code.
+
+![Typing /vscode opens the project in VS Code, and a toast in the terminal says so](plugins/open-in-editor/docs/open-in-editor.gif)
+
+### [open-repo](plugins/open-repo)
+
+`/repo` opens the project's GitHub page.
+
+![Typing /repo opens the project's GitHub page in Safari, and a toast in the terminal says so](plugins/open-repo/docs/open-repo.gif)
+
+### [serena-activate](plugins/serena-activate)
+
+The toast `Serena ✓ todo` says Serena is ready, and Claude uses it without being asked. Recorded with lsp-serena.
+
+![The toast Serena ✓ todo appears, and Claude answers where a function is used by calling Serena without being asked](plugins/serena-activate/docs/serena-activate.gif)
+
+### [show-system-prompt](plugins/show-system-prompt)
+
+`/show-system-prompt` opens the prompt in a pane; Esc closes it.
+
+![Typing /show-system-prompt opens a pane with the system prompt, which scrolls and closes with Esc](plugins/show-system-prompt/docs/show-system-prompt.gif)
+
+### [swarm-agy](plugins/swarm-agy)
+
+Three Gemini workers read one file each, then their reports come back to Claude.
+
+![Claude starts three Gemini workers, one per file; rows under the prompt show what each does, then their reports arrive and Claude sums them up](plugins/swarm-agy/docs/swarm-agy.gif)
+
+### [syntax-highlight](plugins/syntax-highlight)
+
+Commands and their output in colour. Recorded with Verbose output on, the bundled theme, `strength` 0.8 and `outputStrength` 1.
+
+![Claude runs cat, jq and grep; the commands and the Markdown, JSON and grep hits they print are coloured](plugins/syntax-highlight/docs/syntax-highlight.gif)
+
+### [thinking-log](plugins/thinking-log)
+
+Claude's thinking appears above the answer it led to.
+
+![Claude's thinking appears as dim lines above its answer](plugins/thinking-log/docs/thinking-log.gif)
+
+### [tool-description-graph](plugins/tool-description-graph)
+
+`/tool-description-graph` captures one request, then opens the graph in your browser.
+
+![/tool-description-graph captures a request, then the graph in Safari ranks sources, plugins and tools by tokens](plugins/tool-description-graph/docs/tool-description-graph.gif)
+
 ## Install
 
 At the prompt of a Claude Code terminal session:
@@ -44,7 +120,7 @@ Replace `open-in-editor` with any plugin name from the table above. Mods need Cl
 1. Put the plugin in `plugins/<name>/`, with its manifest at `plugins/<name>/.claude-plugin/plugin.json`.
 2. Add an entry to [`.claude-plugin/marketplace.json`](.claude-plugin/marketplace.json): `{ "name": "<name>", "source": "./plugins/<name>", "description": "..." }`.
 3. Run `claude plugin validate plugins/<name>` and, for a mod with tests, `claude plugin test plugins/<name>`.
-4. Add a row to the table above.
+4. Add a row to the table above, and a GIF of the plugin at work (`plugins/<name>/docs/<name>.gif`) to [Demos](#demos) and to its README.
 
 ## License
 

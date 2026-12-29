@@ -2,6 +2,8 @@
 
 A Claude Code mod that shows Claude's thinking in the normal transcript view, as dim lines right above the answer or tool call it led to. Out of the box Claude Code shows thinking only in the `ctrl+o` transcript view.
 
+![Claude's thinking appears as dim lines above its answer](docs/thinking-log.gif)
+
 ```
 ✻ Comparing the two values first.
   Nine point nine is larger than nine point one one.

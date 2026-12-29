@@ -2,6 +2,8 @@
 
 A Claude Code plugin that sends a macOS desktop notification whenever Claude Code needs you: waiting for your input, or asking permission to use a tool. Clicking the notification brings your terminal to the front. macOS only.
 
+![Claude asks for permission while Safari is in front; a macOS notification slides in, and a click on it brings Terminal back with the question](docs/desktop-notification.gif)
+
 ## Install
 
 At the prompt of a Claude Code terminal session:
