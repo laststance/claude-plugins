@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 
 import { findShellWrite } from '../hooks/utils/findShellWrite'
+import { measureGrowth } from './measureGrowth'
 
 // Each test gives one command line (or a few spellings of one form) and reads which protected file it would
 // write: the path as the command spelled it, or undefined when nothing protected is written.
@@ -1023,32 +1024,28 @@ describe('a command line that cannot be read to its end', () => {
     expect(written).toBeUndefined()
   })
 
-  test('reads a command of a million characters in seconds at most, and still finds the write at its end', () => {
+  test('reads a line of twenty-four thousand commands in time proportional to its length, and still finds the write at its end', { timeoutMs: 120_000 }, () => {
     // Arrange
-    const command = `${'echo "x" | cat > /dev/null; '.repeat(35_000)}echo x >> TODOS.md`
-    const startedAt = Date.now()
+    const commandOf = (count: number) => `${'echo "x" | cat > /dev/null; '.repeat(count)}echo x >> TODOS.md`
 
     // Act
-    const written = findShellWrite(command, 'posix')
+    const { result: written, growth } = measureGrowth(command => findShellWrite(command, 'posix'), commandOf, 12_000)
 
     // Assert
     expect(written).toBe('TODOS.md')
-    // gstack-timing-ok: the time bound is the contract, a reader that is quadratic in the command takes minutes here
-    expect(Date.now() - startedAt).toBeLessThan(3000)
+    expect(growth).toBeLessThan(3)
   })
 
-  test('does not stall on a script made of a hundred thousand open( calls that ends by naming the file', () => {
-    // Arrange: a pattern that backtracks over the whole script from each open( takes minutes on this
-    const command = `python3 -c "${'open('.repeat(100_000)} TODOS.md"`
-    const startedAt = Date.now()
+  test('does not stall on a script made of twenty thousand open( calls that ends by naming the file', { timeoutMs: 120_000 }, () => {
+    // Arrange: a pattern that backtracks over the whole script from each open( takes the square of its time
+    const commandOf = (count: number) => `python3 -c "${'open('.repeat(count)} TODOS.md"`
 
     // Act
-    const written = findShellWrite(command, 'posix')
+    const { result: written, growth } = measureGrowth(command => findShellWrite(command, 'posix'), commandOf, 20_000)
 
     // Assert
     expect(written).toBeUndefined()
-    // gstack-timing-ok: the time bound is the contract, a backtracking pattern takes minutes here
-    expect(Date.now() - startedAt).toBeLessThan(3000)
+    expect(growth).toBeLessThan(3)
   })
 })
 

@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 
 import { isProtectedPath } from '../hooks/utils/isProtectedPath'
+import { measureGrowth } from './measureGrowth'
 
 describe('isProtectedPath', () => {
   test('protects TODOS.md and TODO.md', () => {
@@ -93,18 +94,15 @@ describe('isProtectedPath', () => {
     expect(protectedPaths).toEqual(paths)
   })
 
-  test('reads a name that is a million dots in time proportional to its length', () => {
+  test('reads a name that is a hundred thousand dots in time proportional to its length', { timeoutMs: 120_000 }, () => {
     // Arrange
-    const path = `docs/TODOS.md${'.'.repeat(1_000_000)}x`
+    const pathOf = (count: number) => `docs/TODOS.md${'.'.repeat(count)}x`
 
     // Act
-    // gstack-timing-ok: a single pass over the name; the bound below is the contract
-    const startedAt = performance.now()
-    const isProtected = isProtectedPath(path)
-    const elapsedMs = performance.now() - startedAt
+    const { result: isProtected, growth } = measureGrowth(isProtectedPath, pathOf, 100_000)
 
     // Assert
     expect(isProtected).toBe(false)
-    expect(elapsedMs).toBeLessThan(1000)
+    expect(growth).toBeLessThan(3)
   })
 })

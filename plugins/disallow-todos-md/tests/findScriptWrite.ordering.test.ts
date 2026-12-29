@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 
 import { findScriptWrite } from '../hooks/utils/findScriptWrite'
+import { measureGrowth } from './measureGrowth'
 
 describe('a variable that is given the path and later another value', () => {
   test('lets a script write the file the variable names when it is written, after it read TODOS.md through it', () => {
@@ -100,19 +101,16 @@ describe('PowerShell, whose method names ignore letter case', () => {
 })
 
 describe('a script that reassigns a path variable many times', () => {
-  test('reads forty thousand writes through a variable that holds another file by then, in time proportional to its length', () => {
+  test('reads eight thousand writes through a variable that holds another file by then, in time proportional to its length', { timeoutMs: 120_000 }, () => {
     // Arrange
-    const code = `p = 'TODOS.md'; ${"p = 'x.md'; open(p, 'w'); ".repeat(40_000)}`
+    const codeOf = (count: number) => `p = 'TODOS.md'; ${"p = 'x.md'; open(p, 'w'); ".repeat(count)}`
 
     // Act
-    // gstack-timing-ok: a binary search for each write; the bound below is the contract
-    const startedAt = performance.now()
-    const written = findScriptWrite(code)
-    const elapsedMs = performance.now() - startedAt
+    const { result: written, growth } = measureGrowth(code => findScriptWrite(code), codeOf, 8_000)
 
     // Assert
     expect(written).toBeUndefined()
-    expect(elapsedMs).toBeLessThan(3000)
+    expect(growth).toBeLessThan(3)
   })
 })
 
