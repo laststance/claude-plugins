@@ -409,7 +409,8 @@ describe('when something goes wrong', () => {
     expect(seen.delivered[0]?.split('agy ended (exit code 1)').length).toBe(3)
   })
 
-  test('a silent worker is given up after ten minutes', async ($, on) => {
+  // The ticker runs 600 times here: about 3 s, and over the usual limit of 5 s on a busy machine
+  test('a silent worker is given up after ten minutes', { timeoutMs: 30_000 }, async ($, on) => {
     // Arrange
     const { seen } = world(on, () => ({ never: true }))
     await start($)
