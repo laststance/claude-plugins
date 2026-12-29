@@ -21,7 +21,14 @@ export type GrowthMeasurement<Result> = {
   growth: number
 }
 
-/** The milliseconds that `run` takes. */
+/**
+ * Times one side of a comparison. {@link measureGrowth} calls it for the short reads and for the long one, in each round.
+ *
+ * @param run - What to time.
+ * @returns The milliseconds of real time that `run` took, load of the machine included.
+ * @example
+ * millisecondsOf(() => findShellWrite(longCommand, 'posix')) // => 3.2
+ */
 function millisecondsOf(run: () => void): number {
   // gstack-timing-ok: only compared with another time taken right beside it, never with a fixed limit
   const startedAtMs = performance.now()
@@ -60,8 +67,10 @@ export function measureGrowth<Result>(
   let leastShortMs = Infinity
   let leastLongMs = Infinity
   let roundCount = ROUND_COUNT
+  // One round may be held up by another program; the least time over several rounds is the reader's own
   for (let round = 0; round < roundCount; round += 1) {
     const shortMs = millisecondsOf(() => {
+      // Sixteen short commands are as much text as the long one
       for (let readCount = 0; readCount < LENGTH_FACTOR; readCount += 1) read(shortCommand)
     })
     const longMs = millisecondsOf(() => read(longCommand))
