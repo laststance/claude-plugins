@@ -2,7 +2,7 @@
 
 A Claude Code mod that opens the session's project root in the editor you name, with one slash command per editor. macOS only.
 
-![Typing /vscode opens the project in VS Code, and a toast in the terminal says so](docs/open-in-editor.gif)
+![Typing /vscode opens the project in Visual Studio Code, and a toast in the terminal says so](docs/open-in-editor.gif)
 
 | Command | Opens the project in |
 | --- | --- |

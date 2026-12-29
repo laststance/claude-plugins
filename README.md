@@ -49,9 +49,9 @@ One `rename_symbol` call renames a function in every file that uses it. Recorded
 
 ### [open-in-editor](plugins/open-in-editor)
 
-`/vscode` opens the project in VS Code.
+`/vscode` opens the project in Visual Studio Code.
 
-![Typing /vscode opens the project in VS Code, and a toast in the terminal says so](plugins/open-in-editor/docs/open-in-editor.gif)
+![Typing /vscode opens the project in Visual Studio Code, and a toast in the terminal says so](plugins/open-in-editor/docs/open-in-editor.gif)
 
 ### [open-repo](plugins/open-repo)
 
