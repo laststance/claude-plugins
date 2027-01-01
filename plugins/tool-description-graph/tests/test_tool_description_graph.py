@@ -244,6 +244,34 @@ class ToolDescriptionGraphTests(unittest.TestCase):
             ("agent", "reader"): "Reads.",
         }})
 
+    def test_a_tool_a_plugin_registers_itself_and_its_instructions_count_toward_the_plugin(self):
+        # Arrange: Claude Code names such a tool like one of a user's own server
+        system = (
+            f"{DEFERRED}mcp__code-view__find\n\n{SERVERS}## code-view\n"
+            "Tools registered by the code-view plugin through $.tool.register.\n\n## serena\nSymbol tools."
+        )
+        tools = [tool("mcp__code-view__show", "Shows code."), tool("mcp__serena__find", "Finds.")]
+
+        # Act
+        plugins = self.plugins_of(system, installed("code-view@m"), tools)
+
+        # Assert
+        self.assertEqual(plugins, {"code-view": {
+            ("mcp tool", "mcp__code-view__show"): "Shows code.",
+            ("mcp server instructions", "code-view"): "Tools registered by the code-view plugin through $.tool.register.",
+            ("mcp tool name", "mcp__code-view__find"): "",
+        }})
+
+    def test_a_users_own_server_with_the_name_of_a_plugin_is_not_counted_toward_the_plugin(self):
+        # Arrange
+        system = f"{DEFERRED}mcp__context7__read\n\n{SERVERS}## context7\nFetches docs."
+
+        # Act
+        plugins = self.plugins_of(system, installed("context7@m"), [tool("mcp__context7__find", "Finds.")])
+
+        # Assert
+        self.assertEqual(plugins, {"context7": {}})
+
     def test_a_message_that_quotes_a_skill_list_stays_out_of_the_saved_files(self):
         # Arrange
         quote = f"{SKILLS}- demo:secret: my-private-note"
