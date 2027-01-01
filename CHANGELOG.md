@@ -69,6 +69,10 @@ Add a line here in the same pull request that bumps a version in `plugin.json`.
 - **0.1.1** (2026-12-28): Claude no longer sees `/show-system-prompt` when a pane shows the prompt, and the pane also says why the prompt cannot be shown (#86)
 - **0.1.0** (2026-12-24): Add the show-system-prompt mod (#65)
 
+## sidepanel
+
+- **0.1.0** (2027-01-01): Add the sidepanel mod: the Git diff and side chats in a panel beside the chat, run by mouse
+
 ## swarm-agy
 
 - **0.1.2** (2026-12-28): Claude no longer sees `/swarm-agy status` and what the command answers. It still sees `/swarm-agy stop` when that ended a worker or dropped a report (#86)

@@ -1,0 +1,11 @@
+{
+  "name": "sidepanel",
+  "version": "0.1.0",
+  "description": "A side panel for the Claude Code CLI, run by mouse: the Git diff of your project file by file, and side chats with an agent that knows the main chat",
+  "author": { "name": "Laststance.io", "url": "https://github.com/laststance" },
+  "homepage": "https://github.com/laststance/claude-plugins/tree/main/plugins/sidepanel",
+  "repository": "https://github.com/laststance/claude-plugins",
+  "license": "MIT",
+  "keywords": ["claude-code-mod", "sidepanel", "git-diff", "side-chat", "terminal"],
+  "types": "./types/index.d.ts"
+}

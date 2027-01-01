@@ -1,0 +1,393 @@
+import { describe, expect, test } from 'claude-code/testing'
+
+import { mountPanel, start, typeCommand } from './panelWorld'
+import type { Engine, On } from './panelWorld'
+import { answer, ask, beginTurn, chatOf, chatWorld, endTurn, fieldOf, openChat, typeText } from './side-chat-world'
+import type { RecordedMessage } from './side-chat-world'
+
+const TABS = { tabs: [{ id: 'tab-1', tool: 'side-chat', title: 'Tauri', isBusy: false }], activeId: 'tab-1' }
+
+const said = (text: string) => ({ type: 'text', text })
+/** A later question, as Claude Code puts it into the agent's record. */
+const coordinator = (text: string) => said(`The coordinator sent a message while you were working:\n${text}\n\nAddress this before completing your current task.`)
+
+/** How the record of a side agent begins: the call that started it, and the first question under Claude Code's rules for forks. */
+const opening = (question: string): RecordedMessage[] => [
+  { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_0', name: 'Agent', input: { subagent_type: 'fork' } }] },
+  { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_0', content: '' }, said(`<fork-boilerplate>\nYou are a worker fork.\n</fork-boilerplate>\n\nYour directive: The rules above …\n\n${question}`)] },
+]
+
+/** Comes back to a session whose side chat was kept with these questions, and opens the panel. */
+const comeBack = async ($: Engine, on: On, turns: unknown, record?: RecordedMessage[]) => {
+  const engine = chatWorld($, on, { 'session:session-a': { version: 1, savedAt: 1, tabs: TABS, chats: { 'tab-1': { agentId: 'agent-old', turns } } } })
+  if (record !== undefined) engine.records.set('agent-old', record)
+  await start($)
+  await typeCommand($)
+  return { engine, panel: await mountPanel($) }
+}
+
+describe('a side chat after a restart of Claude Code', () => {
+  test('shows its questions, answers and steps, and none of the words Claude Code says to the agent', async ($, on) => {
+    // Arrange
+    const kept = [
+      { question: 'Why Tauri?', askedAt: 1000, end: { kind: 'answered', at: 9000 } },
+      { question: 'Run the tests\nin both folders', askedAt: 10_000, end: { kind: 'answered', at: 78_000 } },
+      { question: null, askedAt: 80_000, end: { kind: 'answered', at: 81_000 } },
+    ]
+    const record: RecordedMessage[] = [
+      ...opening('Why Tauri?'),
+      { role: 'assistant', content: [said('It is small.')] },
+      { role: 'user', content: [said('<system-reminder>\nYou can use skills.\n</system-reminder>'), coordinator('Run the tests\nin both folders')] },
+      { role: 'assistant', content: [said('They start.'), { type: 'tool_use', id: 'toolu_1', name: 'Bash', input: { command: 'pnpm test' } }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'running' }] },
+      { role: 'assistant', content: [said('They run.')] },
+      { role: 'user', content: [said('<system-reminder>\n[SYSTEM NOTIFICATION - NOT USER INPUT]\n<task-notification>\n<status>completed</status>\n</task-notification>\n</system-reminder>')] },
+      { role: 'assistant', content: [said('They are green.')] },
+    ]
+
+    // Act
+    const { panel } = await comeBack($, on, kept, record)
+
+    // Assert
+    expect(await chatOf(panel)).toEqual([
+      'Why Tauri?',
+      'Worked for 8s',
+      'It is small.',
+      'Copy',
+      'Run the tests\nin both folders',
+      'Worked for 1m 8s ›',
+      'They start.\n\nThey run.',
+      'Copy',
+      'They are green.',
+      'Copy',
+    ])
+  })
+
+  test('shows a failure as it was, and the answer that Retry brought', async ($, on) => {
+    // Arrange
+    const kept = [
+      { question: 'first', askedAt: 0, end: { kind: 'answered', at: 1000 } },
+      { question: 'never sent', askedAt: 2000, end: { kind: 'failed', at: 2000, reason: 'No agent by that name.', isAsked: false } },
+      { question: 'third', askedAt: 3000, end: { kind: 'failed', at: 4000, reason: 'API Error: 529 overloaded', isAsked: true } },
+    ]
+    const record: RecordedMessage[] = [
+      ...opening('first'),
+      { role: 'assistant', content: [said('API Error: 500 broken')] },
+      { role: 'user', content: [coordinator('Answer my last question.')] },
+      { role: 'assistant', content: [said('The answer.')] },
+      { role: 'user', content: [coordinator('third')] },
+      { role: 'assistant', content: [said('API Error: 529 overloaded')] },
+    ]
+
+    // Act
+    const { engine, panel } = await comeBack($, on, kept, record)
+
+    // Assert
+    expect(await chatOf(panel)).toEqual([
+      'first',
+      'Worked for 1s',
+      'The answer.',
+      'Copy',
+      'never sent',
+      'Worked for 0s',
+      'Failed: No agent by that name.',
+      'third',
+      'Worked for 1s',
+      'Failed: API Error: 529 overloaded',
+      'Retry',
+    ])
+    await panel.press({ key: 'retry-2' })
+    expect(engine.sent).toEqual(['agent-old: Answer my last question.'])
+  })
+
+  test('gives the answer to the question that was asked, not to the same one that never reached the agent before', async ($, on) => {
+    // Arrange
+    const kept = [
+      { question: 'first', askedAt: 0, end: { kind: 'answered', at: 1000 } },
+      { question: 'Since when?', askedAt: 2000, end: { kind: 'failed', at: 2000, reason: 'No agent by that name.', isAsked: false } },
+      { question: 'Since when?', askedAt: 3000, end: { kind: 'answered', at: 4000 } },
+    ]
+    const record: RecordedMessage[] = [
+      ...opening('first'),
+      { role: 'assistant', content: [said('One.')] },
+      { role: 'user', content: [coordinator('Since when?')] },
+      { role: 'assistant', content: [said('Since 2022.')] },
+    ]
+
+    // Act
+    const { panel } = await comeBack($, on, kept, record)
+
+    // Assert
+    expect(await chatOf(panel)).toEqual([
+      'first',
+      'Worked for 1s',
+      'One.',
+      'Copy',
+      'Since when?',
+      'Worked for 0s',
+      'Failed: No agent by that name.',
+      'Since when?',
+      'Worked for 1s',
+      'Since 2022.',
+      'Copy',
+    ])
+  })
+
+  test('shows Stopped for a question that Claude Code was left during, and the next question goes to the same agent', async ($, on) => {
+    // Arrange
+    const kept = [{ question: 'Why Tauri?', askedAt: 1000, end: { kind: 'running', isStopping: false, isAsked: false } }]
+
+    // Act
+    const { engine, panel } = await comeBack($, on, kept, [...opening('Why Tauri?'), { role: 'assistant', content: [said('It is')] }])
+
+    // Assert
+    expect(await chatOf(panel)).toEqual(['Why Tauri?', 'Worked', 'It is', 'Stopped'])
+    await ask(panel, 'Go on')
+    expect(engine.sent).toEqual(['agent-old: Go on'])
+    expect(engine.spawned).toEqual([])
+  })
+
+  test('says so when the agent cannot be read, and its field starts a new chat', async ($, on) => {
+    // Arrange
+    const { engine, panel } = await comeBack($, on, [{ question: 'Why Tauri?', askedAt: 1000, end: { kind: 'answered', at: 9000 } }])
+    expect(await chatOf(panel)).toEqual(['This chat could not be read.'])
+
+    // Act
+    await ask(panel, 'Why Rust?')
+    await answer($, 'It is fast.')
+
+    // Assert
+    expect(engine.spawned).toHaveLength(1)
+    expect(await chatOf(panel)).toEqual(['Why Rust?', 'Worked for 0s', 'It is fast.', 'Copy'])
+  })
+
+  for (const [name, chats] of [
+    ['nothing', undefined],
+    ['a list', []],
+    ['an agent that is a number', { 'tab-1': { agentId: 7, turns: [] } }],
+    ['questions that are no list', { 'tab-1': { agentId: 'agent-old', turns: 'x' } }],
+  ] as const) {
+    test(`works when the store holds ${name} for its chats`, async ($, on) => {
+      chatWorld($, on, { 'session:session-a': { version: 1, savedAt: 1, tabs: TABS, chats } })
+      await start($)
+      await typeCommand($)
+
+      const panel = await mountPanel($)
+
+      expect(await panel.find({ type: 'Text', text: 'Ask a follow-up here without interrupting the main chat' })).toBeDefined()
+    })
+  }
+
+  test('leaves out a kept question of the wrong shape and shows the others', async ($, on) => {
+    const kept = [{ question: 7, askedAt: 0 }, null, { question: 'Why Tauri?', askedAt: 1000, end: { kind: 'answered', at: 9000 } }]
+
+    const { panel } = await comeBack($, on, kept, [...opening('Why Tauri?'), { role: 'assistant', content: [said('It is small.')] }])
+
+    expect(await chatOf(panel)).toEqual(['Why Tauri?', 'Worked for 8s', 'It is small.', 'Copy'])
+  })
+})
+
+describe('the field of a side chat after a restart of Claude Code', () => {
+  for (const [name, kept, shown] of [
+    ['what was typed', { draft: 'half a question' }, 'half a question'],
+    ['nothing when the version before kept no draft', {}, ''],
+    ['nothing when the kept draft is no text', { draft: 7 }, ''],
+  ] as const) {
+    test(`holds ${name}`, async ($, on) => {
+      const engine = chatWorld($, on, {
+        'session:session-a': { version: 1, savedAt: 1, tabs: TABS, chats: { 'tab-1': { agentId: 'agent-old', turns: [{ question: 'Why Tauri?', askedAt: 1000, end: { kind: 'answered', at: 9000 } }], ...kept } } },
+      })
+      engine.records.set('agent-old', [...opening('Why Tauri?'), { role: 'assistant', content: [said('It is small.')] }])
+      await start($)
+      await typeCommand($)
+
+      const panel = await mountPanel($)
+
+      expect((await fieldOf(panel)).text).toBe(shown)
+      expect(await chatOf(panel)).toEqual(['Why Tauri?', 'Worked for 8s', 'It is small.', 'Copy'])
+    })
+  }
+})
+
+describe('what is kept of a side chat', () => {
+  test('the questions, when they were asked and how each ended, but no answer: the agent has those', async ($, on) => {
+    // Arrange
+    const engine = chatWorld($, on)
+    const panel = await openChat($)
+    await ask(panel, 'Why Tauri?')
+    await engine.clock.advance(8000)
+    await answer($, 'It is small.')
+    await ask(panel, 'Since when?')
+    await beginTurn($)
+    await endTurn($, 'error')
+
+    // Act
+    await engine.clock.advance(1000)
+
+    // Assert
+    expect((engine.store.get('session:session-a') as { chats: unknown }).chats).toEqual({
+      'tab-1': {
+        agentId: 'agent-1',
+        turns: [
+          { question: 'Why Tauri?', askedAt: 1_800_000_000_000, end: { kind: 'answered', at: 1_800_000_008_000 } },
+          { question: 'Since when?', askedAt: 1_800_000_008_000, end: { kind: 'failed', at: 1_800_000_008_000, reason: 'The request failed.', isAsked: true } },
+        ],
+        draft: '',
+      },
+    })
+  })
+
+  test('/clear keeps the chats of the old session, its running answer as stopped, and /resume brings them back', async ($, on) => {
+    // Arrange
+    const engine = chatWorld($, on)
+    const panel = await openChat($)
+    await ask(panel, 'Why Tauri?')
+    await engine.clock.advance(3000)
+    engine.records.set('agent-1', [...opening('Why Tauri?'), { role: 'assistant', content: [said('It is')] }])
+
+    // Act
+    await engine.swap('clear', 'session-b')
+    expect(engine.chats()).toEqual({})
+    await engine.swap('resume', 'session-a')
+    await panel.redraw()
+
+    // Assert
+    expect(await chatOf(panel)).toEqual(['Why Tauri?', 'Worked for 3s', 'It is', 'Stopped'])
+  })
+
+  /** Asks a question, lets a second and a third wait for its answer, and types on. */
+  const typeAhead = async ($: Engine, on: On) => {
+    const engine = chatWorld($, on)
+    const panel = await openChat($)
+    await ask(panel, 'first')
+    await ask(panel, 'second')
+    await ask(panel, 'third')
+    await typeText(panel, 'half a fourth')
+    return { engine, panel }
+  }
+
+  test('the questions that wait, when Claude Code is left, as text for the field: in a later session none goes out by itself', async ($, on) => {
+    const { engine } = await typeAhead($, on)
+
+    await $.session.end({ reason: 'prompt_input_exit', sessionId: 'session-a', resume: {} } as never)
+
+    expect((engine.store.get('session:session-a') as { chats: unknown }).chats).toMatchObject({
+      'tab-1': { turns: [{ question: 'first' }], draft: 'second\nthird\nhalf a fourth' },
+    })
+  })
+
+  test('/clear keeps the questions that wait and the text in the field, and after /resume all stand in the field, oldest first', async ($, on) => {
+    // Arrange
+    const { engine, panel } = await typeAhead($, on)
+    engine.records.set('agent-1', opening('first'))
+
+    // Act
+    await engine.swap('clear', 'session-b')
+    await engine.swap('resume', 'session-a')
+    await panel.redraw()
+
+    // Assert
+    expect((await fieldOf(panel)).text).toBe('second\nthird\nhalf a fourth')
+    expect(engine.sent).toEqual([])
+    await panel.press({ key: 'send' })
+    expect(engine.sent).toEqual(['agent-1: second\nthird\nhalf a fourth'])
+  })
+
+  test('a text typed in a chat without a question stands in its field again', async ($, on) => {
+    // Arrange
+    const engine = chatWorld($, on)
+    const panel = await openChat($)
+    await typeText(panel, 'Why Tau')
+
+    // Act
+    await engine.swap('clear', 'session-b')
+    await engine.swap('resume', 'session-a')
+    await panel.redraw()
+
+    // Assert
+    expect((await fieldOf(panel)).text).toBe('Why Tau')
+  })
+})
+
+describe('what one does in a side chat while /resume still reads its answers', () => {
+  /** Comes from a new session to one with a side chat, whose agent takes 50 ms to read. */
+  const resume = async ($: Engine, on: On) => {
+    const engine = chatWorld($, on, {
+      'session:session-b': { version: 1, savedAt: 1, tabs: TABS, chats: { 'tab-1': { agentId: 'agent-old', turns: [{ question: 'Why Tauri?', askedAt: 1000, end: { kind: 'answered', at: 9000 } }], draft: '' } } },
+    })
+    engine.records.set('agent-old', [...opening('Why Tauri?'), { role: 'assistant', content: [said('It is small.')] }])
+    engine.readMs = 50
+    await start($)
+    await typeCommand($)
+    const panel = await mountPanel($)
+    const swapped = engine.swap('resume', 'session-b')
+    // The tab is there before the answers are
+    while ((await panel.find({ type: 'Input' })) === undefined) await panel.redraw()
+    return { engine, panel, swapped }
+  }
+
+  test('a typed text stays', async ($, on) => {
+    // Arrange
+    const { engine, panel, swapped } = await resume($, on)
+
+    // Act
+    await typeText(panel, 'Since wh')
+    await engine.clock.advance(50)
+    await swapped
+
+    // Assert
+    expect(engine.chats()['tab-1']?.draft).toBe('Since wh')
+    expect(await chatOf(panel)).toEqual(['Why Tauri?', 'Worked for 8s', 'It is small.', 'Copy'])
+  })
+
+  test('a question goes to the same agent, and it stays with its answer, under the answers of before', async ($, on) => {
+    // Arrange
+    const { engine, panel, swapped } = await resume($, on)
+
+    // Act
+    await ask(panel, 'Since when?')
+    await beginTurn($, { agentId: 'agent-old' })
+    await answer($, 'Since 2022.', { agentId: 'agent-old' })
+    await engine.clock.advance(50)
+    await swapped
+
+    // Assert
+    expect(engine.spawned).toEqual([])
+    expect(engine.sent).toEqual(['agent-old: Since when?'])
+    expect(await chatOf(panel)).toEqual(['Why Tauri?', 'Worked for 8s', 'It is small.', 'Copy', 'Since when?', 'Worked for 0s', 'Since 2022.', 'Copy'])
+  })
+
+  test('a chat that × closed does not come back', async ($, on) => {
+    // Arrange
+    const { engine, panel, swapped } = await resume($, on)
+
+    // Act
+    await panel.press({ key: 'close-tab-1' })
+    await engine.clock.advance(50)
+    await swapped
+
+    // Assert
+    expect(engine.chats()).toEqual({})
+  })
+})
+
+test('a session of 3 MiB is still kept when older ones have to go for it', async ($, on) => {
+  // Arrange: a question with a whole file in it, and an older session beside it that fills the store
+  const session = (question: string, savedAt: number) => ({
+    version: 1,
+    savedAt,
+    tabs: { tabs: [{ id: 'tab-1', tool: 'side-chat', title: 'T', isBusy: false }], activeId: 'tab-1', nextNumber: 2 },
+    changes: {},
+    chats: { 'tab-1': { agentId: null, turns: [{ question, askedAt: 1, end: { kind: 'stopped', at: 1 } }], draft: '' } },
+  })
+  const engine = chatWorld($, on, { 'session:session-a': session('x'.repeat(3_040 * 1024), 9), 'session:old': session('x'.repeat(1_200 * 1024), 1) })
+  await start($)
+
+  // Act
+  await typeCommand($)
+  await (await mountPanel($)).press({ key: 'add' })
+  await engine.clock.advance(1000)
+
+  // Assert
+  expect(engine.store.get('session:session-a')).toMatchObject({ tabs: { activeId: 'tab-2' } })
+})
