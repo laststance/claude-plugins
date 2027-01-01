@@ -43,10 +43,10 @@ export const register: Register = on => {
         inputSchema: {
           type: 'object',
           properties: {
-            intro: { type: 'string', description: 'With items: one short sentence on what you are about to do.' },
+            intro: { type: 'string', description: 'With items: one short sentence, what you do now.' },
             items: {
               type: 'array',
-              description: `The whole plan, 1 to ${MAX_STEPS} steps. Replaces the list before it.`,
+              description: `1 to ${MAX_STEPS} steps.`,
               items: {
                 type: 'object',
                 properties: { content: { type: 'string' }, status: { type: 'string', enum: ['pending', 'in_progress', 'completed'] } },

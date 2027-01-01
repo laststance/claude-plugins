@@ -10,17 +10,14 @@ export const MAX_CHARACTERS = 160
 /** Rows a task list that does not fit keeps for the intro and the two "more" lines. */
 export const RESERVED_ROWS = 3
 
-/** What Claude reads about the tool. */
-export const TOOL_DESCRIPTION = `Shows the person your task list above their prompt while you work.
+/** What Claude reads about the tool: how to call it. Terse on purpose, because it stands in every request. */
+export const TOOL_DESCRIPTION = `Task list person sees above prompt. Send beside another tool call, not alone.
+- Start: {"intro": "...", "items": [...]}, whole plan in order, first step "in_progress", others "pending". Plan changed or new request: send again, whole.
+- Next step: {"advance": true} beside its first call. Leave last step in progress: checked off when turn ends.
+- Several steps at once, or out of order: {"done": [2, 3], "start": 4}, counted from 1.
+- Step runs on in background, such as subagent: {"start": 2} for next one. Once it ended: {"done": [1]}, alone if no other call is left.
+Steps: tool work only, never your answer or report. At most 7 words, no number, person's language.`
 
-Always send it in the same message as another tool call, never alone, so that it costs no extra round trip.
-- First call, beside the first tool call of the request: {"intro": "...", "items": [...]} with the whole plan in order. The step you start is "in_progress", the others "pending". Need to look around first? Make that step one and send a better list once you know.
-- Next step: {"advance": true} beside the call that begins it. It completes the step in progress and starts the next. Leave the last step in progress: it is checked off when your turn ends.
-- One message does several steps, or steps out of order: {"done": [2, 3], "start": 4}, counted from 1.
-- A step goes on in the background, such as a subagent: {"start": 2} for the next one. Send it in done once it has ended.
-- The plan changed, or the person asked for something else: {"intro": "...", "items": [...]} again, the whole new list.
-Write each step as a short phrase of at most 7 words, without a number, in the person's language.`
-
-/** What the system prompt says, so that Claude keeps the list without being asked. */
+/** What the system prompt says, so that Claude keeps the list without being asked: when to call the tool. Terse for the same reason. */
 export const SYSTEM_PROMPT = `# Task list
-The person follows your work on a task list above their prompt, not by reading your messages, so keeping it is part of the task. \`${UPDATE_PLAN}\` is that list. For every request that edits files or needs more than one tool call, send the whole plan in the same message as your first tool call, even when that call only reads. Each time you begin the next step, send {"advance": true} in the same message as that step's first call. The list follows the work and never shapes it: put as much into one message as you would without a list, and check off several steps at once with {"done": [2, 3], "start": 4}. A single quick call or plain conversation needs no list. Do not write the plan as a list in your text too.`
+Person follows work on task list above prompt, not by reading messages. Request edits files or needs more than one tool call: send whole plan with \`${UPDATE_PLAN}\` beside first tool call, even one that only reads, then update beside first call of each next step. List follows work, never shapes it: put as much into one message as without list. Single quick call or plain conversation: no list. Do not repeat plan as list in text.`

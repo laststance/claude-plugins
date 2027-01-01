@@ -48,7 +48,7 @@ Requires Claude Code 2.1.287 or later (tested with 2.1.358).
 ## How it works
 
 - The mod gives Claude one tool, `update_plan`, and a section of the system prompt that says when to use it.
-- Claude sends the list beside another tool call, never alone, so no request is made for the list only.
+- Claude sends the list beside another tool call, so no request is made for the list only. One exception: a step in the background has ended and no other call is left.
 - The next step is `{"advance": true}`, not the whole list again.
 - The transcript shows no row for the calls. ctrl+o shows them.
 - After a compaction Claude reads the list again as it stands.
@@ -57,8 +57,8 @@ Claude Code's own `TaskCreate` and `TaskUpdate` tools are [off by default on new
 
 ## What it costs
 
-- About 860 tokens in each request, for the tool and the section of the system prompt.
-- Some time. The same small request (fix a bug, add a function, tests and a README, commit) on Opus 5.6 took 9 to 12 seconds without the list (4 runs) and 17 to 18 with it (3 runs). The number of requests stayed about the same: 3 or 4 without the list, 4 with it. Longer work is not measured.
+- About 750 tokens in each request, for the tool and the section of the system prompt. They do not change during a conversation, so Claude Code's [prompt cache](https://code.claude.com/docs/en/prompt-caching) holds them: from the second request on they are read from it, at a tenth of the input price.
+- Some time. The same small request (fix a bug, add a function, tests and a README, commit) on Opus 5.6 took 9 to 13 seconds without the list (5 runs) and 14 to 17 with it (5 runs). The number of requests stayed about the same: 3 or 4 without the list, 4 with it. Longer work is not measured.
 
 ## Only in the terminal
 
