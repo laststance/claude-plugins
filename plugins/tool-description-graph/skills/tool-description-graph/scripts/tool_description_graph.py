@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Graph the tool descriptions Claude Code sends to Anthropic.
 
-Runs one interactive Claude Code turn through agent-proxy, reads the `tools`
-array of the logged request and what each plugin added to it, and writes an
-HTML graph plus a JSON file.
+Runs one interactive Claude Code turn through agent-proxy, splits the logged
+request into sections, reads its `tools` array and what each plugin added to
+it, and writes an HTML graph plus a JSON file.
 SKILL.md of tool-description-graph runs it. Standard library only.
 """
 
@@ -66,16 +66,21 @@ SESSION_VARIABLES = {
     "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN", "CLAUDE_CODE_EXECPATH",
     "CLAUDE_CODE_CHILD_NOTES_DIR", "CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS",
 }
-# The headers of the three lists a plugin can add to, each with the kind of its entries.
-LIST_HEADERS = {
-    "Available agent types for the Agent tool:": "agent",
-    "# MCP Server Instructions": "mcp server instructions",
-    "The following skills are available for use with the Skill tool:": "skill",
+NAME_ONLY = "Tool names, sent by name only"
+# How each text that Claude Code writes into the messages opens, by kind. One ends where the next one starts.
+TEXT_OPENINGS = {
+    "CLAUDE.md": r"Codebase and user instructions are shown below\.",
+    "Auto-memory": r"Auto-memory is shown below\.",
+    "Hook text": r"\w+(?::\S+)? hook (?:success|additional context|blocking error from command): ",
+    NAME_ONLY: r"The following deferred tools are now available via ToolSearch\.",
+    "agent": r"Available agent types for the Agent tool:$",
+    "mcp server instructions": r"# MCP Server Instructions$",
+    "skill": r"The following skills are available for use with the Skill tool:$",
+    "other": r"# Environment\nYou have been invoked|The following MCP servers are configured but",
 }
-LIST_HEADER = re.compile(rf"^({'|'.join(map(re.escape, LIST_HEADERS))})$", re.M)
-DEFERRED_HEADER = "The following deferred tools are now available via ToolSearch."
-# A reminder that is one of Claude Code's lists. CLAUDE.md arrives in a reminder too, after a line of its own.
-LIST_REMINDER = re.compile(rf"<system-reminder>\n(?:{'|'.join(map(re.escape, [*LIST_HEADERS, DEFERRED_HEADER]))})")
+TEXT_START = re.compile(rf"^(?:<system-reminder>\n)?(?:{'|'.join(f'({opening})' for opening in TEXT_OPENINGS.values())})", re.M)
+# Kinds that can hold secrets: the saved files get their size and never their text.
+SIZE_ONLY = ("CLAUDE.md", "Auto-memory", "Hook text")
 # An agent or a skill: `- name:`, `- name (alias):` or `- name`. A plugin's own reads `plugin:name`.
 LIST_ENTRY = re.compile(r"^- ([\w./-]+(?::[\w./-]+)*)(?: \([^)\n]*\))?(?::(?=\s|$)|$)", re.M)
 # The server instructions Claude Code writes for the tools a plugin registers itself: the server, then the plugin.
@@ -98,25 +103,46 @@ def source_of(tool_name):
     return parts[1] if parts[0] == "mcp" and len(parts) > 2 else "built-in"
 
 
-def claude_code_texts(request):
-    """Yield the message texts that hold Claude Code's own lists.
+def split_at(matches, text):
+    """Yield each match with the text from it to the next match, or to the end.
 
-    `deferred_names` and `plugin_sizes` read their lists from these alone: a user
-    can quote such a list, in a message or in CLAUDE.md, and that text must stay
-    out of the saved files. A person who types a whole reminder that opens with
-    one of these lists still passes, because the request looks the same.
+    The texts Claude Code writes and the entries of its lists are split this way.
     """
+    for match, following in zip(matches, matches[1:] + [None]):
+        yield match, text[match.start():following.start() if following else len(text)]
+
+
+def claude_code_texts(request):
+    """Return {kind: [text]} for the texts Claude Code writes into the messages, by the kinds of `TEXT_OPENINGS`.
+
+    The lists that land in the saved files are read from these alone: a user can
+    quote such a list, in a message or in CLAUDE.md, and that text must stay out.
+    A person who types a whole reminder that opens like one of these texts still
+    passes, and so does the opening line of a list inside a hook's text, because
+    the request looks the same. `main` calls it.
+    """
+    texts = {kind: [] for kind in TEXT_OPENINGS}
+    kinds = list(TEXT_OPENINGS)  # in the order of the groups of `TEXT_START`
     for message in request.get("messages", []):
         content = message.get("content")
         blocks = content if isinstance(content, list) else [{"text": content}]
         for block in blocks:
             text = (block.get("text") if isinstance(block, dict) else None) or ""
+            starts = list(TEXT_START.finditer(text))
             # Newer versions send the lists in a system message, older ones each in a reminder.
-            if message.get("role") == "system" or LIST_REMINDER.match(text):
-                yield text
+            if message.get("role") != "system":
+                if not starts or starts[0].start() > 0 or not text.startswith("<system-reminder>"):
+                    continue
+                if kinds[starts[0].lastindex - 1] in SIZE_ONLY:
+                    starts = starts[:1]  # the reminder holds nothing else, so a list in it is a quote
+            for start, part in split_at(starts, text):
+                kind = kinds[start.lastindex - 1]
+                # The names end at a blank line. What follows can open in a way this script does not know.
+                texts[kind].append(re.split(r"\n\n|\n</", part)[0] if kind == NAME_ONLY else part.rstrip())
+    return texts
 
 
-def deferred_names(request):
+def deferred_names(texts):
     """Return the tools sent by name only.
 
     Tool search keeps these out of the `tools` array, so without this list the
@@ -124,19 +150,18 @@ def deferred_names(request):
     the tools of a server that connected late, so every list counts.
     """
     names = []
-    for text in claude_code_texts(request):
-        found = re.search(rf"{re.escape(DEFERRED_HEADER)}[^\n]*\n(.+?)(?:\n\n|\n</|\Z)", text, re.S)
-        if found:
-            names += re.findall(r"^\s*([\w-]+)\s*(?::|$)", found[1], re.M | re.A)
+    for text in texts[NAME_ONLY]:
+        names += re.findall(r"^\s*([\w-]+)\s*(?::|$)", text.partition("\n")[2], re.M | re.A)
     return list(dict.fromkeys(names))
 
 
-def summarize(request, input_tokens, captured_at):
+def summarize(request, texts, input_tokens, captured_at):
     """Turn a logged request into the data that the graph and the JSON file share.
 
     Only tool definitions and deferred names are kept: the request also holds the
     system prompt, CLAUDE.md and messages, which can contain secrets.
 
+    @param texts - What `claude_code_texts` returned for the same request.
     @param input_tokens - Billed input tokens of the whole request, or None when the reply had no usage.
     """
     request_bytes = byte_size(request)
@@ -167,7 +192,7 @@ def summarize(request, input_tokens, captured_at):
         "requestBytes": request_bytes,
         "bytesPerToken": bytes_per_token,
         "tools": tools,
-        "deferred": [name for name in deferred_names(request) if name not in in_full],
+        "deferred": [name for name in deferred_names(texts) if name not in in_full],
     }
 
 
@@ -206,23 +231,23 @@ def as_in_tool_names(name):
     return re.sub(r"[^A-Za-z0-9_-]", "_", name)
 
 
-def registered_servers(request):
+def registered_servers(texts):
     """Return {MCP server: plugin} for the plugins that register tools with `$.tool.register`.
 
     Claude Code names such a tool `mcp__<plugin>__<tool>`. A user's own server can
     have that name too, so only the instructions Claude Code writes for the server
-    tell that it belongs to the plugin. `plugin_sizes` calls it.
+    tell that it belongs to the plugin. `request_items` calls it.
     """
     return {
         as_in_tool_names(server): plugin
-        for text in claude_code_texts(request) for server, plugin in REGISTERED.findall(text)
+        for text in texts["mcp server instructions"] for server, plugin in REGISTERED.findall(text)
     }
 
 
 def plugin_of_server(source, installed, registered):
     """Return the plugin that runs the MCP server `source`, or None when no plugin does.
 
-    A plugin's server reads `plugin_<plugin>_<server>`. `plugin_sizes` calls it
+    A plugin's server reads `plugin_<plugin>_<server>`. `request_items` calls it
     for every MCP tool and every block of server instructions.
 
     @param registered - What `registered_servers` returned.
@@ -236,19 +261,10 @@ def plugin_of_server(source, installed, registered):
     return max(listed, key=len) if listed else source.split("_")[1]
 
 
-def split_at(matches, text):
-    """Yield each match with the text from it to the next match, or to the end.
-
-    The lists of a request and the entries inside them are split this way.
-    """
-    for match, following in zip(matches, matches[1:] + [None]):
-        yield match, text[match.start():following.start() if following else len(text)]
-
-
 def list_entries(text, kind):
     """Yield (name, whole entry, description) for each entry in one list of agents or skills.
 
-    `plugin_sizes` calls it. An entry runs to the next one, blank lines included,
+    `request_items` calls it. An entry runs to the next one, blank lines included,
     because an agent's description keeps them.
     """
     starts = list(LIST_ENTRY.finditer(text))
@@ -266,9 +282,9 @@ def server_blocks(text, sources):
     """Yield (server name, its whole block) from one list of MCP server instructions.
 
     A server's text can hold `## ` headings of its own, so a block ends only at a
-    heading that names a server. `plugin_sizes` calls it.
+    heading that names a server. `request_items` calls it.
 
-    @param sources - Servers that sent tools, as written in the tool names.
+    @param sources - Servers that sent or registered tools, as written in the tool names.
     """
     headings = [
         heading for heading in re.finditer(r"^## (.+)$", text, re.M)
@@ -279,59 +295,111 @@ def server_blocks(text, sources):
         yield heading[1], block.split("\n</system-reminder>")[0].rstrip()
 
 
-def plugin_sizes(request, data, installed):
-    """Return how much each plugin adds to the request, largest first.
+def request_items(texts, data, installed):
+    """Return what can belong to a plugin as {"kind", "name", "bytes", "text", "plugin"}, where no plugin is None.
 
-    Counts its skills, agents, MCP tools and MCP server instructions. Text that a
-    hook adds names no plugin, so it is left out. `main` calls it.
+    That is every agent and skill, the instructions of every MCP server, and the
+    MCP tools that a plugin runs. A hook's text names no plugin, so it is not here.
+    `main` calls it for `plugin_sizes` and `section_sizes`.
 
+    @param texts - What `claude_code_texts` returned.
     @param data - What `summarize` returned for the same request.
-    @param installed - What `installed_plugins` returned.
+    @param installed - What `installed_plugins` returned, or {} when it returned None.
     """
-    parts = {}
-    registered = registered_servers(request)
+    items = []
+    registered = registered_servers(texts)
 
-    def add(plugin, kind, name, size, text):
-        parts.setdefault(plugin, []).append({"kind": kind, "name": name, "bytes": size, "text": text})
+    def add(kind, name, size, text, plugin):
+        items.append({"kind": kind, "name": name, "bytes": size, "text": text, "plugin": plugin})
 
     for tool in data["tools"]:
         if plugin := plugin_of_server(tool["source"], installed, registered):
-            add(plugin, "mcp tool", tool["name"], tool["bytes"], tool["description"])
+            add("mcp tool", tool["name"], tool["bytes"], tool["description"], plugin)
     for name in data["deferred"]:
         if plugin := plugin_of_server(source_of(name), installed, registered):
-            add(plugin, "mcp tool name", name, byte_size(name), "")
+            add("mcp tool name", name, byte_size(name), "", plugin)
 
-    sources = {tool["source"] for tool in data["tools"]} | {source_of(name) for name in data["deferred"]}
-    entries = []
-    for text in claude_code_texts(request):
-        for header, listing in split_at(list(LIST_HEADER.finditer(text)), text):
-            kind = LIST_HEADERS[header[1]]
-            if kind != "mcp server instructions":
-                entries += [(kind, *entry) for entry in list_entries(listing, kind)]
-                continue
-            for server, block in server_blocks(listing, sources):
-                if plugin := plugin_of_server(as_in_tool_names(server), installed, registered):
-                    add(plugin, kind, server, byte_size(block), block.partition("\n")[2].strip())
+    sources = {tool["source"] for tool in data["tools"]} | {source_of(name) for name in data["deferred"]} | registered.keys()
+    for text in texts["mcp server instructions"]:
+        for server, block in server_blocks(text, sources):
+            plugin = plugin_of_server(as_in_tool_names(server), installed, registered)
+            add("mcp server instructions", server, byte_size(block), block.partition("\n")[2].strip(), plugin)
 
-    # Last, because a plugin missing from the list is known only once its MCP server was seen.
-    for kind, name, entry, description in entries:
-        plugin, _, short_name = name.partition(":")
-        # A user's own skill can read `word:name` too, so the prefix must be a known plugin.
-        if short_name and (plugin in installed or plugin in parts):
-            add(plugin, kind, short_name, byte_size(entry), description)
+    # A plugin missing from the list is known only now that its MCP server was seen.
+    plugins = installed.keys() | {item["plugin"] for item in items}
+    for kind in ("agent", "skill"):
+        for text in texts[kind]:
+            for name, entry, description in list_entries(text, kind):
+                plugin, _, short_name = name.partition(":")
+                # A user's own skill can read `word:name` too, so the prefix must be a known plugin.
+                add(kind, name, byte_size(entry), description, plugin if short_name and plugin in plugins else None)
+    return items
 
+
+def as_parts(items):
+    """Return `items` the way the saved files list them under a plugin or a section: largest first, without the plugin."""
+    ranked = sorted(items, key=lambda item: -item["bytes"])
+    return [{key: item[key] for key in ("kind", "name", "bytes", "text")} for item in ranked]
+
+
+def plugin_sizes(items, data, installed):
+    """Return how much each plugin adds to the request, largest first. `main` calls it.
+
+    @param items - What `request_items` returned.
+    @param installed - What `installed_plugins` returned.
+    """
+    parts = {name: [] for name, plugin in installed.items() if plugin["enabled"]}
+    for item in items:
+        if plugin := item["plugin"]:
+            parts.setdefault(plugin, []).append({**item, "name": item["name"].removeprefix(f"{plugin}:")})
     sizes = []
-    for name in parts.keys() | {name for name, plugin in installed.items() if plugin["enabled"]}:
-        ranked = sorted(parts.get(name, []), key=lambda part: -part["bytes"])
-        size = sum(part["bytes"] for part in ranked)
+    for name, own in parts.items():
+        size = sum(item["bytes"] for item in own)
         sizes.append({
             "name": name,
             "version": installed.get(name, {}).get("version"),
             "bytes": size,
             "tokens": round(size / data["bytesPerToken"]),
-            "parts": ranked,
+            "parts": as_parts(own),
         })
     return sorted(sizes, key=lambda plugin: (-plugin["bytes"], plugin["name"]))
+
+
+def section_sizes(request, texts, items, data):
+    """Split the whole request into sections, largest first, then `Everything else`. `main` calls it.
+
+    No byte counts twice, so the sections add up to `requestBytes`. An empty one
+    stays in, so a reader sees that it was looked for. The sections that can hold
+    secrets carry a size and no parts.
+
+    @param items - What `request_items` returned.
+    @param data - What `summarize` returned, with `plugins` added.
+    """
+    sizes = {
+        "Tool definitions": byte_size(request["tools"]),
+        "System prompt": byte_size(request["system"]) if "system" in request else 0,
+    }
+    for kind in (*SIZE_ONLY, NAME_ONLY):
+        sizes[kind] = sum(byte_size(text) for text in texts[kind])
+
+    listed = {"MCP server instructions": [item for item in items if item["kind"] == "mcp server instructions"]}
+    for kind, name in (("skill", "Skills"), ("agent", "Agents")):
+        entries = [item for item in items if item["kind"] == kind]
+        if data["plugins"] is None:  # without the plugin list nobody knows whose an entry is
+            listed[name] = entries
+        else:
+            listed[f"{name} outside plugins"] = [item for item in entries if not item["plugin"]]
+            # No parts here: `plugins` has them.
+            sizes[f"{name} from plugins"] = sum(item["bytes"] for item in entries if item["plugin"])
+    sizes.update({name: sum(item["bytes"] for item in own) for name, own in listed.items()})
+
+    ranked = sorted(sizes.items(), key=lambda section: -section[1])
+    # The prompt, the environment, the headings of the lists, the request settings.
+    ranked.append(("Everything else", data["requestBytes"] - sum(sizes.values())))
+    return [
+        {"name": name, "bytes": size, "tokens": round(size / data["bytesPerToken"]), "parts": as_parts(listed.get(name, []))}
+        for name, size in ranked
+    ]
 
 
 def read_log(request_file):
@@ -630,10 +698,13 @@ def main():
         captured_at = now
     if not request.get("tools"):
         fail("this request carries no tools")
-    data = summarize(request, input_tokens, captured_at.isoformat(timespec="seconds"))
+    texts = claude_code_texts(request)
+    data = summarize(request, texts, input_tokens, captured_at.isoformat(timespec="seconds"))
     data["fromLog"] = bool(log)  # a logged request need not be the first one of its session
     installed = installed_plugins()
-    data["plugins"] = None if installed is None else plugin_sizes(request, data, installed)
+    items = request_items(texts, data, installed or {})
+    data["plugins"] = None if installed is None else plugin_sizes(items, data, installed)
+    data["sections"] = section_sizes(request, texts, items, data)
 
     out = options.out.expanduser()
     out.mkdir(parents=True, exist_ok=True)
@@ -644,15 +715,19 @@ def main():
     page = TEMPLATE.read_text(encoding="utf-8").replace("__DATA__", embedded)
     graph_file.write_text(page, encoding="utf-8")
 
-    total = round(sum(tool["bytes"] for tool in data["tools"]) / data["bytesPerToken"])
+    whole = f"{input_tokens:,}" if input_tokens else f"about {data['requestBytes'] / data['bytesPerToken']:,.0f}"
+    print(f"whole request, {whole} tokens")
+    for section in data["sections"]:
+        print(f"{section['tokens']:>7,} tokens  {section['name']}")
+    total = next(section["tokens"] for section in data["sections"] if section["name"] == "Tool definitions")
     print(f"{len(data['tools'])} tools in full, about {total:,} tokens; {len(data['deferred'])} by name only")
     for tool in data["tools"][:10]:
-        print(f"{tool['tokens']:>7,}  {tool['name']}")
+        print(f"{tool['tokens']:>7,} tokens  {tool['name']}")
     if data["plugins"] is not None:
         plugin_total = round(sum(plugin["bytes"] for plugin in data["plugins"]) / data["bytesPerToken"])
         print(f"{len(data['plugins'])} plugins, about {plugin_total:,} tokens")
         for plugin in [plugin for plugin in data["plugins"] if plugin["bytes"]][:5]:
-            print(f"{plugin['tokens']:>7,}  {plugin['name']}")
+            print(f"{plugin['tokens']:>7,} tokens  {plugin['name']}")
     print(f"graph: {graph_file}\ndata:  {data_file}")
     if not options.no_open:
         subprocess.run(["open" if sys.platform == "darwin" else "xdg-open", str(graph_file)], check=False)
