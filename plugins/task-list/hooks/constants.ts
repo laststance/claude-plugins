@@ -7,6 +7,9 @@ export const MAX_STEPS = 12
 /** A longer step or intro is cut: one row of a wide terminal. */
 export const MAX_CHARACTERS = 160
 
+/** Columns left free before the task list, so that it starts where the text after `●` and `✽` does. */
+export const LEFT_MARGIN = 2
+
 /** Rows a task list that does not fit keeps for the intro and the two "more" lines. */
 export const RESERVED_ROWS = 3
 

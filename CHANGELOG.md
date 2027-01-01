@@ -87,6 +87,7 @@ Add a line here in the same pull request that bumps a version in `plugin.json`.
 
 ## task-list
 
+- **0.1.1** (2027-01-01): The task list starts two columns in, under the text of the rows above it, instead of at the left edge (#95)
 - **0.1.0** (2027-01-01): Add the task-list mod: Claude's task list stands above the prompt while it works (#94)
 
 ## thinking-log
