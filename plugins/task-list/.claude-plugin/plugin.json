@@ -1,0 +1,11 @@
+{
+  "name": "task-list",
+  "version": "0.1.0",
+  "description": "Shows Claude's task list above the prompt while it works, as Claude Desktop does: what is done, what it does now, what is left",
+  "author": { "name": "Laststance.io", "url": "https://github.com/laststance" },
+  "homepage": "https://github.com/laststance/claude-plugins/tree/main/plugins/task-list",
+  "repository": "https://github.com/laststance/claude-plugins",
+  "license": "MIT",
+  "keywords": ["claude-code-mod", "task-list", "progress", "terminal"],
+  "types": "./types/index.d.ts"
+}
