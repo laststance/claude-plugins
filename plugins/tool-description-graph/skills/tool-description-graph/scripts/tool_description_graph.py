@@ -78,6 +78,8 @@ DEFERRED_HEADER = "The following deferred tools are now available via ToolSearch
 LIST_REMINDER = re.compile(rf"<system-reminder>\n(?:{'|'.join(map(re.escape, [*LIST_HEADERS, DEFERRED_HEADER]))})")
 # An agent or a skill: `- name:`, `- name (alias):` or `- name`. A plugin's own reads `plugin:name`.
 LIST_ENTRY = re.compile(r"^- ([\w./-]+(?::[\w./-]+)*)(?: \([^)\n]*\))?(?::(?=\s|$)|$)", re.M)
+# The server instructions Claude Code writes for the tools a plugin registers itself: the server, then the plugin.
+REGISTERED = re.compile(r"^## (.+)\nTools registered by the (.+) plugin through \$\.tool\.register\.", re.M)
 
 
 def fail(message):
@@ -204,12 +206,29 @@ def as_in_tool_names(name):
     return re.sub(r"[^A-Za-z0-9_-]", "_", name)
 
 
-def plugin_of_server(source, installed):
+def registered_servers(request):
+    """Return {MCP server: plugin} for the plugins that register tools with `$.tool.register`.
+
+    Claude Code names such a tool `mcp__<plugin>__<tool>`. A user's own server can
+    have that name too, so only the instructions Claude Code writes for the server
+    tell that it belongs to the plugin. `plugin_sizes` calls it.
+    """
+    return {
+        as_in_tool_names(server): plugin
+        for text in claude_code_texts(request) for server, plugin in REGISTERED.findall(text)
+    }
+
+
+def plugin_of_server(source, installed, registered):
     """Return the plugin that runs the MCP server `source`, or None when no plugin does.
 
     A plugin's server reads `plugin_<plugin>_<server>`. `plugin_sizes` calls it
     for every MCP tool and every block of server instructions.
+
+    @param registered - What `registered_servers` returned.
     """
+    if source in registered:
+        return registered[source]
     if not source.startswith("plugin_"):
         return None
     listed = [name for name in installed if source.startswith(f"plugin_{as_in_tool_names(name)}_")]
@@ -270,15 +289,16 @@ def plugin_sizes(request, data, installed):
     @param installed - What `installed_plugins` returned.
     """
     parts = {}
+    registered = registered_servers(request)
 
     def add(plugin, kind, name, size, text):
         parts.setdefault(plugin, []).append({"kind": kind, "name": name, "bytes": size, "text": text})
 
     for tool in data["tools"]:
-        if plugin := plugin_of_server(tool["source"], installed):
+        if plugin := plugin_of_server(tool["source"], installed, registered):
             add(plugin, "mcp tool", tool["name"], tool["bytes"], tool["description"])
     for name in data["deferred"]:
-        if plugin := plugin_of_server(source_of(name), installed):
+        if plugin := plugin_of_server(source_of(name), installed, registered):
             add(plugin, "mcp tool name", name, byte_size(name), "")
 
     sources = {tool["source"] for tool in data["tools"]} | {source_of(name) for name in data["deferred"]}
@@ -290,7 +310,7 @@ def plugin_sizes(request, data, installed):
                 entries += [(kind, *entry) for entry in list_entries(listing, kind)]
                 continue
             for server, block in server_blocks(listing, sources):
-                if plugin := plugin_of_server(as_in_tool_names(server), installed):
+                if plugin := plugin_of_server(as_in_tool_names(server), installed, registered):
                     add(plugin, kind, server, byte_size(block), block.partition("\n")[2].strip())
 
     # Last, because a plugin missing from the list is known only once its MCP server was seen.
