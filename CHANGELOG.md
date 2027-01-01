@@ -71,7 +71,7 @@ Add a line here in the same pull request that bumps a version in `plugin.json`.
 
 ## sidepanel
 
-- **0.1.0** (2027-01-01): Add the sidepanel mod: the Git diff and side chats in a panel beside the chat, run by mouse
+- **0.1.0** (2027-01-01): Add the sidepanel mod: the Git diff and side chats in a panel beside the chat, run by mouse (#98)
 
 ## swarm-agy
 
