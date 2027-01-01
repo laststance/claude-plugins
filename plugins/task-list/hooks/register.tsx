@@ -23,8 +23,8 @@ const MARKS: Record<StepStatus, string> = { completed: '✔', in_progress: '◐'
  * @param on - Adds a hook beneath the engine's behaviour.
  * @returns Nothing; the hooks it adds are the mod.
  * @example
- * // the person asks for a change
- * // => Claude sends the plan beside its first call, and the steps stand above the prompt
+ * // the person types: Fix add and run the tests
+ * // => above the prompt: "◐ Fix add" and "◌ Run the tests", then "✔ Fix add" and "◐ Run the tests", then "✔ 2 steps done"
  */
 export const register: Register = on => {
   /** Who sent the last prompt: a turn that background work starts belongs to the request before it. */
@@ -80,6 +80,7 @@ export const register: Register = on => {
     // A whole list
     if (e.items !== undefined) {
       const steps = readSteps(e.items)
+      // The list that stands is still right, and Claude sends this one again
       if (steps.length === 0) return { deny: 'items needs at least one step with content and status.' }
       isFromEarlierRequest = false
       await update($, planAtom, () => ({ intro: toOneLine(e.intro), steps }), { lasts: 'transcript' })
@@ -88,16 +89,19 @@ export const register: Register = on => {
 
     // A move on the list that stands
     const plan = await read($, planAtom)
+    // As after /clear: Claude has to say what the steps are
     if (plan === null) return { deny: 'No task list stands. Send the whole plan: {"intro": "...", "items": [...]}.' }
     const numbers = [...(Array.isArray(e.done) ? e.done : []), ...(e.start === undefined ? [] : [e.start])]
+    // Nothing in the call says what to move
     if (e.advance !== true && numbers.length === 0) return { deny: 'Send {"items": [...]}, {"advance": true}, or {"done": [n], "start": m}.' }
     const isInRange = numbers.every(number => Number.isInteger(number) && number >= 1 && number <= plan.steps.length)
+    // Claude counts on a list it no longer has right, so moving any step would show something false
     if (!isInRange) return { deny: `The steps are numbered 1 to ${plan.steps.length}.` }
 
     isFromEarlierRequest = false
     const moved = await update($, planAtom, now => (now === null ? null : { ...now, steps: moveSteps(now.steps, e) }), { lasts: 'transcript' })
-    const activeIndex = moved?.steps.findIndex(step => step.status === 'in_progress') ?? -1
-    return { result: activeIndex === -1 ? 'Task list updated.' : `Task list updated: step ${activeIndex + 1} of ${plan.steps.length} in progress.` }
+    const inProgress = (moved?.steps ?? []).flatMap((step, index) => (step.status === 'in_progress' ? [index + 1] : []))
+    return { result: `Task list updated. In progress: ${inProgress.join(', ') || 'none'} of ${plan.steps.length}.` }
   })
 
   on('prompt.submit', ($, e, next) => {
@@ -106,6 +110,7 @@ export const register: Register = on => {
   })
 
   on('turn.start', async ($, e, next) => {
+    // A subagent's turn is part of the same request
     if (e.agentId !== undefined) return next(e)
     isFromEarlierRequest = isPromptFromPerson
     isPromptFromPerson = false
@@ -149,7 +154,7 @@ export const register: Register = on => {
     return { ...result, additionalContext: [...(result.additionalContext ?? []), note] }
   })
 
-  // The list itself shows each update, so the transcript needs neither the call nor its answer. ctrl+o still shows both
+  // The list itself shows each update, so the transcript needs neither the call nor its answer. An error and ctrl+o still show them
   on('ui.render', { component: 'ToolUse', surface: 'terminal', props: { tool: UPDATE_PLAN } }, ($, e, next) => {
     if (e.props.isErrored || e.props.isExpanded === true) return next(e)
     const { Box } = $.ui.resolve(e)
@@ -163,16 +168,17 @@ export const register: Register = on => {
 
   on('ui.render', { component: 'AbovePrompt', surface: 'terminal' }, async ($, e, next) => {
     const plan = await read($, planAtom)
+    // The engine asks the person a question in the same place, which goes first
     if (plan === null || e.props.hasSurvey) return next(e)
 
     const { Box, Text } = $.ui.resolve(e)
-    // One row is enough for finished work: the band stays until the next prompt
+    // One row is enough for finished work: the list stays until the next prompt
     if (isFinished(plan)) return <Text dimColor>{`${MARKS.completed} ${plan.steps.length} ${plan.steps.length === 1 ? 'step' : 'steps'} done`}</Text>
 
     const view = stepsInView(plan.steps, e.props.maxRows)
     return (
       <Box flexDirection="column">
-        {plan.intro === '' ? null : <Text wrap="truncate">{plan.intro}</Text>}
+        {plan.intro === '' || !view.isIntroShown ? null : <Text wrap="truncate">{plan.intro}</Text>}
         {view.above === 0 ? null : <Text dimColor>{`  +${view.above} above`}</Text>}
         {view.steps.map(step => (
           <Text wrap="truncate" dimColor={step.status !== 'in_progress'} bold={step.status === 'in_progress'}>

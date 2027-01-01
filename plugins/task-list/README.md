@@ -40,7 +40,7 @@ Requires Claude Code 2.1.287 or later (tested with 2.1.358).
 - Claude writes the steps in your language.
 - When the turn ends, the last step is checked off and the list folds to one row, such as `✔ 6 steps done`. Your next prompt takes it away.
 - When Claude stops early, because it asks you something, you press Esc or an API error ends the turn, the steps that are left stay as they are.
-- While background work runs, the last step stays in progress.
+- While background work runs, the last step stays in progress. A step that runs in a subagent stays in progress beside the one Claude works on itself.
 - In a low terminal the list shows the steps around the one in progress, and how many are above and below.
 - `claude --continue` brings the list back. `/clear` drops it.
 - Subagents do not get the tool: the list shows the main conversation.
@@ -57,7 +57,7 @@ Claude Code's own `TaskCreate` and `TaskUpdate` tools are [off by default on new
 
 ## What it costs
 
-- About 700 tokens in each request, for the tool and the section of the system prompt.
+- About 860 tokens in each request, for the tool and the section of the system prompt.
 - Some time. The same small request (fix a bug, add a function, tests and a README, commit) on Opus 5.6 took 9 to 12 seconds without the list (4 runs) and 17 to 18 with it (3 runs). The number of requests stayed about the same: 3 or 4 without the list, 4 with it. Longer work is not measured.
 
 ## Only in the terminal

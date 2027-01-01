@@ -8,12 +8,13 @@ import { toOneLine } from './toOneLine'
  * Claude writes the input, so a wrong shape is normal here: an entry without text is left out, an unknown status is `pending`.
  *
  * @param items - The `items` of the call, unchecked.
- * @returns The steps the band can draw; empty when none was usable.
+ * @returns The steps that can be drawn; empty when none was usable.
  * @example
  * readSteps([{ content: 'Run the tests', status: 'in_progress' }])
  * // => [{ content: 'Run the tests', status: 'in_progress' }]
  */
 export function readSteps(items: unknown): Step[] {
+  // No list is the same as an empty one: the caller answers both with one message to Claude
   if (!Array.isArray(items)) return []
   return items
     .map((item): Step => {

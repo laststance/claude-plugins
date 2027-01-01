@@ -9,6 +9,7 @@ import { MAX_CHARACTERS } from '../constants'
  * toOneLine('Run\n the tests') // => 'Run the tests'
  */
 export function toOneLine(text: unknown): string {
+  // Claude may leave the field out or send a number; an empty text is then not drawn
   if (typeof text !== 'string') return ''
   const line = text.replace(/\s+/g, ' ').replace(/\p{Cc}/gu, '').trim()
   return [...line].slice(0, MAX_CHARACTERS).join('')

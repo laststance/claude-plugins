@@ -3,7 +3,7 @@ export type StepStatus = 'pending' | 'in_progress' | 'completed'
 /** One line of the task list. */
 export type Step = { content: string; status: StepStatus }
 
-/** The task list of one request, as the band above the prompt draws it. */
+/** The task list of one request, as it stands above the prompt. */
 export type Plan = {
   /** What Claude is about to do, in one sentence; empty when it sent none. */
   intro: string

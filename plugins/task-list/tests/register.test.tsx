@@ -6,42 +6,71 @@ import type { Plan, PlanUpdate } from '../types'
 type Engine = Parameters<TestBody>[0]
 type On = Parameters<TestBody>[1]
 
-/** Stands for the engine beneath the mod, and keeps what the mod stores and registers. */
+/**
+ * Stands for the engine beneath the mod. Every test calls it first, because nothing answers the mod's calls otherwise.
+ *
+ * @param on - The test's own hooks, which sit beneath the mod.
+ * @returns The names of the registered tools, and `plan()`, the list the mod has stored.
+ * @example
+ * const { plan } = world(on)
+ * plan() // => undefined until Claude sends a list
+ */
 function world(on: On) {
   const state = new Map<string, unknown>()
   const tools: string[] = []
-  on('tool.register', (_, e) => {
-    tools.push(e.name)
-    return { value: { tool: `mcp__task-list__${e.name}` } } as never
+  on('tool.register', (_, event) => {
+    tools.push(event.name)
+    return { value: { tool: `mcp__task-list__${event.name}` } } as never
   })
-  on('state.get', (_, e) => ({ value: { value: state.get(e.key) as never, version: 1 } }))
-  on('state.set', (_, e) => {
-    state.set(e.key, e.value)
+  on('state.get', (_, event) => ({ value: { value: state.get(event.key) as never, version: 1 } }))
+  on('state.set', (_, event) => {
+    state.set(event.key, event.value)
     return { value: { isSet: true, version: 1 } }
   })
-  on('session.start', (_, e) => ({ cwd: e.cwd }))
-  on('prompt.submit', (_, e) => ({ text: e.text }))
-  on('turn.start', (_, e) => ({ turnId: e.turnId }))
-  on('turn.complete', (_, e) => ({ text: e.answer }))
+  on('session.start', (_, event) => ({ cwd: event.cwd }))
+  on('prompt.submit', (_, event) => ({ text: event.text }))
+  on('turn.start', (_, event) => ({ turnId: event.turnId }))
+  on('turn.complete', (_, event) => ({ text: event.answer }))
   on('classic.Stop', () => ({}))
   on('classic.SessionStart', () => ({}))
   on('tool.offer', () => ({ isOffered: true }))
   on('prompt.compose', () => ({ sections: [{ id: 'lean_body', text: 'engine', scope: 'shared' }] }))
-  on('ui.render', ($, e) => {
-    const { Text } = $.ui.resolve(e)
+  on('ui.render', ($, event) => {
+    const { Text } = $.ui.resolve(event)
     return <Text>engine</Text>
   })
   return { tools, plan: () => state.get('plan') as Plan | null | undefined }
 }
 
+/**
+ * Claude calls `update_plan`.
+ *
+ * @returns What Claude reads: a `result`, or a `deny` with the reason.
+ * @example
+ * await send($, { advance: true })
+ */
 const send = ($: Engine, input: PlanUpdate) =>
   $.tool.call({ tool: 'mcp__task-list__update_plan', ...input } as never) as Promise<{ result?: unknown; deny?: string; isError?: true; text?: string }>
 
+/**
+ * A turn begins: the prompt arrives (`prompt.submit`), then the turn starts (`turn.start`).
+ *
+ * @param kind - `composer` for what the person types, `task-notification` for background work that wakes Claude.
+ * @example
+ * await ask($, 't1')
+ */
 const ask = async ($: Engine, turnId: string, kind: 'composer' | 'task-notification' = 'composer') => {
   await $.prompt.submit({ text: 'do it', origin: { kind } } as never)
   await $.turn.start({ text: 'do it', turnId })
 }
 
+/**
+ * The turn ends: `classic.Stop` when Claude is done by itself, then `turn.complete`.
+ *
+ * @param background - What still runs in the background at that moment.
+ * @example
+ * await end($, 't1', 'aborted') // the person pressed Esc
+ */
 const end = async ($: Engine, turnId: string, reason: 'answer' | 'aborted' = 'answer', background: object[] = []) => {
   // The engine raises Stop only for a turn that ends by itself
   if (reason === 'answer') await $.classic.Stop({ stop_hook_active: false, background_tasks: background } as never)
@@ -57,8 +86,21 @@ const THREE: PlanUpdate = {
   ],
 }
 
-/** The mod's own rows of the band; the engine's row stands beneath them. */
-const band = async ($: Engine, maxRows = 30) => {
+/** Six steps, the fourth in progress. */
+const SIX: PlanUpdate = {
+  intro: 'i',
+  items: ['a', 'b', 'c', 'd', 'e', 'f'].map((content, index) => ({ content, status: index < 3 ? 'completed' : index === 3 ? 'in_progress' : 'pending' })),
+}
+
+/**
+ * Draws what stands above the prompt.
+ *
+ * @param maxRows - The rows the terminal has for it.
+ * @returns The mod's rows, without the one that stands for the engine beneath them.
+ * @example
+ * await rowsAbovePrompt($) // => ['✔ 3 steps done']
+ */
+const rowsAbovePrompt = async ($: Engine, maxRows = 30) => {
   const ui = await $.ui.mount({
     plugin: 'task-list',
     surface: 'terminal',
@@ -81,7 +123,7 @@ describe('the list above the prompt', () => {
     await send($, THREE)
 
     // Assert
-    expect(await band($)).toEqual(['バグを直します。', '◐ 調べる', '◌ 直す', '◌ テストする'])
+    expect(await rowsAbovePrompt($)).toEqual(['バグを直します。', '◐ 調べる', '◌ 直す', '◌ テストする'])
   })
 
   test('advance checks off the step in progress and starts the next', async ($, on) => {
@@ -94,7 +136,7 @@ describe('the list above the prompt', () => {
     await send($, { advance: true })
 
     // Assert
-    expect(await band($)).toEqual(['バグを直します。', '✔ 調べる', '◐ 直す', '◌ テストする'])
+    expect(await rowsAbovePrompt($)).toEqual(['バグを直します。', '✔ 調べる', '◐ 直す', '◌ テストする'])
   })
 
   test('done and start move steps out of order', async ($, on) => {
@@ -107,20 +149,55 @@ describe('the list above the prompt', () => {
     await send($, { done: [1, 2], start: 3 })
 
     // Assert
-    expect(await band($)).toEqual(['バグを直します。', '✔ 調べる', '✔ 直す', '◐ テストする'])
+    expect(await rowsAbovePrompt($)).toEqual(['バグを直します。', '✔ 調べる', '✔ 直す', '◐ テストする'])
+  })
+
+  test('a step that goes on in a subagent stays in progress while the next one begins', async ($, on) => {
+    // Arrange
+    world(on)
+    await ask($, 't1')
+    await send($, THREE)
+
+    // Act
+    await send($, { start: 2 })
+    const sideBySide = await rowsAbovePrompt($)
+    await send($, { advance: true })
+
+    // Assert
+    expect(sideBySide).toEqual(['バグを直します。', '◐ 調べる', '◐ 直す', '◌ テストする'])
+    expect(await rowsAbovePrompt($)).toEqual(['バグを直します。', '◐ 調べる', '✔ 直す', '◐ テストする'])
   })
 
   test('a low terminal keeps the step in progress in view', async ($, on) => {
     // Arrange
     world(on)
     await ask($, 't1')
-    await send($, { intro: 'i', items: ['a', 'b', 'c', 'd', 'e', 'f'].map((content, index) => ({ content, status: index < 3 ? 'completed' : index === 3 ? 'in_progress' : 'pending' })) })
+    await send($, SIX)
 
     // Act
-    const rows = await band($, 5)
+    const five = await rowsAbovePrompt($, 5)
+    const four = await rowsAbovePrompt($, 4)
+    const three = await rowsAbovePrompt($, 3)
+    const one = await rowsAbovePrompt($, 1)
 
     // Assert
-    expect(rows).toEqual(['i', '  +2 above', '✔ c', '◐ d', '  +2 below'])
+    expect(five).toEqual(['i', '  +2 above', '✔ c', '◐ d', '  +2 below'])
+    expect(four).toEqual(['i', '  +3 above', '◐ d', '  +2 below'])
+    expect(three).toEqual(['◐ d'])
+    expect(one).toEqual(['◐ d'])
+  })
+
+  test('a low terminal shows the step in progress, not an earlier one that was skipped', async ($, on) => {
+    // Arrange
+    world(on)
+    await ask($, 't1')
+    await send($, { intro: 'i', items: ['a', 'b', 'c', 'd', 'e', 'f'].map(content => ({ content, status: 'pending' })) })
+
+    // Act
+    await send($, { start: 5 })
+
+    // Assert
+    expect(await rowsAbovePrompt($, 5)).toEqual(['i', '  +3 above', '◌ d', '◐ e', '  +1 below'])
   })
 
   test('nothing is drawn before Claude sends a list', async ($, on) => {
@@ -128,7 +205,7 @@ describe('the list above the prompt', () => {
     world(on)
 
     // Act
-    const rows = await band($)
+    const rows = await rowsAbovePrompt($)
 
     // Assert
     expect(rows).toEqual([])
@@ -147,7 +224,7 @@ describe('when a turn ends', () => {
     await end($, 't1')
 
     // Assert
-    expect(await band($)).toEqual(['✔ 3 steps done'])
+    expect(await rowsAbovePrompt($)).toEqual(['✔ 3 steps done'])
   })
 
   test('steps that are left are not shown as done', async ($, on) => {
@@ -160,7 +237,7 @@ describe('when a turn ends', () => {
     await end($, 't1')
 
     // Assert
-    expect(await band($)).toEqual(['バグを直します。', '◐ 調べる', '◌ 直す', '◌ テストする'])
+    expect(await rowsAbovePrompt($)).toEqual(['バグを直します。', '◐ 調べる', '◌ 直す', '◌ テストする'])
   })
 
   test('the last step stays in progress while background work runs, and is done after the turn that work starts', async ($, on) => {
@@ -171,13 +248,13 @@ describe('when a turn ends', () => {
 
     // Act
     await end($, 't1', 'answer', [{ id: 'b1', type: 'shell', status: 'running' }])
-    const whileWaiting = await band($)
+    const whileWaiting = await rowsAbovePrompt($)
     await ask($, 't2', 'task-notification')
     await end($, 't2')
 
     // Assert
     expect(whileWaiting).toEqual(['◐ CI を待つ'])
-    expect(await band($)).toEqual(['✔ 1 step done'])
+    expect(await rowsAbovePrompt($)).toEqual(['✔ 1 step done'])
   })
 
   test('Esc leaves the list where Claude stopped', async ($, on) => {
@@ -190,7 +267,26 @@ describe('when a turn ends', () => {
     await end($, 't1', 'aborted')
 
     // Assert
-    expect(await band($)).toEqual(['◐ 直す'])
+    expect(await rowsAbovePrompt($)).toEqual(['◐ 直す'])
+  })
+})
+
+describe('a subagent beside the main conversation', () => {
+  test('all steps are done once the turn its report starts has ended', async ($, on) => {
+    // Arrange
+    world(on)
+    await ask($, 't1')
+    await send($, THREE)
+    await send($, { start: 2 })
+    await send($, { advance: true })
+
+    // Act
+    await end($, 't1', 'answer', [{ id: 'a1', type: 'subagent', status: 'running' }])
+    await ask($, 't2', 'task-notification')
+    await end($, 't2')
+
+    // Assert
+    expect(await rowsAbovePrompt($)).toEqual(['✔ 3 steps done'])
   })
 })
 

@@ -1,13 +1,13 @@
 /** The name Claude calls the tool by: `mcp__<plugin>__<tool>`. */
 export const UPDATE_PLAN = 'mcp__task-list__update_plan'
 
-/** More steps than this are cut, so that the band stays readable. */
+/** More steps than this are cut, so that the task list stays readable. */
 export const MAX_STEPS = 12
 
 /** A longer step or intro is cut: one row of a wide terminal. */
 export const MAX_CHARACTERS = 160
 
-/** Rows the band keeps for the intro and the two "more" lines when the list does not fit. */
+/** Rows a task list that does not fit keeps for the intro and the two "more" lines. */
 export const RESERVED_ROWS = 3
 
 /** What Claude reads about the tool. */
@@ -17,6 +17,7 @@ Always send it in the same message as another tool call, never alone, so that it
 - First call, beside the first tool call of the request: {"intro": "...", "items": [...]} with the whole plan in order. The step you start is "in_progress", the others "pending". Need to look around first? Make that step one and send a better list once you know.
 - Next step: {"advance": true} beside the call that begins it. It completes the step in progress and starts the next. Leave the last step in progress: it is checked off when your turn ends.
 - One message does several steps, or steps out of order: {"done": [2, 3], "start": 4}, counted from 1.
+- A step goes on in the background, such as a subagent: {"start": 2} for the next one. Send it in done once it has ended.
 - The plan changed, or the person asked for something else: {"intro": "...", "items": [...]} again, the whole new list.
 Write each step as a short phrase of at most 7 words, without a number, in the person's language.`
 
