@@ -2,6 +2,7 @@ import type { Elements } from 'claude-code'
 
 import type { ChatTurn } from '../../types'
 import { visibleText } from '../utils/visibleText'
+import { DRAWN_STEPS } from './constants'
 import { drawQuestion } from './drawQuestion'
 import { duration } from './duration'
 import type { TurnPiece } from './partOfChat'
@@ -53,6 +54,7 @@ export function drawTurn(elements: Elements['terminal'], { turn, index, answer, 
 /** Draws `Worked for 8s ›`, and the steps under it once it was pressed. */
 function drawSteps({ Box, Button, Text }: Elements['terminal'], turn: ChatTurn, index: number, { now }: View, actions: Actions) {
   const { end, steps, askedAt, areStepsShown } = turn
+  const earlier = Math.max(0, steps.length - DRAWN_STEPS)
   const label = end.kind === 'running' ? `Working for ${duration(now - askedAt)}` : end.at === null ? 'Worked' : `Worked for ${duration(end.at - askedAt)}`
   return (
     <Box flexDirection="column">
@@ -65,7 +67,12 @@ function drawSteps({ Box, Button, Text }: Elements['terminal'], turn: ChatTurn, 
           </Text>
         </Button>
       )}
-      {(areStepsShown ? steps : []).map(step => (
+      {areStepsShown && earlier > 0 ? (
+        <Box paddingLeft={2} height={1}>
+          <Text color="inactive">{`${earlier} earlier steps`}</Text>
+        </Box>
+      ) : null}
+      {(areStepsShown ? steps.slice(earlier) : []).map(step => (
         <Box paddingLeft={2} height={1}>
           <Text color="inactive" wrap="truncate-end">
             {step.tool} {step.summary}

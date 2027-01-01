@@ -21,10 +21,13 @@ const KEPT = {
 
 describe('what is kept', () => {
   test('a resumed session has its tabs back, closed until asked for, and none of them busy', async ($, on) => {
+    // Arrange
     const engine = world(on, { 'session:session-a': KEPT })
 
+    // Act
     await start($)
 
+    // Assert
     expect(engine.panel()).toEqual({
       isOpen: false,
       tabs: [
@@ -37,22 +40,28 @@ describe('what is kept', () => {
   })
 
   test('a change is kept within a second, under the id of the session', async ($, on) => {
+    // Arrange
     const engine = world(on)
     await start($)
     await typeCommand($)
 
+    // Act
     await engine.clock.advance(1000)
 
+    // Assert
     expect(engine.store.get('session:session-a')).toMatchObject({ version: 1, tabs: { tabs: [{ id: 'tab-1', tool: null }] } })
   })
 
   test('an untouched panel keeps nothing, or sessions without it would push out the kept chats of others', async ($, on) => {
+    // Arrange
     const engine = world(on)
     await start($)
 
+    // Act
     await engine.clock.advance(5000)
     await $.session.end({ reason: 'clear', sessionId: 'session-a', resume: {} } as never)
 
+    // Assert
     expect([...engine.store.keys()]).toEqual([])
   })
 
@@ -118,11 +127,14 @@ describe('what is kept', () => {
   })
 
   test('/rewind keeps the id of the session, and the tabs stay', async ($, on) => {
+    // Arrange
     const engine = world(on, { 'session:session-a': KEPT })
     await start($)
 
+    // Act
     await $.session.load({ id: 'session-a', messages: [] } as never)
 
+    // Assert
     expect(engine.panel().tabs.map(tab => tab.id)).toEqual(['tab-1', 'tab-4'])
   })
 
@@ -133,24 +145,30 @@ describe('what is kept', () => {
     ['null', null],
   ] as const) {
     test(`${name} leaves an empty panel that works`, async ($, on) => {
+      // Arrange
       const engine = world(on, { 'session:session-a': broken })
 
+      // Act
       await start($)
       await typeCommand($)
 
+      // Assert
       expect(engine.panel().tabs.map(tab => tab.title)).toEqual(['New tab'])
     })
   }
 
   test('a store that refuses to write does not disturb the panel', async ($, on) => {
+    // Arrange
     const engine = world(on)
     engine.isStoreHeld = true
     await start($)
     await typeCommand($)
     await engine.clock.advance(1000)
 
+    // Act
     const panel = await mountPanel($)
 
+    // Assert
     expect(await panel.find({ key: 'open-changes' })).toBeDefined()
   })
 
@@ -299,12 +317,15 @@ describe('what is kept', () => {
   })
 
   test('two sessions that keep at the same time both have their tabs', async ($, on) => {
+    // Arrange
     const engine = world(on, { 'session:session-b': KEPT })
     await start($)
     await typeCommand($)
 
+    // Act
     await engine.clock.advance(1000)
 
+    // Assert
     expect(engine.store.get('session:session-b')).toEqual(KEPT)
   })
 })

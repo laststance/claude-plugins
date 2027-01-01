@@ -22,8 +22,8 @@ export type World = {
   isPaneOpen: boolean
   /** What a key goes to: the main prompt, or the pane with the key of one of its elements. */
   keysGoTo: { site: 'prompt' } | { site: 'pane'; element: string | null }
-  /** The draft in the main prompt; `isBlocked` while a question to the person is open. */
-  prompt: { text: string; isBlocked: boolean }
+  /** The draft in the main prompt; `isBlocked` while a question to the person is open, `fillMs` how long it takes a text. */
+  prompt: { text: string; isBlocked: boolean; fillMs: number }
   /** `next` is the id a swapped conversation gets. */
   session: { id: string; next: string; surfaces: string[] }
   clock: MockClock
@@ -56,7 +56,7 @@ export function world(on: On, kept: Record<string, unknown> = {}): World {
     isStoreUnreadable: false,
     isPaneOpen: false,
     keysGoTo: { site: 'prompt' },
-    prompt: { text: '', isBlocked: false },
+    prompt: { text: '', isBlocked: false, fillMs: 0 },
     session: { id: 'session-a', next: 'session-a', surfaces: ['terminal'] },
     clock: mock.clock(on, { now: 1_800_000_000_000 }),
     refusedWrites: 0,
@@ -101,7 +101,8 @@ export function world(on: On, kept: Record<string, unknown> = {}): World {
     return { value: undefined }
   }) as never)
   on('prompt.read' as never, (() => ({ value: { text: made.prompt.text, cursor: made.prompt.text.length } })) as never)
-  on('prompt.fill', (_, e) => {
+  on('prompt.fill', async (_, e) => {
+    if (made.prompt.fillMs > 0) await made.clock.sleep(made.prompt.fillMs)
     // The box takes nothing under a dialog
     if (made.prompt.isBlocked) return { isFilled: false, reason: 'a dialog is open' } as never
     made.calls.push(`fill ${e.text}`)

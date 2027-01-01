@@ -1,11 +1,11 @@
 import type { DiffLine } from '../types'
 
 /** What opens and closes a block comment, by file extension. Languages that are not here have none, or use the signs otherwise. */
-const SIGNS: Record<string, { open: string; close: string }> = {}
+const SIGNS = new Map<string, { open: string; close: string }>()
 for (const extension of 'c cc cpp cs css cts dart go h hpp java js jsx kt kts less m mm mts php proto rs scala scss swift ts tsx'.split(' ')) {
-  SIGNS[extension] = { open: '/*', close: '*/' }
+  SIGNS.set(extension, { open: '/*', close: '*/' })
 }
-for (const extension of 'astro htm html md mdx svelte svg vue xml'.split(' ')) SIGNS[extension] = { open: '<!--', close: '-->' }
+for (const extension of 'astro htm html md mdx svelte svg vue xml'.split(' ')) SIGNS.set(extension, { open: '<!--', close: '-->' })
 
 /** What starts a string that ends on the same line; a sign in it, as in `'src/*'`, is no comment. */
 const QUOTES = new Set(['"', "'", '`'])
@@ -21,7 +21,7 @@ const QUOTES = new Set(['"', "'", '`'])
  * findComments('a.ts', [line('/**'), line(' * Adds.'), line(' *\/')]) // => the last two
  */
 export function findComments(path: string, lines: readonly DiffLine[]): ReadonlySet<DiffLine> {
-  const signs = SIGNS[path.slice(path.lastIndexOf('.') + 1).toLowerCase()]
+  const signs = SIGNS.get(path.slice(path.lastIndexOf('.') + 1).toLowerCase())
   const found = new Set<DiffLine>()
   // Reading each character of a long diff takes time, and most runs hold no comment
   if (signs === undefined || !lines.some(({ text }) => text.includes(signs.open) || text.includes(signs.close))) return found

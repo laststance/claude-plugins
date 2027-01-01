@@ -19,6 +19,9 @@ export const FENCE_CHARACTERS = 100
 /** The characters of a question that are drawn; a whole pasted file must leave room for the rest. */
 export const QUESTION_CHARACTERS = 5_000
 
+/** The steps of one answer that are drawn, the newest; with the longest summaries they still fit into a block. */
+export const DRAWN_STEPS = 150
+
 /** The characters of a tool call's summary that are kept; a command can be a whole script. */
 export const SUMMARY_CHARACTERS = 200
 

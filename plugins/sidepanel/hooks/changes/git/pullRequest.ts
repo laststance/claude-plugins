@@ -27,6 +27,9 @@ export function requestPullRequest(): void {
   isDue = true
 }
 
+/** Counts the questions to `gh`, so that a slow answer does not replace a newer one. */
+let newest = 0
+
 /**
  * Forgets the pull request, when the session has moved out of the repository.
  *
@@ -52,9 +55,10 @@ export async function readPullRequest($: EngineInterface, top: string, branch: s
   askedFor = asking
   isDue = false
   if (isOtherBranch) await showAddress($, null)
+  const number = ++newest
   const found = await askForAddress($, top)
-  // Another branch was checked out meanwhile
-  if (asking === askedFor) await showAddress($, found)
+  // Another branch was checked out meanwhile, or `gh` was asked again
+  if (asking === askedFor && number === newest) await showAddress($, found)
 }
 
 /**

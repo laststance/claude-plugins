@@ -6,6 +6,7 @@ import { cutToCells } from '../../utils/cutToCells'
 import { goToFile } from '../goToFile'
 import { fileTag } from '../layout/fileTag'
 import type { TreeRow } from '../layout/layoutTree'
+import { nameKey } from '../layout/nameKey'
 import { visibleName } from '../layout/visibleName'
 import type { ChangedFile, FileState } from '../types'
 import { changeView } from '../viewState'
@@ -74,12 +75,12 @@ export function drawTree($: EngineInterface, { Box, Button, Text }: Elements['te
       }
       case 'folder': {
         const label = `${indentOf(row.depth)}${row.isOpen ? '⌄' : '›'} ${visibleName(row.name)}`
-        return opening(`tree ${row.section} ${visibleName(row.path)}/`, () => toggleFolder($, row), label)
+        return opening(`tree ${row.section} ${nameKey(row.path)}/`, () => toggleFolder($, row), label)
       }
       case 'file': {
         const { file, path } = row
         if (file === null) return <Text color="inactive">{fill(`${indentOf(row.depth)}${fileTag(path).letters} ${visibleName(row.name)}`, columns)}</Text>
-        return pressable(`tree ${row.section} ${visibleName(path)}`, () => goToFile($, path), path === marked, drawChangedFile(Text, file, visibleName(row.name), indentOf(row.depth), columns))
+        return pressable(`tree ${row.section} ${nameKey(path)}`, () => goToFile($, path), path === marked, drawChangedFile(Text, file, visibleName(row.name), indentOf(row.depth), columns))
       }
       case 'words':
         return <Text color="inactive">{fill(`${indentOf(row.depth)}${row.text}`, columns)}</Text>

@@ -18,40 +18,51 @@ const KEPT = {
 describe('the report of a side agent never reaches the main chat', () => {
   for (const status of ['completed', 'failed', 'stopped'] as const) {
     test(`when its answer has ${status === 'stopped' ? 'been stopped' : status}`, async ($, on) => {
+      // Act
       chatWorld($, on)
       const panel = await openChat($)
       await ask(panel, 'Why Tauri?')
       await endTurn($, status === 'completed' ? 'answer' : status === 'failed' ? 'error' : 'aborted')
 
+      // Assert
       expect((await report($, 'agent-1', { status })).consumed).toBeDefined()
     })
   }
 
   test('after a reload of the mod, which starts the session hook again', async ($, on) => {
+    // Arrange
     chatWorld($, on)
     const panel = await openChat($)
     await ask(panel, 'Why Tauri?')
 
+    // Act
     await start($)
 
+    // Assert
     expect((await report($, 'agent-1')).consumed).toBeDefined()
   })
 
   test('after a restart of Claude Code', async ($, on) => {
+    // Arrange
     chatWorld($, on, KEPT)
 
+    // Act
     await start($)
 
+    // Assert
     expect((await report($, 'agent-old')).consumed).toBeDefined()
   })
 
   test('after its chat was closed', async ($, on) => {
+    // Arrange
     chatWorld($, on)
     const panel = await openChat($)
     await ask(panel, 'Why Tauri?')
 
+    // Act
     await panel.press({ key: 'close-tab-1' })
 
+    // Assert
     expect((await report($, 'agent-1', { status: 'stopped' })).consumed).toBeDefined()
   })
 
@@ -90,12 +101,15 @@ describe('the report of a side agent never reaches the main chat', () => {
 
 describe('the report of any other agent passes unchanged', () => {
   test('a /subtask, which is a fork like a side chat', async ($, on) => {
+    // Arrange
     chatWorld($, on)
     const panel = await openChat($)
     await ask(panel, 'Why Tauri?')
 
+    // Act
     const passed = await report($, 'agent-of-subtask')
 
+    // Assert
     expect(passed.text).toBe('the report')
     expect(passed.consumed).toBeUndefined()
   })
@@ -115,8 +129,10 @@ describe('the main chat does not hear of what a side chat started', () => {
   }
 
   test('a subagent reports to its side agent, which waits for it', async ($, on) => {
+    // Act
     await withChildren($, on)
 
+    // Assert
     expect((await report($, 'agent-child', { parentAgentId: 'agent-1', subagentType: 'Explore' })).text).toBe('the report')
   })
 
@@ -286,17 +302,22 @@ describe('the main chat does not hear of what a side chat started', () => {
   })
 
   test('after a compaction of its own a side agent is told of the subagent it has running', async ($, on) => {
+    // Arrange
     await withChildren($, on)
 
+    // Act
     const told = await $.prompt.attachment({ type: 'task_status', text: 'Background agent "x" (agent-child) is still running.', origin: { kind: 'engine' }, agentId: 'agent-1' } as never)
 
+    // Assert
     expect(told.text).toBe('Background agent "x" (agent-child) is still running.')
   })
 
   test('after /compact it is not told that a side agent runs, but of its own work', async ($, on) => {
+    // Act
     await withChildren($, on)
     const told = async (id: string) => (await $.prompt.attachment({ type: 'task_status', text: `Background agent "x" (${id}) is still running.`, origin: { kind: 'engine' } } as never)).text
 
+    // Assert
     expect([await told('agent-1'), await told('agent-child'), await told('agent-of-main')]).toEqual([null, null, 'Background agent "x" (agent-of-main) is still running.'])
   })
 
@@ -324,10 +345,11 @@ describe('the main chat does not hear of what a side chat started', () => {
     await ask(panel, 'Why Tauri?')
 
     // Act
-    await beginTurn($, { agentId: undefined as never, text: 'the question of the main chat' })
-    await $.turn.complete({ answer: 'main', durationMs: 1, isAborted: false, turnId: 'main-1', reason: 'answer' })
+    await $.turn.start({ text: 'the question of the main chat', turnId: 'main-1' })
+    const ended = await $.turn.complete({ answer: 'main', durationMs: 1, isAborted: false, turnId: 'main-1', reason: 'answer' })
 
     // Assert
+    expect(ended).toMatchObject({ text: 'main' })
     expect(await chatOf(panel)).toEqual(['Why Tauri?', 'Working for 0s', 'Thinking'])
   })
 })
@@ -354,25 +376,31 @@ test('an agent that starts after /clear does not answer in the new session, wher
 
 describe('a running answer stops', () => {
   test('when × closes its tab', async ($, on) => {
+    // Arrange
     const engine = chatWorld($, on)
     const panel = await openChat($)
     await ask(panel, 'Why Tauri?')
 
+    // Act
     await panel.press({ key: 'close-tab-1' })
 
+    // Assert
     expect(engine.stopped).toEqual(['agent-1'])
     expect(engine.chats()).toEqual({})
   })
 
   test('when × closes its tab before the agent has started', async ($, on) => {
+    // Arrange
     const engine = chatWorld($, on)
     engine.spawnMs = 100
     const panel = await openChat($)
     await ask(panel, 'Why Tauri?')
 
+    // Act
     await panel.press({ key: 'close-tab-1' })
     await engine.clock.advance(100)
 
+    // Assert
     // The kit keeps the id of a started agent to itself, so the stop itself shows only in Claude Code
     expect(engine.chats()).toEqual({})
   })
@@ -396,33 +424,42 @@ describe('a running answer stops', () => {
   }
 
   test('when the plugin is turned off', async ($, on) => {
+    // Arrange
     const engine = chatWorld($, on)
     const panel = await openChat($)
     await ask(panel, 'Why Tauri?')
 
+    // Act
     await $.session.end({ reason: 'unload', sessionId: 'session-a', resume: {} } as never)
 
+    // Assert
     expect(engine.stopped).toEqual(['agent-1'])
   })
 
   test('but not when Claude Code is left, which asks the person itself', async ($, on) => {
+    // Arrange
     const engine = chatWorld($, on)
     const panel = await openChat($)
     await ask(panel, 'Why Tauri?')
 
+    // Act
     await $.session.end({ reason: 'prompt_input_exit', sessionId: 'session-a', resume: {} } as never)
 
+    // Assert
     expect(engine.stopped).toEqual([])
   })
 
   test('and × on a chat that has its answer stops nothing', async ($, on) => {
+    // Arrange
     const engine = chatWorld($, on)
     const panel = await openChat($)
     await ask(panel, 'Why Tauri?')
     await answer($, 'It is small.')
 
+    // Act
     await panel.press({ key: 'close-tab-1' })
 
+    // Assert
     expect(engine.stopped).toEqual([])
   })
 })
@@ -450,37 +487,49 @@ describe('a subagent that runs on after the answer does not spend tokens unseen'
     ],
   ] as [string, ChatWorld['agents']][]) {
     test(`when × closes the chat while ${name}`, async ($, on) => {
+      // Arrange
       const { engine, panel } = await withAgents($, on, agents)
 
+      // Act
       await panel.press({ key: 'close-tab-1' })
 
+      // Assert
       expect(engine.stopped).toEqual(['agent-1'])
     })
   }
 
   for (const reason of ['clear', 'resume'] as const) {
     test(`at /${reason}`, async ($, on) => {
+      // Arrange
       const { engine } = await withAgents($, on, [{ id: 'agent-child', parentId: 'agent-1', status: 'running' }])
 
+      // Act
       await engine.swap(reason, 'session-b')
 
+      // Assert
       expect(engine.stopped).toEqual(['agent-1'])
     })
   }
 
   test('when the plugin is turned off', async ($, on) => {
+    // Arrange
     const { engine } = await withAgents($, on, [{ id: 'agent-child', parentId: 'agent-1', status: 'running' }])
 
+    // Act
     await $.session.end({ reason: 'unload', sessionId: 'session-a', resume: {} } as never)
 
+    // Assert
     expect(engine.stopped).toEqual(['agent-1'])
   })
 
   test('but once it has ended too, × stops nothing', async ($, on) => {
+    // Arrange
     const { engine, panel } = await withAgents($, on, [{ id: 'agent-child', parentId: 'agent-1', status: 'completed' }])
 
+    // Act
     await panel.press({ key: 'close-tab-1' })
 
+    // Assert
     expect(engine.stopped).toEqual([])
   })
 })
@@ -496,18 +545,24 @@ describe('a command that runs on after the answer', () => {
   }
 
   test('goes on when × closes the chat', async ($, on) => {
+    // Arrange
     const { engine, panel } = await withRunningCommand($, on)
 
+    // Act
     await panel.press({ key: 'close-tab-1' })
 
+    // Assert
     expect(engine.stopped).toEqual([])
   })
 
   test('goes on at /clear', async ($, on) => {
+    // Arrange
     const { engine } = await withRunningCommand($, on)
 
+    // Act
     await engine.swap('clear', 'session-b')
 
+    // Assert
     expect(engine.stopped).toEqual([])
   })
 
@@ -544,8 +599,10 @@ describe('the plugin turned off during an answer, with a question that waits, an
   }
 
   test('what has arrived stays, no spinner turns, and what waited stands in the field over what was typed since', async ($, on) => {
+    // Act
     const { engine, panel } = await offAndOn($, on)
 
+    // Assert
     expect(await chatOf(panel)).toEqual(['first', 'Worked for 3s', 'As far as I', 'Stopped'])
     expect(engine.panel().tabs.map(({ isBusy }) => isBusy)).toEqual([false])
     expect((await fieldOf(panel)).text).toBe('second\nthird\nhalf a fourth')
@@ -553,10 +610,13 @@ describe('the plugin turned off during an answer, with a question that waits, an
   })
 
   test('the next question goes out and does not wait for ever', async ($, on) => {
+    // Arrange
     const { engine, panel } = await offAndOn($, on)
 
+    // Act
     await ask(panel, 'fifth')
 
+    // Assert
     expect(engine.sent).toEqual(['agent-1: fifth'])
     expect(engine.panel().tabs.map(({ isBusy }) => isBusy)).toEqual([true])
   })

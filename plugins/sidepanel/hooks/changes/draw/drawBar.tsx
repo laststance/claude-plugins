@@ -1,7 +1,7 @@
 import type { Elements, EngineInterface } from 'claude-code'
 
 import type { BarRow } from '../layout/layoutFile'
-import { visibleName } from '../layout/visibleName'
+import { nameKey } from '../layout/nameKey'
 import { withCommas } from '../layout/withCommas'
 import { openLines } from '../openLines'
 
@@ -20,7 +20,7 @@ const WORDS_LEFT = 7
 export function drawBar($: EngineInterface, { Box, Button, Text }: Elements['terminal'], row: BarRow, columns: number) {
   const count = row.to - row.from + 1
   const words = `${withCommas(count)} unmodified ${count === 1 ? 'line' : 'lines'}`
-  const key = `${row.from} ${visibleName(row.file.path)}`
+  const key = `${row.from} ${nameKey(row.file.path)}`
   const arrow = { up: '⌃', down: '⌄', gap: '↕' }
   const side = row.bar === 'up' || row.bar === 'down' ? row.bar : 'both'
   return (

@@ -15,21 +15,25 @@ describe('the line under the field', () => {
     ['us.anthropic.claude-opus-5-6-v1:0', 'us.anthropic.claude-opus-5-6-v1:0'],
   ] as const) {
     test(`calls the model ${id} ${name}`, () => {
+      // Act, Assert
       expect(modelName(id)).toBe(name)
     })
   }
 
   test('names each permission mode as the main prompt does, and a new one as it is spelled', () => {
+    // Act, Assert
     const modes = ['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions', 'dontAsk', 'somethingNew']
     expect(modes.map(modeName)).toEqual(['manual mode', 'accept edits', 'plan mode', 'auto mode', 'bypass permissions', "don't ask", 'somethingNew'])
   })
 })
 
 test('a length of time shows minutes only from a minute on', () => {
+  // Act, Assert
   expect([0, 999, 8400, 59_999, 60_000, 68_000, 3_661_000].map(duration)).toEqual(['0s', '0s', '8s', '59s', '1m 0s', '1m 8s', '61m 1s'])
 })
 
 test('a tool call shows the argument that says most, on one line', () => {
+  // Act, Assert
   expect(summarizeTool({ description: 'Search', command: 'rg -n "tauri"\necho done' })).toBe('rg -n "tauri"')
   expect(summarizeTool({ file_path: '/work/app/a.ts', old_string: 'x' })).toBe('/work/app/a.ts')
   expect(summarizeTool({ limit: 5, title: 'My chart' })).toBe('My chart')
@@ -37,6 +41,7 @@ test('a tool call shows the argument that says most, on one line', () => {
 })
 
 test('the field is two rows tall, grows with each new line, and stops at six rows', () => {
+  // Act, Assert
   expect(rowsOfField('')).toBe(2)
   expect(rowsOfField('one\ntwo\nthree')).toBe(3)
   // Claude Code moves a long line sideways

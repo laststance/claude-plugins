@@ -1,5 +1,5 @@
 import type { Chat, ChatTurn } from '../../types'
-import { BLOCK_CHARACTERS, FENCE_CHARACTERS, QUESTION_CHARACTERS } from './constants'
+import { BLOCK_CHARACTERS, DRAWN_STEPS, FENCE_CHARACTERS, QUESTION_CHARACTERS } from './constants'
 
 /** A turn, or a piece of one whose answer is too long to be drawn whole. */
 export type TurnPiece = {
@@ -59,7 +59,7 @@ export function partOfChat({ turns, lastBlock: wanted }: Pick<Chat, 'turns' | 'l
 /** The characters a piece draws at most; the steps count also while they are folded, so that opening them moves no block. */
 function sizeOf({ turn, answer, isStart }: TurnPiece): number {
   if (!isStart) return answer.length
-  const steps = turn.steps.reduce((sum, step) => sum + step.tool.length + step.summary.length, 0)
+  const steps = turn.steps.slice(-DRAWN_STEPS).reduce((sum, step) => sum + step.tool.length + step.summary.length, 0)
   return answer.length + Math.min(turn.question?.length ?? 0, QUESTION_CHARACTERS) + steps
 }
 

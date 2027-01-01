@@ -128,12 +128,15 @@ describe('asking in a side chat', () => {
   })
 
   test('a title request that fails leaves the first words of the question', async ($, on) => {
+    // Arrange
     const engine = chatWorld($, on)
     engine.title = null
     const panel = await openChat($)
 
+    // Act
     await ask(panel, 'Why Tauri?')
 
+    // Assert
     expect(engine.panel().tabs[0]?.title).toBe('Why Tauri?')
   })
 
@@ -158,27 +161,34 @@ describe('asking in a side chat', () => {
   })
 
   test('an answer without a word has no Copy', async ($, on) => {
+    // Arrange
     chatWorld($, on)
     const panel = await openChat($)
     await ask(panel, 'Why Tauri?')
 
+    // Act
     await answer($, '')
 
+    // Assert
     expect(await chatOf(panel)).toEqual(['Why Tauri?', 'Worked for 0s'])
   })
 
   test('Copy puts the answer on the clipboard as the Markdown it is', async ($, on) => {
+    // Arrange
     const engine = chatWorld($, on)
     const panel = await openChat($)
     await ask(panel, 'Why Tauri?')
     await answer($, '# Why\n\n\tIt is **small**.')
 
+    // Act
     await panel.press({ key: 'copy-0' })
 
+    // Assert
     expect(engine.copied).toEqual(['# Why\n\n\tIt is **small**.'])
   })
 
   test('an escape character in a question, an answer or a command is drawn as a symbol, so the panel does not go empty', async ($, on) => {
+    // Act, Assert
     chatWorld($, on)
     on('tool.call', { tool: 'Bash' } as never, (() => ({ result: {}, text: 'ok' })) as never)
     const panel = await openChat($)
@@ -221,11 +231,14 @@ describe('the field', () => {
   })
 
   test('a typed letter is not given back to the field, which would undo the ones typed since', async ($, on) => {
+    // Arrange
     chatWorld($, on)
     const panel = await openChat($)
 
+    // Act
     await typeText(panel, 'Why')
 
+    // Assert
     expect((await fieldOf(panel)).text).toBe('')
   })
 
@@ -378,11 +391,14 @@ describe('the field', () => {
   })
 
   test('blanks alone are no question', async ($, on) => {
+    // Arrange
     const engine = chatWorld($, on)
     const panel = await openChat($)
 
+    // Act
     await ask(panel, '  \n ')
 
+    // Assert
     expect(engine.spawned).toEqual([])
     expect(engine.chats()['tab-1']?.turns).toEqual([])
   })
@@ -420,10 +436,13 @@ describe('how a turn ends, with a question that waits', () => {
   }
 
   test('an answer: the next question goes out', async ($, on) => {
+    // Arrange
     const { engine, panel } = await askTwo($, on)
 
+    // Act
     await endTurn($, 'answer')
 
+    // Assert
     expect(engine.sent).toEqual(['agent-1: second'])
     expect(await chatOf(panel)).toEqual(['first', 'Worked for 0s', 'As far as I', 'Copy', 'second', 'Working for 0s', 'Thinking'])
   })
@@ -441,22 +460,28 @@ describe('how a turn ends, with a question that waits', () => {
 
   for (const order of ['before', 'after'] as const) {
     test(`an error, its reason named ${order} the end: what has arrived stays, the reason shows, and the next question waits for Retry`, async ($, on) => {
+      // Arrange
       const { engine, panel } = await askTwo($, on)
 
+      // Act
       if (order === 'before') await nameFailure($, 'API Error: 529 overloaded')
       await endTurn($, 'error')
       if (order === 'after') await nameFailure($, 'API Error: 529 overloaded')
 
+      // Assert
       expect(engine.sent).toEqual([])
       expect(await chatOf(panel)).toEqual(['first', 'Worked for 0s', 'As far as I', 'Failed: API Error: 529 overloaded', 'Retry', 'second', 'Queued', '×'])
     })
   }
 
   test('a refusal: its explanation shows, and the next question waits', async ($, on) => {
+    // Arrange
     const { engine, panel } = await askTwo($, on)
 
+    // Act
     await endTurn($, 'refusal')
 
+    // Assert
     expect(engine.sent).toEqual([])
     expect(await chatOf(panel)).toEqual(['first', 'Worked for 0s', 'As far as I', 'Failed: I cannot help with that.', 'Retry', 'second', 'Queued', '×'])
   })
@@ -590,11 +615,14 @@ describe('how a turn ends, with a question that waits', () => {
   })
 
   test('stop on a side agent that is gone: nothing else would end its answer, so it says Stopped, and the next question goes out', async ($, on) => {
+    // Arrange
     const { engine, panel } = await askTwo($, on)
     engine.isStoppable = false
 
+    // Act
     await panel.press({ key: 'stop' })
 
+    // Assert
     expect(await chatOf(panel)).toEqual(['first', 'Worked for 0s', 'As far as I', 'Stopped', 'second', 'Working for 0s', 'Thinking'])
     expect(engine.sent).toEqual(['agent-1: second'])
   })
@@ -831,17 +859,20 @@ describe('a chat too long to draw whole', () => {
   })
 
   test('every paragraph is in one of the parts', async ($, on) => {
+    // Arrange
     chatWorld($, on)
     const panel = await openChat($)
     await ask(panel, 'Tell me everything')
     await answer($, LONG)
 
+    // Act
     const parts = [(await chatOf(panel)).join('\n')]
     while ((await panel.find({ key: 'earlier' })) !== undefined) {
       await panel.press({ key: 'earlier' })
       parts.push((await chatOf(panel)).join('\n'))
     }
 
+    // Assert
     expect(Array.from({ length: 2000 }, (_, number) => `Paragraph ${number} `).filter(words => !parts.some(part => part.includes(words)))).toEqual([])
   })
 
@@ -878,11 +909,14 @@ describe('a chat too long to draw whole', () => {
   })
 
   test('a question of a whole pasted file leaves room for the answer and the field', async ($, on) => {
+    // Arrange
     chatWorld($, on)
     const panel = await openChat($)
 
+    // Act
     await ask(panel, 'x'.repeat(150_000))
 
+    // Assert
     expect((await chatOf(panel))[0]).toBe(`${'x'.repeat(5000)}…`)
   })
 })
@@ -983,12 +1017,15 @@ describe('the place where one reads', () => {
 })
 
 test('a side chat works in a folder without Git and without the panel being wide', async ($, on) => {
+  // Arrange
   const engine = chatWorld($, on)
   const panel = await openChat($, { columns: 24, rows: 14 })
 
+  // Act
   await ask(panel, 'Why Tauri?')
   await answer($, 'It is small.')
 
+  // Assert
   expect(await chatOf(panel)).toEqual(['Why Tauri?', 'Worked for 0s', 'It is small.', 'Copy'])
   expect(engine.stopped).toEqual([])
 })

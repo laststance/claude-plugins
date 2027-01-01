@@ -8,8 +8,8 @@ export type Offer = { id: ToolId; name: string; icon: string }
 /** The cells of one button, its border included. */
 const BUTTON_CELLS = 20
 
-/** The rows from the word `Open` to the lower border of the buttons. */
-const PAGE_ROWS = 6
+/** The rows of one button, its border included. */
+const BUTTON_ROWS = 4
 
 /**
  * Draws the page that asks what this tab is for; the panel's drawing calls it for a tab without a tool.
@@ -22,8 +22,10 @@ const PAGE_ROWS = 6
  */
 export function drawNewTab({ Box, Button, Text }: Elements['terminal'], offers: readonly Offer[], room: { columns: number; rows: number }, pick: (id: ToolId) => Promise<void>) {
   const isStacked = room.columns < offers.length * (BUTTON_CELLS + 2)
+  // The word `Open` and a blank row stand over the buttons
+  const pageRows = 2 + BUTTON_ROWS * (isStacked ? offers.length : 1)
   return (
-    <Box flexDirection="column" alignItems="center" height={room.rows} paddingTop={Math.max(0, Math.floor((room.rows - PAGE_ROWS) / 2))}>
+    <Box flexDirection="column" alignItems="center" height={room.rows} paddingTop={Math.max(0, Math.floor((room.rows - pageRows) / 2))}>
       <Box flexDirection="column">
         <Text>Open</Text>
         <Box flexDirection={isStacked ? 'column' : 'row'} gap={isStacked ? 0 : 2} marginTop={1}>

@@ -24,6 +24,21 @@ describe('opening the panel', () => {
     expect(engine.calls).toEqual(['register /sidepanel', 'open dock', 'close'])
   })
 
+  test('in a narrow and low panel both buttons of the New tab page are there, one under the other', async ($, on) => {
+    // Arrange
+    world(on)
+    await start($)
+    await typeCommand($)
+
+    // Act: the word Open, a blank row and two buttons of four rows take all ten rows
+    const panel = await mountPanel($, { columns: 30, rows: 11 })
+
+    // Assert
+    const page = await panel.find({ type: 'Box', text: 'Side chat' })
+    expect(JSON.stringify(await panel.drawn())).toContain('"paddingTop":0')
+    expect(page).toBeDefined()
+  })
+
   test('a click on the button at the prompt opens the panel, and the button shows that it is open', async ($, on) => {
     // Arrange
     const engine = world(on)
@@ -42,53 +57,68 @@ describe('opening the panel', () => {
   })
 
   test('the button is not there without fullscreen rendering, where it could not be clicked', async ($, on) => {
+    // Arrange
     world(on)
     await start($)
 
+    // Act
     const button = await mountButton($, { isFullscreen: false })
 
+    // Assert
     expect(await button.find({ key: 'toggle' })).toBeUndefined()
   })
 
   test('without fullscreen rendering /sidepanel opens nothing and names the command that turns it on', async ($, on) => {
+    // Arrange
     const engine = world(on)
     await start($)
 
+    // Act
     const answer = await typeCommand($, false)
 
+    // Assert
     expect(answer.text).toBe('The side panel needs fullscreen rendering. Run /tui fullscreen.')
     expect(engine.calls).not.toContain('open dock')
   })
 
   test('a panel that is open when fullscreen rendering is turned off says what it needs', async ($, on) => {
+    // Arrange
     world(on)
     await start($)
     await typeCommand($)
 
+    // Act
     const panel = await mountPanel($, { isFullscreen: false })
 
+    // Assert
     expect((await panel.find({ type: 'Text' }))?.text).toBe('The side panel needs fullscreen rendering. Run /tui fullscreen.')
   })
 
   test('where no terminal draws the session, as under claude -p and in the desktop app, nothing is registered', async ($, on) => {
+    // Arrange
     const engine = world(on)
     engine.session.surfaces = []
 
+    // Act
     await start($, null)
 
+    // Assert
     expect(engine.calls).toEqual([])
   })
 })
 
 describe('tabs', () => {
   test('a picked tool takes over the tab it was picked in', async ($, on) => {
+    // Arrange
     const engine = world(on)
     await start($)
     await typeCommand($)
     const panel = await mountPanel($)
 
+    // Act
     await panel.press({ key: 'open-side-chat' })
 
+    // Assert
     expect(engine.panel().tabs).toEqual([{ id: 'tab-1', tool: 'side-chat', title: 'Side chat', isBusy: false }])
   })
 
@@ -226,14 +256,17 @@ describe('room for the tabs', () => {
   const shown = (cells: number, activeId = 'tab-1') => layoutTabs(tabs, activeId, cells).map(tab => `${tab.icon} ${tab.title}`.trim())
 
   test('with room for all every title is whole', () => {
+    // Act, Assert
     expect(shown(80)).toEqual(['± Changes', '⊕ アプリの技術構成を教えて', '⊕ How does the menu work'])
   })
 
   test('with less room the titles of the other tabs are cut to 8 cells, a Japanese letter counted as two', () => {
+    // Act, Assert
     expect(shown(45)).toEqual(['± Changes', '⊕ アプリ…', '⊕ How doe…'])
   })
 
   test('with still less only their icons are left, and the active title stays whole', () => {
+    // Act, Assert
     expect(shown(22)).toEqual(['± Changes', '⊕', '⊕'])
   })
 
@@ -250,6 +283,7 @@ describe('room for the tabs', () => {
   })
 
   test('at 24 columns the active tab is still there, cut, and never wider than the row', () => {
+    // Act, Assert
     const cells = 21
     const drawn = layoutTabs(tabs, 'tab-2', cells)
     expect(drawn.filter(tab => tab.isActive).map(tab => tab.title)).toEqual(['アプリの技術構…'])
@@ -373,6 +407,34 @@ describe('the whole window', () => {
     expect(engine.prompt.text).toBe('my draft')
   })
 
+  test('⤢ pressed while the draft is on its way back neither loses nor doubles it', async ($, on) => {
+    // Arrange: the panel is beside the chat again, and the prompt takes its time
+    const engine = world(on)
+    await start($)
+    await typeCommand($)
+    engine.prompt.text = 'my draft'
+    const docked = await mountPanel($)
+    await docked.press({ key: 'whole' })
+    await docked.unmount()
+    const whole = await mountPanel($, { columns: 132, placement: 'full' })
+    await engine.clock.advance(10)
+    await whole.unmount()
+    engine.prompt.fillMs = 50
+    const again = await mountPanel($)
+    await engine.clock.advance(10)
+
+    // Act
+    const pressed = again.press({ key: 'whole' })
+    await engine.clock.advance(60)
+    await engine.clock.advance(60)
+    await pressed
+    await engine.clock.advance(3000)
+    await engine.clock.advance(60)
+
+    // Assert
+    expect(engine.prompt.text).toBe('my draft')
+  })
+
   test('⤢ under an open question, where the prompt cannot be emptied, does not double the draft', async ($, on) => {
     // Arrange
     const engine = world(on)
@@ -460,13 +522,16 @@ describe('the whole window', () => {
   })
 
   test('⤢ in the whole window goes back beside the chat', async ($, on) => {
+    // Arrange
     const engine = world(on)
     await start($)
     await typeCommand($)
     const whole = await mountPanel($, { columns: 132, placement: 'full' })
 
+    // Act
     await whole.press({ key: 'whole' })
 
+    // Assert
     expect(engine.calls.at(-1)).toBe('open dock')
   })
 })

@@ -31,6 +31,7 @@ function drag(widths: readonly number[], chosen: Partial<ChangesView> = {}): str
 
 describe('the layout by width', () => {
   test('with the tree hidden a split diff begins at 84 columns and ends under 80, so the border does not flicker', () => {
+    // Act, Assert
     expect(drag([57, 58, 79, 80, 83, 84, 132, 84, 83, 80, 79, 83], { isTreeShown: false })).toEqual([
       '57 narrow unified',
       '58 narrow unified',
@@ -48,6 +49,7 @@ describe('the layout by width', () => {
   })
 
   test('beside the tree the diff is split once it has 84 columns itself, and until it has less than 80', () => {
+    // Act, Assert
     expect(drag([84, 111, 112, 108, 107, 111, 80, 79])).toEqual([
       '84 wide unified',
       '111 wide unified',
@@ -61,6 +63,7 @@ describe('the layout by width', () => {
   })
 
   test('a style picked by hand stays picked: Unified at any width, Split as soon as there is room', () => {
+    // Act, Assert
     expect(drag([132, 200], { style: 'unified', isTreeShown: false })).toEqual(['132 wide unified', '200 wide unified'])
     expect(drag([58, 84], { style: 'split', isTreeShown: false })).toEqual(['58 narrow unified', '84 wide split'])
   })
@@ -83,6 +86,7 @@ describe('the scope row', () => {
   }
 
   test('things go in the order of the spec, and the entry, the counts, ⟳ and ▥ stay', () => {
+    // Act, Assert
     expect([83, 68, 67, 61, 60, 58, 48, 47, 43, 42, 41, 40, 39, 34, 24].map(columns => `${columns} ${rowAt(columns)}`)).toEqual([
       '83 Branch⌄ +499 -226 main → origin/main⌄ ⟳ ◧ ≡ ▥ 13 [ Open PR ]',
       '68 Branch⌄ +499 -226 main → origin/main⌄ ⟳ ◧ ≡ ▥ 13 [ Open PR ]',
@@ -135,6 +139,7 @@ describe('the bars of unmodified lines', () => {
   const opened = (...numbers: number[]) => new Map(numbers.map(old => [old, { kind: 'same', old, new: old + 1, text: `line ${old}` } satisfies DiffLine]))
 
   test('⌃ above the first code, ↕ for a gap of up to 20 lines, both arrows for a longer one, ⌄ at the end', () => {
+    // Act, Assert
     expect(textsOf(rowsWith({}))).toEqual(['header', 'up 26', '27 27 a', '. 28 b', 'gap 20', '48 49 c', '49 . d', 'both 70', '120 120 e', '. 121 f', 'down 44'])
   })
 
@@ -175,6 +180,7 @@ describe('two lines that stand for each other', () => {
   })
 
   test('only the words that differ count as changed, and a single character between two of them counts with them', () => {
+    // Act, Assert
     expect(findChangedWords('.item(&item(app, "About Signage"))', '.item(&item(app, "Laststance.io"))')).toEqual({
       removed: [{ start: 18, end: 31 }],
       added: [{ start: 18, end: 31 }],
@@ -182,6 +188,7 @@ describe('two lines that stand for each other', () => {
   })
 
   test('a changed Japanese letter is marked alone, since the language has no blanks between words', () => {
+    // Act, Assert
     expect(findChangedWords('これは古い説明です。', 'これは新しい説明です。')).toEqual({ removed: [{ start: 3, end: 4 }], added: [{ start: 3, end: 5 }] })
   })
 
@@ -198,21 +205,36 @@ describe('two lines that stand for each other', () => {
 })
 
 describe('lines inside a block comment', () => {
+  test('a file whose ending is a word of JavaScript, such as a.constructor, is drawn like any other', () => {
+    // Arrange
+    const lines: DiffLine[] = [{ kind: 'added', old: null, new: 1, text: 'return undefined' }]
+
+    // Act
+    const found = findComments('a.constructor', lines)
+
+    // Assert
+    expect([...found]).toEqual([])
+  })
+
   const inside = (path: string, lines: readonly string[]) => [...findComments(path, hunk(1, 1, lines).lines)].map(line => line.text)
 
   test('a comment that began above the first line ends where its end stands', () => {
+    // Act, Assert
     expect(inside('a.ts', ['  * the end of a comment', '  */', ' const a = 1'])).toEqual([' * the end of a comment', ' */'])
   })
 
   test('the signs inside a text, a pattern and a line comment begin and end none', () => {
+    // Act, Assert
     expect(inside('a.ts', [" const all = 'src/*'", ' // see src/*', ' text.replace(/ */g, "")', ' const b = 2'])).toEqual([])
   })
 
   test('each side of the diff is read by itself', () => {
+    // Act, Assert
     expect(inside('a.ts', ['-/* old', '-   text */', '+const a = 1', ' const b = 2'])).toEqual(['   text */'])
   })
 
   test('a language without them has none', () => {
+    // Act, Assert
     expect(inside('a.sh', [' ls src/*', ' echo done'])).toEqual([])
   })
 })

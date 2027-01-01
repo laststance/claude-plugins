@@ -168,21 +168,27 @@ describe('a side chat after a restart of Claude Code', () => {
     ['questions that are no list', { 'tab-1': { agentId: 'agent-old', turns: 'x' } }],
   ] as const) {
     test(`works when the store holds ${name} for its chats`, async ($, on) => {
+      // Arrange
       chatWorld($, on, { 'session:session-a': { version: 1, savedAt: 1, tabs: TABS, chats } })
       await start($)
       await typeCommand($)
 
+      // Act
       const panel = await mountPanel($)
 
+      // Assert
       expect(await panel.find({ type: 'Text', text: 'Ask a follow-up here without interrupting the main chat' })).toBeDefined()
     })
   }
 
   test('leaves out a kept question of the wrong shape and shows the others', async ($, on) => {
+    // Arrange
     const kept = [{ question: 7, askedAt: 0 }, null, { question: 'Why Tauri?', askedAt: 1000, end: { kind: 'answered', at: 9000 } }]
 
+    // Act
     const { panel } = await comeBack($, on, kept, [...opening('Why Tauri?'), { role: 'assistant', content: [said('It is small.')] }])
 
+    // Assert
     expect(await chatOf(panel)).toEqual(['Why Tauri?', 'Worked for 8s', 'It is small.', 'Copy'])
   })
 })
@@ -194,6 +200,7 @@ describe('the field of a side chat after a restart of Claude Code', () => {
     ['nothing when the kept draft is no text', { draft: 7 }, ''],
   ] as const) {
     test(`holds ${name}`, async ($, on) => {
+      // Arrange
       const engine = chatWorld($, on, {
         'session:session-a': { version: 1, savedAt: 1, tabs: TABS, chats: { 'tab-1': { agentId: 'agent-old', turns: [{ question: 'Why Tauri?', askedAt: 1000, end: { kind: 'answered', at: 9000 } }], ...kept } } },
       })
@@ -201,8 +208,10 @@ describe('the field of a side chat after a restart of Claude Code', () => {
       await start($)
       await typeCommand($)
 
+      // Act
       const panel = await mountPanel($)
 
+      // Assert
       expect((await fieldOf(panel)).text).toBe(shown)
       expect(await chatOf(panel)).toEqual(['Why Tauri?', 'Worked for 8s', 'It is small.', 'Copy'])
     })
@@ -267,10 +276,13 @@ describe('what is kept of a side chat', () => {
   }
 
   test('the questions that wait, when Claude Code is left, as text for the field: in a later session none goes out by itself', async ($, on) => {
+    // Arrange
     const { engine } = await typeAhead($, on)
 
+    // Act
     await $.session.end({ reason: 'prompt_input_exit', sessionId: 'session-a', resume: {} } as never)
 
+    // Assert
     expect((engine.store.get('session:session-a') as { chats: unknown }).chats).toMatchObject({
       'tab-1': { turns: [{ question: 'first' }], draft: 'second\nthird\nhalf a fourth' },
     })
@@ -390,4 +402,34 @@ test('a session of 3 MiB is still kept when older ones have to go for it', async
 
   // Assert
   expect(engine.store.get('session:session-a')).toMatchObject({ tabs: { activeId: 'tab-2' } })
+})
+
+test('a side chat of a thousand steps shows the newest ones, so that its field is not pushed off the panel', async ($, on) => {
+  // Arrange: Claude Code draws 100,000 characters in a pane, and each step can have 200
+  const engine = chatWorld($, on, {
+    'session:session-a': {
+      version: 1,
+      savedAt: 1,
+      tabs: { tabs: [{ id: 'tab-1', tool: 'side-chat', title: 'T', isBusy: false }], activeId: 'tab-1', nextNumber: 2 },
+      changes: {},
+      chats: { 'tab-1': { agentId: 'agent-1', turns: [{ question: 'Fix it', askedAt: 1, end: { kind: 'answered', at: 2 } }], draft: '' } },
+    },
+  })
+  const steps = Array.from({ length: 1000 }, (_, index) => ({ type: 'tool_use', id: `t${index}`, name: 'Bash', input: { command: `echo ${index} ${'x'.repeat(180)}` } }))
+  engine.records.set('agent-1', [
+    { role: 'user', content: [{ type: 'text', text: 'Fix it' }] },
+    { role: 'assistant', content: [...steps, { type: 'text', text: 'Done.' }] },
+  ])
+  await start($)
+  await typeCommand($)
+  const panel = await mountPanel($)
+
+  // Act
+  await panel.press({ key: 'steps-0' })
+
+  // Assert
+  const texts = (await panel.findAll({ type: 'Text' })).map(({ text }) => text)
+  expect(texts.join('').length).toBeLessThan(60_000)
+  expect(texts).toContain('850 earlier steps')
+  expect(texts.some(text => text.startsWith('Bash echo 999 '))).toBe(true)
 })

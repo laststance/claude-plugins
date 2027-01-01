@@ -3,6 +3,7 @@ import { describe, expect, test } from 'claude-code/testing'
 
 import { adoptDiff } from '../hooks/changes/adoptDiff'
 import { getLists } from '../hooks/changes/folderState'
+import { forgetPullRequest, getPullRequest, readPullRequest, requestPullRequest } from '../hooks/changes/git/pullRequest'
 import { goToFile } from '../hooks/changes/goToFile'
 import { loadLists } from '../hooks/changes/loadLists'
 import { readChangesView } from '../hooks/changes/readChangesView'
@@ -1043,6 +1044,42 @@ describe('the file tree', () => {
     // Assert
     expect((await ui.find({ key: 'filter-session-a' }))?.props.value).toBe('abc')
   })
+})
+
+test('an older answer of gh does not replace the newer one', async () => {
+  // Arrange: the first answer is slow, and Refresh asks again
+  const world = changesWorld({ columns: 58, rows: 12 })
+  let release = (_: Partial<ProcessRunResult>): void => {}
+  world.answerGit('pr', new Promise(resolve => (release = resolve)))
+  requestPullRequest()
+  const first = readPullRequest(world.$, '/repo', 'feature')
+  await world.advance()
+  world.answerGit('pr', { stdout: '{"url":"https://github.com/me/app/pull/2"}' })
+  requestPullRequest()
+  await readPullRequest(world.$, '/repo', 'feature')
+
+  // Act
+  release({ exitCode: 1, stdout: '' })
+  await first
+
+  // Assert
+  expect(getPullRequest()).toBe('https://github.com/me/app/pull/2')
+  await forgetPullRequest(world.$)
+})
+
+test('two files whose names look the same have rows of their own, or the panel could not be drawn', async ($, on) => {
+  // Arrange: a line feed is drawn as the sign that the other name really holds, and both have a line that is cut
+  const world = changesWorld({ columns: 100, rows: 12 })
+  const withLongLine = (path: string) => changed(path, [hunk(0, 1, [`+${'x'.repeat(300)}`])], { state: 'A', lineCount: 1 })
+  await world.start()
+
+  // Act
+  await world.read(diffOf([withLongLine('a\nb.ts'), withLongLine('a␊b.ts')]))
+  const ui = await mountChanges($, on, world)
+  const rows = await ui.screen()
+
+  // Assert
+  expect(rows.filter(row => row.includes('a␊b.ts')).length).toBeGreaterThan(1)
 })
 
 describe('a list that Git cannot give', () => {

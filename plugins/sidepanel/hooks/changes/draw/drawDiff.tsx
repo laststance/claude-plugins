@@ -4,6 +4,7 @@ import { scheduleReading } from '../git/reading'
 import { setCutLines } from '../cutLines'
 import { gutterOf } from '../layout/layoutFile'
 import type { DiffRow, Side } from '../layout/layoutFile'
+import { nameKey } from '../layout/nameKey'
 import { visibleName } from '../layout/visibleName'
 import { withCommas } from '../layout/withCommas'
 import type { DiffLine } from '../types'
@@ -35,7 +36,7 @@ export function drawDiff($: EngineInterface, elements: Elements['terminal'], row
 
   /** Draws one side of a row, and notes the line when a click can wrap it. */
   const drawCode = (row: Extract<DiffRow, { kind: 'line' | 'pair' }>, side: Side, cells: number, isOld: boolean) => {
-    const clickKey = `cut ${isOld ? 'old' : 'new'} ${isOld ? side.line.old : side.line.new} ${side.piece?.start ?? 0} ${visibleName(row.file.path)}`
+    const clickKey = `cut ${isOld ? 'old' : 'new'} ${isOld ? side.line.old : side.line.new} ${side.piece?.start ?? 0} ${nameKey(row.file.path)}`
     const drawn = drawSide(elements, { side, file: row.file, digits: row.digits, columns: cells, isOld, clickKey })
     if (drawn.isClickable) cutLines.set(clickKey, { path: row.file.path, line: side.line })
     return drawn.row
@@ -69,7 +70,7 @@ export function drawDiff($: EngineInterface, elements: Elements['terminal'], row
         return (
           <Box height={1}>
             <Text color="inactive">{`     ${withCommas(row.lines)} lines  `}</Text>
-            <Button key={`show ${visibleName(row.file.path)}`} onPress={() => showLargeFile($, row.file.path)}>
+            <Button key={`show ${nameKey(row.file.path)}`} onPress={() => showLargeFile($, row.file.path)}>
               Show
             </Button>
           </Box>

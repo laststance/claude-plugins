@@ -712,13 +712,16 @@ describe('the menu of the base and All files', () => {
   })
 
   test('a folder that may not be read says so and is not shown as empty; one that is gone is empty', async () => {
+    // Arrange
     const list = (code: string) => () => {
       throw new Error(`sidepanel: $.fs.list(/repo/locked) failed: ${code}`)
     }
 
+    // Act
     const locked = await listFolder(standIn({ ...recorded('many kinds'), list: list('EACCES') }).$, 'locked').catch(String)
     const gone = await listFolder(standIn({ ...recorded('many kinds'), list: list('ENOENT') }).$, 'gone')
 
+    // Assert
     expect(locked).toContain('EACCES')
     expect(gone).toEqual([])
   })
