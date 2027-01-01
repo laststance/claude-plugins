@@ -22,7 +22,8 @@
   * { box-sizing: border-box; }
   body { margin: 0; padding: 32px 20px 64px; background: var(--page); color: var(--text);
     font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
-  main { max-width: 1080px; margin: 0 auto; display: grid; gap: 20px; }
+  /* minmax: without it an open Table view makes the whole page wider than a phone. */
+  main { max-width: 1080px; margin: 0 auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
   h1 { margin: 0; font-size: 24px; line-height: 1.25; }
   h2 { margin: 0 0 4px; font-size: 16px; }
   p { margin: 0; }
@@ -32,7 +33,7 @@
   .tile b { display: block; font-size: 28px; font-weight: 600; line-height: 1.25; }
   .legend { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 6px 0 12px; color: var(--text-2); }
   .legend i { display: inline-block; width: 12px; height: 12px; margin-right: 6px; border-radius: 3px; vertical-align: -1px; }
-  .row { display: grid; grid-template-columns: minmax(0, 300px) minmax(0, 1fr) 64px; gap: 14px; align-items: center;
+  .row { display: grid; grid-template-columns: minmax(0, 300px) minmax(0, 1fr) 104px; gap: 14px; align-items: center;
     min-height: 28px; padding: 0 6px; border-radius: 6px; }
   .row:hover, .row:focus-visible { background: var(--page); }
   .row:hover .bar, .row:focus-visible .bar { filter: brightness(1.12); }
@@ -41,12 +42,16 @@
   .bar { display: flex; gap: 2px; height: 14px; }
   .bar span { min-width: 1px; }
   .bar span:last-child { border-radius: 0 4px 4px 0; }
-  .value { text-align: right; font-variant-numeric: tabular-nums; }
+  .value { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
   summary { cursor: pointer; list-style: none; }
   summary::-webkit-details-marker { display: none; }
   .fold > summary { font-weight: 600; font-size: 16px; }
   .fold > summary::before, .schema > summary::before { content: "▸ "; color: var(--text-2); }
   .fold[open] > summary::before, .schema[open] > summary::before { content: "▾ "; }
+  #sections { margin-top: 12px; }
+  /* Only some sections open, so these carry a mark. The empty text keeps it from screen readers. */
+  #sections summary .name::after { content: " ▸" / ""; color: var(--text-2); }
+  #sections [open] .name::after { content: " ▾" / ""; }
   .detail { margin: 6px 6px 16px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--page); }
   .text { white-space: pre-wrap; overflow-wrap: anywhere; }
   .schema { margin-top: 12px; }
@@ -65,6 +70,7 @@
   th[aria-sort="ascending"] button::after { content: "▲" / ""; }
   .parts td { vertical-align: top; }
   .parts td:first-child { overflow-wrap: anywhere; }
+  .parts td:last-child { white-space: nowrap; }
   #plugin-notes { margin-top: 10px; }
   .names { margin-top: 12px; display: grid; gap: 10px; }
   #tip { position: fixed; z-index: 1; display: none; max-width: 320px; padding: 8px 12px; pointer-events: none;
@@ -72,8 +78,11 @@
   #tip div { display: flex; align-items: center; gap: 8px; }
   #tip i { width: 12px; height: 3px; border-radius: 2px; }
   @media (max-width: 640px) {
-    .row { grid-template-columns: minmax(0, 1fr) 64px; padding: 6px; }
+    .row { grid-template-columns: minmax(0, 1fr) 104px; padding: 6px; }
     .row .plot { grid-column: 1 / -1; grid-row: 2; }
+    /* The text of a part can be long, so it gets the whole width, with its kind and tokens below. */
+    .parts tr { display: grid; grid-template-columns: 1fr auto; }
+    .parts :is(th, td):first-child { grid-column: 1 / -1; border-bottom: 0; }
   }
 </style>
 </head>
@@ -84,6 +93,11 @@
     <p class="muted" id="about"></p>
   </header>
   <section class="tiles" id="tiles"></section>
+  <section class="card">
+    <h2>Whole request</h2>
+    <p class="muted">Estimated tokens of everything this request sends. Nothing counts twice. Click a section marked ▸ to see its parts. "Everything else" is the prompt, the environment, list headings and request settings. CLAUDE.md, the system prompt, auto-memory and hook text show a size only, because the saved files leave their text out. If a hook quotes the opening line of one of Claude Code's lists, what follows counts as that list.</p>
+    <div id="sections"></div>
+  </section>
   <section class="card">
     <h2>By source</h2>
     <p class="muted">Estimated tokens of all tools from Claude Code itself (built-in) and from each MCP server</p>
@@ -124,7 +138,8 @@
   const data = JSON.parse(document.getElementById("data").textContent);
   const byId = (id) => document.getElementById(id);
   const number = (value) => Math.round(value).toLocaleString("en-US");
-  const tokens = (bytes) => bytes / data.bytesPerToken;
+  const inTokens = (bytes) => number(bytes / data.bytesPerToken);
+  const tokens = (bytes) => `${inTokens(bytes)} tokens`;
   const PARTS = [
     { key: "descriptionBytes", label: "Description", color: "var(--description)" },
     { key: "parametersBytes", label: "Name and input_schema", color: "var(--parameters)" },
@@ -134,6 +149,7 @@
     { key: "agentBytes", label: "Agents", color: "var(--agents)" },
     { key: "mcpBytes", label: "MCP tools and server instructions", color: "var(--mcp)" },
   ];
+  const SECTION_PARTS = [{ key: "bytes", color: "var(--text-2)" }];
   // Every kind of part in the data: the bar segment it counts toward and its name in the table.
   const KINDS = {
     "skill": { key: "skillBytes", label: "Skill" },
@@ -154,12 +170,13 @@
   const tip = byId("tip");
   /** Show the parts of a bar next to the pointer or, on keyboard focus, below the row. */
   function showTip(item, parts, x, y) {
-    tip.replaceChildren(element("strong", "", `${number(tokens(item.bytes))} tokens`), element("div", "muted", item.name));
-    for (const part of parts) {
+    tip.replaceChildren(element("strong", "", tokens(item.bytes)), element("div", "muted", item.name));
+    // A bar of one part would only repeat the first line.
+    for (const part of parts.length > 1 ? parts : []) {
       const line = element("div");
       const key = element("i");
       key.style.background = part.color;
-      line.append(key, element("strong", "", number(tokens(item[part.key]))), element("span", "muted", part.label));
+      line.append(key, element("strong", "", tokens(item[part.key])), element("span", "muted", part.label));
       tip.append(line);
     }
     tip.style.display = "block";
@@ -183,7 +200,7 @@
       bar.append(segment);
     }
     plot.append(bar);
-    node.append(element("span", "name", item.name), plot, element("span", "value", number(tokens(item.bytes))));
+    node.append(element("span", "name", item.name), plot, element("span", "value", tokens(item.bytes)));
     node.addEventListener("pointermove", (event) => showTip(item, parts, event.clientX, event.clientY));
     node.addEventListener("pointerleave", hideTip);
     node.addEventListener("focus", () => {
@@ -203,12 +220,12 @@
     sources.set(tool.source, total);
   }
   const ranked = [...sources.values()].sort((a, b) => b.bytes - a.bytes);
-  const toolBytes = ranked.reduce((sum, source) => sum + source.bytes, 0);
+  const toolBytes = data.sections.find((section) => section.name === "Tool definitions").bytes;
 
   byId("about").textContent = `${data.model} · ${data.fromLog ? "logged request" : "first request of a new session"} · ${data.capturedAt.replace("T", " ")}`;
-  const request = data.inputTokens ? `${number(data.inputTokens)} input tokens` : `${number(data.requestBytes)} bytes`;
+  const request = data.inputTokens ? `${number(data.inputTokens)} input tokens` : `≈ ${tokens(data.requestBytes)}`;
   for (const [value, label] of [
-    [`≈ ${number(tokens(toolBytes))}`, "tokens of tool definitions"],
+    [`≈ ${inTokens(toolBytes)}`, "tokens of tool definitions"],
     [`${Math.round((toolBytes / data.requestBytes) * 100)}%`, `of the request (${request})`],
     [number(data.tools.length), "tools sent in full"],
     [number(data.deferred.length), "tools sent by name only"],
@@ -228,6 +245,34 @@
     }
   }
 
+  /** Build a bar row that opens to a table of its parts. Plugins use it, and the sections of the whole request that have parts. */
+  function rowWithParts(item, parts, largest, colors) {
+    const head = element("tr");
+    for (const title of ["Part", "Kind", "Tokens (estimate)"]) head.append(element("th", "", title));
+    const table = element("table", "parts");
+    table.append(head);
+    for (const part of parts) {
+      const name = element("td");
+      name.append(element("div", "", part.name), element("div", "muted text", part.text));
+      const line = element("tr");
+      line.append(name, element("td", "", KINDS[part.kind].label), element("td", "", tokens(part.bytes)));
+      table.append(line);
+    }
+    const fold = element("details");
+    const detail = element("div", "detail");
+    detail.append(table);
+    fold.append(row("summary", item, largest, colors), detail);
+    return fold;
+  }
+
+  // "Everything else" stays last even when it is the largest.
+  const largestSection = Math.max(...data.sections.map((section) => section.bytes));
+  for (const section of data.sections) {
+    byId("sections").append(section.parts.length
+      ? rowWithParts(section, section.parts, largestSection, SECTION_PARTS)
+      : row("div", section, largestSection, SECTION_PARTS));
+  }
+
   for (const source of ranked) byId("sources").append(row("div", source, ranked[0].bytes));
 
   /** Draw one row per plugin with its parts in a table below, then what the rows leave out. */
@@ -236,29 +281,14 @@
     for (const plugin of counted) {
       const item = { name: plugin.name, bytes: plugin.bytes, skillBytes: 0, agentBytes: 0, mcpBytes: 0 };
       for (const part of plugin.parts) item[KINDS[part.kind].key] += part.bytes;
-      const head = element("tr");
-      for (const title of ["Part", "Kind", "Tokens (estimate)"]) head.append(element("th", "", title));
-      const table = element("table", "parts");
-      table.append(head);
-      for (const part of plugin.parts) {
-        const name = element("td");
-        name.append(element("div", "", part.name), element("div", "muted text", part.text));
-        const line = element("tr");
-        line.append(name, element("td", "", KINDS[part.kind].label), element("td", "", number(tokens(part.bytes))));
-        table.append(line);
-      }
-      const fold = element("details");
-      const detail = element("div", "detail");
-      detail.append(table);
       // `counted` keeps the order of `plugins`, largest first.
-      fold.append(row("summary", item, counted[0].bytes, PLUGIN_PARTS), detail);
-      byId("plugins").append(fold);
+      byId("plugins").append(rowWithParts(item, plugin.parts, counted[0].bytes, PLUGIN_PARTS));
     }
 
     const empty = plugins.filter((plugin) => plugin.bytes === 0).map((plugin) => plugin.name);
     const notes = [
       empty.length ? `Enabled, with nothing to count: ${empty.join(", ")}.` : "",
-      "Text that a plugin's hook adds is not counted: the request does not say which plugin it came from.",
+      "Text that a plugin's hook adds counts under Hook text, but toward no plugin: the request does not say which plugin it came from.",
       data.fromLog ? "Plugin names are those installed now, not when the log was written." : "",
     ];
     for (const note of notes.filter(Boolean)) byId("plugin-notes").append(element("p", "muted", note));
@@ -280,14 +310,13 @@
   const COLUMNS = [
     { key: "name", label: "Tool" },
     { key: "source", label: "Source" },
-    { key: "descriptionBytes", label: "Description (bytes)", numeric: true },
-    { key: "parametersBytes", label: "Name and input_schema (bytes)", numeric: true },
-    { key: "bytes", label: "Total (bytes)", numeric: true },
-    { key: "tokens", label: "Tokens (estimate)", numeric: true },
+    { key: "descriptionBytes", label: "Description (tokens)", numeric: true },
+    { key: "parametersBytes", label: "Name and input_schema (tokens)", numeric: true },
+    { key: "bytes", label: "Total (tokens)", numeric: true },
   ];
   const lines = data.tools.map((tool) => {
     const line = element("tr");
-    for (const { key, numeric } of COLUMNS) line.append(element("td", "", numeric ? number(tool[key]) : tool[key]));
+    for (const { key, numeric } of COLUMNS) line.append(element("td", "", numeric ? inTokens(tool[key]) : tool[key]));
     return { tool, line };
   });
 
@@ -329,8 +358,8 @@
   byId("deferred").hidden = data.deferred.length === 0;
 
   byId("method").textContent = data.inputTokens
-    ? `Tokens per tool are estimates: bytes ÷ ${data.bytesPerToken.toFixed(2)}, the bytes per billed input token of this request.`
-    : `Tokens per tool are estimates: bytes ÷ ${data.bytesPerToken.toFixed(2)}. The reply carried no usage to measure the real ratio.`;
+    ? `Every token count but the input tokens of the request is an estimate: bytes ÷ ${data.bytesPerToken.toFixed(2)}, the bytes per billed input token of this request.`
+    : `Every token count is an estimate: bytes ÷ ${data.bytesPerToken.toFixed(2)}. The reply carried no usage to measure the real ratio.`;
 </script>
 </body>
 </html>
