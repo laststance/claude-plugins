@@ -253,7 +253,7 @@ describe('the main chat does not hear of what a side chat started', () => {
       heard.push(e.background_tasks?.map(({ id }) => id))
       return {}
     })
-    on('tool.call', { tool: 'Bash' } as never, ((_: unknown, e: { command: string }) => ({ result: { backgroundTaskId: e.command }, text: 'started' })) as never)
+    on('tool.call', { tool: 'Bash' } as never, ((_: unknown, e: { command: string }) => ({ result: { backgroundTaskId: /shell-[\w-]+/.exec(e.command)?.[0] }, text: 'started' })) as never)
     chatWorld($, on)
     const panel = await openChat($)
     await ask(panel, 'Look around')
@@ -280,7 +280,7 @@ describe('the main chat does not hear of what a side chat started', () => {
       heard.push(e.background_tasks?.map(({ id }) => id))
       return {}
     })
-    on('tool.call', { tool: 'Bash' } as never, ((_: unknown, e: { command: string }) => ({ result: { backgroundTaskId: e.command }, text: 'started' })) as never)
+    on('tool.call', { tool: 'Bash' } as never, ((_: unknown, e: { command: string }) => ({ result: { backgroundTaskId: /shell-[\w-]+/.exec(e.command)?.[0] }, text: 'started' })) as never)
     const engine = chatWorld($, on)
     const panel = await openChat($)
     await ask(panel, 'Look around')

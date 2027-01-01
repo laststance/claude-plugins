@@ -379,6 +379,7 @@ Build one mod, `plugins/sidepanel/`, that draws one pane.
 10. The side agent follows the main chat's model and permission mode from question to question. The line under the field shows the main chat's: the model and effort of the last `turn.step`, the mode from Claude Code's own value `mode`; the text of `PromptHint` named the mode before.
 11. An `agent.spawn` hook refuses to wake the agent of a closed chat when a command it left running ends. Nobody would read the answer.
 12. A chat that was just opened takes the keys: `$.ui.open` with `focus`, then `$.ui.focus` on its field. While the main prompt holds text Claude Code leaves the keys there, and a click in the field moves them. Claude Code keeps the text of a field by its key, and tab ids count from `tab-1` in each session, so the key holds the session's id.
+13. A `tool.check` hook refuses each call of a side agent, and of everything below it, that could change a file. See below.
 
 **How a turn can end.**
 
@@ -396,7 +397,19 @@ Build one mod, `plugins/sidepanel/`, that draws one pane.
 
 **Reading a chat back.** `$.session.messages({ agentId, as: 'api' })` gives the answers; the other form leaves out the text that begins each later answer. The questions come from `$.store`, since in the agent's record they stand between Claude Code's own words. When a long side chat was compacted, its record begins anew, and the questions before that show without their answers. Rows of the user role that match no kept question (Claude Code's fork rules, notices of ended commands) are not drawn. An answer's row that holds the kept reason of a failure is drawn as `Failed:`. A question without a kept end, since Claude Code was left during the answer, shows `Stopped`.
 
-A side chat has the same rights as the main chat, as in the recording (`Full access`), and works on the same files.
+**A side chat changes none of the person's files.** The recording shows `Full access` there; the owner decided otherwise on 2027-01-01. Skills stay usable, and one such as `/learn-html` can save its page. `tool.check` comes for each call in every permission mode, `bypassPermissions` included, and its `isReadOnly` is Claude Code's own mark for a call that only reads.
+
+| Call | What happens |
+|---|---|
+| marked as reading, such as `Read`, `git log` or an MCP tool whose server says so | runs as it came |
+| `Agent`, `Skill`, `Workflow`, `TaskStop`, `McpEvents`, the task list | runs; what it starts is checked call by call. An `Agent` with `isolation` is refused, since a worktree is a new folder and branch |
+| `SendMessage`, which Claude Code marks as reading | runs when it goes to an agent a side chat started; refused otherwise, since the main chat would act on it |
+| `Bash` or `Monitor` with a command that could write | refused as it came, then made again inside `sandbox-exec`, which allows writes in temporary folders only |
+| `Write` or `Edit` of a file in a temporary folder, or of an `.html` page that is new or a side chat's own; never in the project or another Git repository | runs; links in the path are followed first |
+| a command in a skill's text, which runs as the skill loads | runs as it came, since a skill does not load without it and a check cannot rewrite it; refused when the arguments of the skill would bring a command of their own, or an option such as `--output=a.ts` |
+| anything else, such as `Edit` of a file of the project or an MCP tool without the mark | refused, with a reason the side agent can act on |
+
+The second call keeps what Claude Code decided about the first, so a rule for `git push` holds although the command now begins with `sandbox-exec`. The person's `PreToolUse` hooks see both calls. Only macOS has the lock. On Linux, and inside the sandbox of Claude Code, which allows no second one, such a command does not run. A hook that fails refuses the call.
 
 With `bypassPermissions`, the owner's default, no permission question comes. In other modes Claude Code holds the question back while the cursor is in the panel's field and writes `Waiting for your answer… · esc to go back`.
 
@@ -424,12 +437,16 @@ With `bypassPermissions`, the owner's default, no permission question comes. In 
 - A side chat answers while the main chat is in a turn, and the other way round.
 - From wheel to new rows: 50 ms or less at the median in a diff of 5,000 lines.
 - In the desktop app, in VS Code and in `claude -p` the mod draws and registers nothing.
+- No tool, command, subagent, workflow or skill of a side chat changes a file of the project, with `bypassPermissions` too, and the main chat still can. `/learn-html` can save its page.
 - A folder without Git shows `Not a Git repository` in Changes, and Side chat works there.
 
 ### Turned down
 
 - **A link from a diff line to a side chat**: an idea of an earlier version of this page, not in the recording. The owner turned it down: the two tools are independent.
 - **`--plugin-dir` alias**: every start would need it. The mod can tell the surface itself.
+- **Refusing every command that could write**: `gh pr view` and the scripts of most skills would not run, and the owner wants skills to work.
+- **Closing the lock to Unix sockets and to `open`**: a command could then not ask a tmux server to write for it, but skills that drive a browser or open the page they made would stop working.
+- **An agent type without `Edit` and `Write` for the side chat**: only a fork has the main chat's context, and a command could still write.
 - **`$.model.fork` for the side chat**: cheaper, but it has no tools. The recording's side chat runs commands.
 - **A second `claude --resume <id> --fork-session` process**: plugins and MCP servers would start again.
 - **`$.vcs.diff`, the engine's own reading of changes**: it cuts a file at 400 lines and gives up past 500 files.
@@ -467,6 +484,7 @@ All on 2027-01-01 with Claude Code 2.1.358 and a throwaway mod in tmux 3.8b. A l
 | A failed answer | `turn.complete` says `error` with no text; `classic.StopFailure` carries the reason; the question stays in the side agent's conversation |
 | `/model` and Shift+Tab in the main chat | the next question runs on the new model and in the new permission mode |
 | A command the side agent left running | its end starts a turn without a question |
+| Writing from a side chat with `bypassPermissions` (0.1.1): `Edit`, `Write`, a redirect, `rm`, `git commit`, a Monitor, a command in the background, a subagent, a workflow, a skill's script, a skill that runs as an agent; also in a later question and after `--continue` | no file of the project changed; `gh pr view`, `mktemp` and the skills ran; pages were saved in `/tmp` and in a folder outside Git repositories; the main chat and its subagent wrote files as before |
 | A subagent of the side agent | its report names the side agent as parent |
 | The side agent after a restart | `$.agent.list()` no longer says which plugin started it |
 | A running side chat at the end of a main turn | main's Stop hooks hear it as a background task; a hook can take it out of that list |

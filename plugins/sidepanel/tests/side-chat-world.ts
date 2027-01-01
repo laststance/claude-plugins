@@ -6,6 +6,9 @@ import type { Engine, On, World } from './panelWorld'
 
 /** What the tests set up and read of Claude Code's agents beneath the mod. */
 export type ChatWorld = World & {
+  platform: 'macos' | 'linux'
+  /** The project's folder. */
+  root: string
   /** The prompt of each agent the mod started; the first is `agent-1`. */
   spawned: string[]
   /** Why no agent starts; `null` when one does. */
@@ -19,7 +22,7 @@ export type ChatWorld = World & {
   /** How long a later question is on its way to the agent, in milliseconds of the test's clock. */
   sendMs: number
   /** The agents as Claude Code lists them; one that was stopped is taken out. */
-  agents: Pick<AgentInfo, 'id' | 'parentId' | 'status'>[]
+  agents: Pick<AgentInfo, 'id' | 'name' | 'parentId' | 'status'>[]
   /** Why `TaskStop` leaves a running agent alone; `null` when it does not. */
   stopRefusal: string | null
   /** The agents the mod stopped; Claude Code stops what is below one with it. */
@@ -72,6 +75,8 @@ export function chatWorld($: Engine, on: On, kept: Record<string, unknown> = {})
     return next(e)
   })
   const made: ChatWorld = Object.assign(world(on, kept), {
+    platform: 'macos' as const,
+    root: '/work/app',
     spawned: [],
     spawnRefusal: null,
     spawnMs: 0,
@@ -112,6 +117,8 @@ export function chatWorld($: Engine, on: On, kept: Record<string, unknown> = {})
     return next(e)
   })
   on('state.get', { plugin: 'engine' } as never, (() => ({ value: { value: 'bypassPermissions', version: 1 } })) as never)
+  on('session.info' as never, (() => ({ value: { platform: made.platform } })) as never)
+  on('session.root' as never, (() => ({ value: made.root })) as never)
   on('session.model' as never, (() => ({ value: 'claude-opus-5-6' })) as never)
   on('agent.spawn', (async (_: unknown, e: { prompt: string; resume?: { agentId: string }; parentAgentId?: string }) => {
     // Something an agent left running has ended and wakes it
