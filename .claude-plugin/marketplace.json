@@ -49,6 +49,11 @@
       "description": "/show-system-prompt shows the system prompt of the running session, without tool definitions or skill descriptions"
     },
     {
+      "name": "sidepanel",
+      "source": "./plugins/sidepanel",
+      "description": "A side panel for the Claude Code CLI, run by mouse: the Git diff of your project file by file, and side chats with an agent that knows the main chat"
+    },
+    {
       "name": "swarm-agy",
       "source": "./plugins/swarm-agy",
       "description": "/swarm-agy hands parallel work to Antigravity CLI workers on Gemini models, shows them under the prompt and brings their reports back to Claude"

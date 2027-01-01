@@ -14,6 +14,7 @@ Claude Code plugins and mods by [Laststance.io](https://github.com/laststance). 
 | [open-repo](plugins/open-repo) | Opens the session's GitHub repository in your default browser, and leaves nothing of it in the conversation (macOS) | `/repo` |
 | [serena-activate](plugins/serena-activate) | Briefs Claude on Serena in the system prompt and puts its tools in front, so it is used without being asked | (mod) |
 | [show-system-prompt](plugins/show-system-prompt) | Shows the system prompt of the running session, and nothing else | `/show-system-prompt` |
+| [sidepanel](plugins/sidepanel) | A side panel run by mouse: the Git diff of your project file by file, and side chats with an agent that knows the main chat. Needs `/tui fullscreen` | `/sidepanel` |
 | [swarm-agy](plugins/swarm-agy) | Hands parallel work to Antigravity CLI workers on Gemini models, shows them under the prompt and brings their reports back to Claude | `/swarm-agy` |
 | [syntax-highlight](plugins/syntax-highlight) | Colours Claude's Bash commands and what they print (Markdown, JSON, diffs, `ls -l`, `grep -n`, `plutil -p`), and the Markdown that MCP tools return, with your editor's theme | (mod) |
 | [task-list](plugins/task-list) | Shows Claude's task list above the prompt while it works, as Claude Desktop does: what is done, what it does now, what is left | (mod) |
@@ -71,6 +72,12 @@ The toast `Serena ✓ todo` says Serena is ready, and Claude uses it without bei
 `/show-system-prompt` opens the prompt in a pane; Esc closes it.
 
 ![Typing /show-system-prompt opens a pane with the system prompt, which scrolls and closes with Esc](plugins/show-system-prompt/docs/show-system-prompt.gif)
+
+### [sidepanel](plugins/sidepanel)
+
+The panel opens beside the chat. Changes shows the diff; a side chat answers while the main chat works.
+
+![The panel opens beside the chat; Changes shows the diff and its file tree, then a side chat answers a question while the main chat works](plugins/sidepanel/docs/sidepanel.gif)
 
 ### [swarm-agy](plugins/swarm-agy)
 
