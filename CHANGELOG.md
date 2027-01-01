@@ -85,6 +85,10 @@ Add a line here in the same pull request that bumps a version in `plugin.json`.
 - **0.1.1** (2026-11-28): feat: colour the whole output of Bash commands, from the first line to the last (#4)
 - **0.1.0** (2026-11-22): feat: add syntax-highlight mod (colours Bash commands and what they print) (#2)
 
+## task-list
+
+- **0.1.0** (2027-01-01): Add the task-list mod: Claude's task list stands above the prompt while it works
+
 ## thinking-log
 
 - **0.1.0** (2026-11-22): feat: add blackout and thinking-log mods

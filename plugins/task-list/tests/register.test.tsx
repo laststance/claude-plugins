@@ -177,7 +177,7 @@ describe('when a turn ends', () => {
 
     // Assert
     expect(whileWaiting).toEqual(['◐ CI を待つ'])
-    expect(await band($)).toEqual(['✔ 1 steps done'])
+    expect(await band($)).toEqual(['✔ 1 step done'])
   })
 
   test('Esc leaves the list where Claude stopped', async ($, on) => {

@@ -1,18 +1,19 @@
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
-import type { Plan, StepStatus } from '../types'
+import type { StepStatus } from '../types'
 import { MAX_STEPS, SYSTEM_PROMPT, TOOL_DESCRIPTION, UPDATE_PLAN } from './constants'
+import { isFinished } from './utils/isFinished'
 import { moveSteps } from './utils/moveSteps'
 import { readSteps } from './utils/readSteps'
 import { stepsInView } from './utils/stepsInView'
 import { toOneLine } from './utils/toOneLine'
 
+/** The list on the screen. A resume brings it back. */
 const planAtom = atom({ plugin: 'task-list', key: 'plan' } as const, null)
 
+/** What stands before a step, as in Claude Desktop: a check, a half circle, a dotted circle. */
 const MARKS: Record<StepStatus, string> = { completed: '✔', in_progress: '◐', pending: '◌' }
-
-const isFinished = (plan: Plan) => plan.steps.every(step => step.status === 'completed')
 
 /**
  * Registers the `update_plan` tool, the system prompt that asks for it and the list above the prompt.
@@ -166,7 +167,7 @@ export const register: Register = on => {
 
     const { Box, Text } = $.ui.resolve(e)
     // One row is enough for finished work: the band stays until the next prompt
-    if (isFinished(plan)) return <Text dimColor>{`${MARKS.completed} ${plan.steps.length} steps done`}</Text>
+    if (isFinished(plan)) return <Text dimColor>{`${MARKS.completed} ${plan.steps.length} ${plan.steps.length === 1 ? 'step' : 'steps'} done`}</Text>
 
     const view = stepsInView(plan.steps, e.props.maxRows)
     return (

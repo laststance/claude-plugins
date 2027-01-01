@@ -59,6 +59,11 @@
       "description": "Syntax-highlights Claude's Bash commands and what they print (Markdown, JSON, diffs, ls -l, grep -n, plutil -p) and the Markdown that MCP tools return, with your editor's theme and TextMate grammars"
     },
     {
+      "name": "task-list",
+      "source": "./plugins/task-list",
+      "description": "Shows Claude's task list above the prompt while it works, as Claude Desktop does: what is done, what it does now, what is left"
+    },
+    {
       "name": "thinking-log",
       "source": "./plugins/thinking-log",
       "description": "Shows Claude's streamed thinking summary as dim lines in the session transcript"

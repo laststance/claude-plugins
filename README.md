@@ -16,6 +16,7 @@ Claude Code plugins and mods by [Laststance.io](https://github.com/laststance). 
 | [show-system-prompt](plugins/show-system-prompt) | Shows the system prompt of the running session, and nothing else | `/show-system-prompt` |
 | [swarm-agy](plugins/swarm-agy) | Hands parallel work to Antigravity CLI workers on Gemini models, shows them under the prompt and brings their reports back to Claude | `/swarm-agy` |
 | [syntax-highlight](plugins/syntax-highlight) | Colours Claude's Bash commands and what they print (Markdown, JSON, diffs, `ls -l`, `grep -n`, `plutil -p`), and the Markdown that MCP tools return, with your editor's theme | (mod) |
+| [task-list](plugins/task-list) | Shows Claude's task list above the prompt while it works, as Claude Desktop does: what is done, what it does now, what is left | (mod) |
 | [thinking-log](plugins/thinking-log) | Shows Claude's thinking as dim lines in the normal transcript, above what it led to | (mod) |
 | [tool-description-graph](plugins/tool-description-graph) | Graphs the tool descriptions Claude Code sends to Anthropic, ranked by size, so you can see which tool, MCP server or plugin fills the context | `/tool-description-graph` |
 
@@ -82,6 +83,12 @@ Three Gemini workers read one file each, then their reports come back to Claude.
 Commands and their output in colour. Recorded with Verbose output on, the bundled theme, `strength` 0.8 and `outputStrength` 1.
 
 ![Claude runs cat, jq and grep; the commands and the Markdown, JSON and grep hits they print are coloured](plugins/syntax-highlight/docs/syntax-highlight.gif)
+
+### [task-list](plugins/task-list)
+
+Claude sends its plan beside its first tool call, and checks off each step as it goes.
+
+![Claude fixes a bug, adds a function and its test, and commits; the steps stand above the prompt and are checked off one after the other](plugins/task-list/docs/task-list.gif)
 
 ### [thinking-log](plugins/thinking-log)
 
