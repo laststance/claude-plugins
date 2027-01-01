@@ -93,7 +93,25 @@ const SIX: PlanUpdate = {
 }
 
 /**
- * Draws what stands above the prompt.
+ * Draws what stands above the prompt, as the terminal does. The two helpers below call it, each to read another part of the drawing.
+ *
+ * @param maxRows - The rows the terminal has for it.
+ * @returns The drawing; the caller unmounts it.
+ * @example
+ * const ui = await mountAbovePrompt($)
+ * (await ui.findAll({ type: 'Text' }))[0]?.text // => '◐ Fix add'
+ */
+const mountAbovePrompt = ($: Engine, maxRows = 30) =>
+  $.ui.mount({
+    plugin: 'task-list',
+    surface: 'terminal',
+    component: 'AbovePrompt',
+    requestId: 'above-prompt',
+    props: { hasSurvey: false, isCollapsed: false, isWorking: true, maxRows, bodyColumns: 80, scroll: { offset: 0, bodyRows: maxRows }, view: {} },
+  } as never)
+
+/**
+ * Reads what stands above the prompt. Tests call it after a step moves, to see what the person sees.
  *
  * @param maxRows - The rows the terminal has for it.
  * @returns The mod's rows, without the one that stands for the engine beneath them.
@@ -101,16 +119,25 @@ const SIX: PlanUpdate = {
  * await rowsAbovePrompt($) // => ['✔ 3 steps done']
  */
 const rowsAbovePrompt = async ($: Engine, maxRows = 30) => {
-  const ui = await $.ui.mount({
-    plugin: 'task-list',
-    surface: 'terminal',
-    component: 'AbovePrompt',
-    requestId: 'above-prompt',
-    props: { hasSurvey: false, isCollapsed: false, isWorking: true, maxRows, bodyColumns: 80, scroll: { offset: 0, bodyRows: maxRows }, view: {} },
-  } as never)
+  const ui = await mountAbovePrompt($, maxRows)
   const rows = (await ui.findAll({ type: 'Text' })).map(row => row.text)
   await ui.unmount()
   return rows.filter(row => row !== 'engine')
+}
+
+/**
+ * Reads how far from the left edge the rows above the prompt start. Their text does not hold the margin, so `rowsAbovePrompt` cannot show it.
+ *
+ * @returns The free columns before them.
+ * @example
+ * await leftMarginAbovePrompt($) // => 2
+ */
+const leftMarginAbovePrompt = async ($: Engine) => {
+  const ui = await mountAbovePrompt($)
+  // The engine draws a Box of its own around the mod's
+  const boxes = await ui.findAll({ type: 'Box' })
+  await ui.unmount()
+  return boxes.at(-1)?.props.paddingLeft
 }
 
 describe('the list above the prompt', () => {
@@ -198,6 +225,22 @@ describe('the list above the prompt', () => {
 
     // Assert
     expect(await rowsAbovePrompt($, 5)).toEqual(['i', '  +3 above', '◌ d', '◐ e', '  +1 below'])
+  })
+
+  test('starts two columns in, under the text of the rows above it, while Claude works and when it is done', async ($, on) => {
+    // Arrange
+    world(on)
+    await ask($, 't1')
+    await send($, { items: [{ content: 'Fix add', status: 'in_progress' }] })
+
+    // Act
+    const whileWorking = await leftMarginAbovePrompt($)
+    await end($, 't1')
+    const whenDone = await leftMarginAbovePrompt($)
+
+    // Assert
+    expect(whileWorking).toBe(2)
+    expect(whenDone).toBe(2)
   })
 
   test('nothing is drawn before Claude sends a list', async ($, on) => {
