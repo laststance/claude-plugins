@@ -176,7 +176,7 @@ export const register: Register = on => {
     if (isFinished(plan)) {
       return (
         <Box paddingLeft={LEFT_MARGIN}>
-          <Text dimColor>{`${MARKS.completed} ${plan.steps.length} ${plan.steps.length === 1 ? 'step' : 'steps'} done`}</Text>
+          <Text wrap="truncate" dimColor>{`${MARKS.completed} ${plan.steps.length} ${plan.steps.length === 1 ? 'step' : 'steps'} done`}</Text>
         </Box>
       )
     }

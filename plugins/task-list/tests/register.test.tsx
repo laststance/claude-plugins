@@ -93,12 +93,13 @@ const SIX: PlanUpdate = {
 }
 
 /**
- * Draws what stands above the prompt.
+ * Draws what stands above the prompt, as the terminal does. The two helpers below call it, each to read another part of the drawing.
  *
  * @param maxRows - The rows the terminal has for it.
  * @returns The drawing; the caller unmounts it.
  * @example
  * const ui = await mountAbovePrompt($)
+ * (await ui.findAll({ type: 'Text' }))[0]?.text // => '◐ Fix add'
  */
 const mountAbovePrompt = ($: Engine, maxRows = 30) =>
   $.ui.mount({
@@ -110,7 +111,7 @@ const mountAbovePrompt = ($: Engine, maxRows = 30) =>
   } as never)
 
 /**
- * Reads what stands above the prompt.
+ * Reads what stands above the prompt. Tests call it after a step moves, to see what the person sees.
  *
  * @param maxRows - The rows the terminal has for it.
  * @returns The mod's rows, without the one that stands for the engine beneath them.
@@ -125,7 +126,7 @@ const rowsAbovePrompt = async ($: Engine, maxRows = 30) => {
 }
 
 /**
- * Reads how far from the left edge the rows above the prompt start.
+ * Reads how far from the left edge the rows above the prompt start. Their text does not hold the margin, so `rowsAbovePrompt` cannot show it.
  *
  * @returns The free columns before them.
  * @example
@@ -230,7 +231,7 @@ describe('the list above the prompt', () => {
     // Arrange
     world(on)
     await ask($, 't1')
-    await send($, { items: [{ content: '直す', status: 'in_progress' }] })
+    await send($, { items: [{ content: 'Fix add', status: 'in_progress' }] })
 
     // Act
     const whileWorking = await leftMarginAbovePrompt($)
