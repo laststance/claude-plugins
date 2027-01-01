@@ -10,6 +10,9 @@ export const MAX_CHARACTERS = 160
 /** Columns left free before the task list, so that it starts where the text after `●` and `✽` does. */
 export const LEFT_MARGIN = 2
 
+/** Rows left free above the task list, so that it stands apart from the row that says what Claude does. */
+export const TOP_MARGIN = 1
+
 /** Rows a task list that does not fit keeps for the intro and the two "more" lines. */
 export const RESERVED_ROWS = 3
 

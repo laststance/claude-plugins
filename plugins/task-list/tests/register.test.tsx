@@ -126,18 +126,20 @@ const rowsAbovePrompt = async ($: Engine, maxRows = 30) => {
 }
 
 /**
- * Reads how far from the left edge the rows above the prompt start. Their text does not hold the margin, so `rowsAbovePrompt` cannot show it.
+ * Reads the free space around the rows above the prompt. Their text does not hold it, so {@link rowsAbovePrompt} cannot show it.
  *
- * @returns The free columns before them.
+ * @param maxRows - The rows the terminal has for it.
+ * @returns The free columns before them, and the free rows between them and what stands above.
  * @example
- * await leftMarginAbovePrompt($) // => 2
+ * await marginsAbovePrompt($) // => { left: 2, top: 1 }
  */
-const leftMarginAbovePrompt = async ($: Engine) => {
-  const ui = await mountAbovePrompt($)
+const marginsAbovePrompt = async ($: Engine, maxRows = 30) => {
+  const ui = await mountAbovePrompt($, maxRows)
   // The engine draws a Box of its own around the mod's
   const boxes = await ui.findAll({ type: 'Box' })
   await ui.unmount()
-  return boxes.at(-1)?.props.paddingLeft
+  const { paddingLeft: left, paddingTop: top } = boxes.at(-1)?.props ?? {}
+  return { left, top }
 }
 
 describe('the list above the prompt', () => {
@@ -234,13 +236,51 @@ describe('the list above the prompt', () => {
     await send($, { items: [{ content: 'Fix add', status: 'in_progress' }] })
 
     // Act
-    const whileWorking = await leftMarginAbovePrompt($)
+    const whileWorking = await marginsAbovePrompt($)
     await end($, 't1')
-    const whenDone = await leftMarginAbovePrompt($)
+    const whenDone = await marginsAbovePrompt($)
 
     // Assert
-    expect(whileWorking).toBe(2)
-    expect(whenDone).toBe(2)
+    expect(whileWorking.left).toBe(2)
+    expect(whenDone.left).toBe(2)
+  })
+
+  test('a blank row parts it from the row above, while Claude works and when it is done', async ($, on) => {
+    // Arrange
+    world(on)
+    await ask($, 't1')
+    await send($, { items: [{ content: 'Fix add', status: 'in_progress' }] })
+
+    // Act
+    const whileWorking = await marginsAbovePrompt($)
+    await end($, 't1')
+    const whenDone = await marginsAbovePrompt($)
+
+    // Assert
+    expect(whileWorking.top).toBe(1)
+    expect(whenDone.top).toBe(1)
+  })
+
+  test('a low terminal gives up the blank row before it gives up a step', async ($, on) => {
+    // Arrange: an intro and three steps
+    world(on)
+    await ask($, 't1')
+    await send($, THREE)
+
+    // Act
+    const five = await marginsAbovePrompt($, 5)
+    const four = await marginsAbovePrompt($, 4)
+    const rowsInFour = await rowsAbovePrompt($, 4)
+    const three = await marginsAbovePrompt($, 3)
+    await send($, { done: [1, 2, 3] })
+    const doneInOne = await marginsAbovePrompt($, 1)
+
+    // Assert
+    expect(five.top).toBe(1)
+    expect(four.top).toBe(0)
+    expect(rowsInFour).toEqual(['バグを直します。', '◐ 調べる', '◌ 直す', '◌ テストする'])
+    expect(three.top).toBe(0)
+    expect(doneInOne.top).toBe(0)
   })
 
   test('nothing is drawn before Claude sends a list', async ($, on) => {

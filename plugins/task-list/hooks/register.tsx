@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
 import type { StepStatus } from '../types'
-import { LEFT_MARGIN, MAX_STEPS, SYSTEM_PROMPT, TOOL_DESCRIPTION, UPDATE_PLAN } from './constants'
+import { LEFT_MARGIN, MAX_STEPS, SYSTEM_PROMPT, TOOL_DESCRIPTION, TOP_MARGIN, UPDATE_PLAN } from './constants'
 import { isFinished } from './utils/isFinished'
 import { moveSteps } from './utils/moveSteps'
 import { readSteps } from './utils/readSteps'
@@ -175,7 +175,7 @@ export const register: Register = on => {
     // One row is enough for finished work: the list stays until the next prompt
     if (isFinished(plan)) {
       return (
-        <Box paddingLeft={LEFT_MARGIN}>
+        <Box paddingLeft={LEFT_MARGIN} paddingTop={e.props.maxRows > TOP_MARGIN ? TOP_MARGIN : 0}>
           <Text wrap="truncate" dimColor>{`${MARKS.completed} ${plan.steps.length} ${plan.steps.length === 1 ? 'step' : 'steps'} done`}</Text>
         </Box>
       )
@@ -183,7 +183,7 @@ export const register: Register = on => {
 
     const view = stepsInView(plan.steps, e.props.maxRows)
     return (
-      <Box flexDirection="column" paddingLeft={LEFT_MARGIN}>
+      <Box flexDirection="column" paddingLeft={LEFT_MARGIN} paddingTop={view.topMargin}>
         {plan.intro === '' || !view.isIntroShown ? null : <Text wrap="truncate">{plan.intro}</Text>}
         {view.above === 0 ? null : <Text dimColor>{`  +${view.above} above`}</Text>}
         {view.steps.map(step => (
