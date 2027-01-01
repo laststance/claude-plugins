@@ -2,6 +2,8 @@
 
 A Claude Code plugin that graphs the tool descriptions Claude Code sends to Anthropic. It captures the first request of a new session through a local logging proxy, ranks every tool and MCP server by size, and shows each full description. It also shows how much each installed plugin adds to the request through its skills, agents, MCP tools and MCP server instructions.
 
+The first card, **Whole request**, shows where every token of the request goes: tool definitions, system prompt, MCP server instructions, `CLAUDE.md`, auto-memory, hook text, tool names sent by name only, and skills and agents from plugins and outside them. **Everything else** is the prompt, the environment, list headings and request settings. Every size is in tokens.
+
 ![/tool-description-graph captures a request, then the graph in Safari ranks sources, plugins and tools by tokens](docs/tool-description-graph.gif)
 
 ## Install
@@ -59,10 +61,12 @@ The graph (HTML) and its data (JSON) land in `~/.claude/tool-description-graph/`
 ## What it sends and keeps
 
 - A capture sends one real request, `Reply with exactly: ok`, with your own login and model, so it counts toward your usage. `--from` sends nothing.
-- The raw log of a capture holds your `CLAUDE.md` and messages. It stays in a private temporary folder, and the script deletes it at the end. A run that was killed (`SIGKILL`) cannot, so the next run deletes the folder it left, unless that run reads the log with `--from`. The two saved files hold tool names, descriptions and schemas. They also hold the names and versions of your plugins, and the text of their skills, agents and MCP server instructions.
-- The script runs `claude plugin list --json` to learn the plugin names. If that command fails, the graph has no **By plugin** card.
-- Text that a plugin's hook adds is not counted, because the request does not say which plugin it came from.
-- Tokens per tool and per plugin are estimates, from the request's own bytes per billed token.
+- The raw log of a capture holds your `CLAUDE.md` and messages. It stays in a private temporary folder, and the script deletes it at the end. A run that was killed (`SIGKILL`) cannot, so the next run deletes the folder it left, unless that run reads the log with `--from`.
+- The two saved files hold tool names, descriptions and schemas, and the names and versions of your plugins. They also hold the name and description of every skill and agent in the request, and the instructions of every MCP server. That includes your own, not only those from plugins.
+- The saved files hold no text of the system prompt, `CLAUDE.md`, auto-memory, hooks or messages, only sizes. One exception: when a hook's text contains the opening line of one of Claude Code's lists, such as `# MCP Server Instructions`, the script reads what follows as that list.
+- The script runs `claude plugin list --json` to learn the plugin names. If that command fails, the graph has no **By plugin** card, and **Whole request** shows all skills as one section and all agents as another.
+- Text that a plugin's hook adds counts under **Hook text**, but toward no plugin, because the request does not say which plugin it came from.
+- All token counts except the billed input tokens of the whole request are estimates, from the request's own bytes per billed token.
 
 ## Verify a checkout
 
