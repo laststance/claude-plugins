@@ -91,6 +91,7 @@ Add a line here in the same pull request that bumps a version in `plugin.json`.
 
 ## tool-description-graph
 
+- **0.4.0** (2027-01-01): The graph shows where every token of the request goes and gives every size in tokens, and a plugin that registers its own tools no longer shows as 0 (#92)
 - **0.3.1** (2026-12-28): Two runs in the same second each keep their own files, and the raw log of a run that was killed is deleted by the next run (#79)
 - **0.3.0** (2026-12-25): tool-description-graph 0.3.0: Table view sorts by any column, largest or smallest first (#73)
 - **0.2.1** (2026-12-24): tool-description-graph 0.2.1: a capture stops, and no longer presses Enter, when Claude Code opens a menu after the prompt was typed (#67)
