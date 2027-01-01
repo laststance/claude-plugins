@@ -11,6 +11,7 @@ import { fieldsOf } from './readKeptChats'
 import { noteScroll } from './readingPlace'
 import { relayStep } from './relayStep'
 import { summarizeTool } from './summarizeTool'
+import { callWithoutFileChanges, registerWithoutFileChanges } from './withoutFileChanges'
 
 /** What `agent.report` logs for a report that stays in the panel. */
 const CONSUMED = 'shown in the side panel'
@@ -21,12 +22,15 @@ const NAMES_BY_TASK_ID = ['Agent', 'Monitor', 'Workflow']
 /**
  * Adds the hooks Side chat needs beside its drawing; `register` calls it once at load.
  *
- * Two kinds: those that bring a side agent's answer into its chat, and those that keep side chats out of the main chat. The
- * matchers leave the main chat's own events out, so that nothing of it waits for a side chat.
+ * Three kinds: those that bring a side agent's answer into its chat, those that keep side chats out of the main chat, and the
+ * one that keeps them from changing files. The matchers leave the main chat's own events out, so that nothing of it waits for a
+ * side chat.
  *
  * @param on - Adds a hook beneath the engine's behaviour.
  */
 export function registerSideChat(on: On): void {
+  registerWithoutFileChanges(on)
+
   on('turn.start', { agentId: /./ }, async ($, e, next) => {
     const chats = await getChats($)
     const agentId = e.agentId ?? ''
@@ -60,7 +64,7 @@ export function registerSideChat(on: On): void {
     const tabId = tabOf(await getChats($), agentId)
     // A subagent's calls are no steps of the chat
     if (tabId !== undefined) await applyChatEvent($, tabId, { kind: 'step began', step: { id, tool, summary: summarizeTool(input) } })
-    const called = await next(e)
+    const called = await callWithoutFileChanges($, e, next)
     const started = startedBy(tool, called.result)
     if (started.length > 0) await addSideTasks($, started)
     if (tabId !== undefined) await applyChatEvent($, tabId, { kind: 'step ended', id })

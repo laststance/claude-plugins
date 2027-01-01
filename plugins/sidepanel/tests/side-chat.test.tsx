@@ -719,7 +719,7 @@ describe('a stop or a Retry that Claude Code refuses', () => {
     const panel = await openChat($)
     await ask(panel, 'one')
     await answer($, 'first')
-    engine.sendMs = 600_000
+    engine.sendMs = 30_000
     await ask(panel, 'two')
 
     // Act
@@ -729,7 +729,7 @@ describe('a stop or a Retry that Claude Code refuses', () => {
     // Assert
     expect(engine.stopped).toEqual(['agent-1'])
     expect(engine.panel().tabs).toEqual([])
-    await engine.clock.advance(600_000)
+    await engine.clock.advance(30_000)
     await closing
   })
 

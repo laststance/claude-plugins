@@ -49,7 +49,7 @@ Changes only reads: no commit, no staging, no `git fetch`. In a partial clone Gi
 
 ## Side chat
 
-- The agent starts as a copy of your main chat: the same messages, tools, model and permission mode.
+- The agent starts as a copy of your main chat: the same messages, tools, model and permission mode. But it cannot change your files.
 - Your main chat can work at the same time, and learns nothing of the side chat.
 - A new chat takes the keys at once. If your prompt holds text, Claude Code leaves them there: click the field first.
 - Enter sends, `\` then Enter starts a new line. A question you send while an answer runs waits for its turn. `■` stops an answer.
@@ -58,7 +58,25 @@ Changes only reads: no commit, no staging, no `git fetch`. In a partial clone Gi
 - When you leave Claude Code or type `/clear`, questions that still wait go back into the field, over the text you have not sent. They come back with the session, and none goes out by itself.
 - `×` and `/clear` also stop the subagents of a chat. When only a command still runs, it goes on, as `1 shell` under the prompt. Turning the plugin off stops both.
 
-A side chat has the rights of the main chat and works on the same files. With `bypassPermissions` it edits without asking, as the main chat does.
+### It changes none of your files
+
+This holds in every permission mode, also with `bypassPermissions`, and for the subagents, workflows and skills of a side chat. Your main chat edits as before.
+
+- Skills work, and can save what they make. `/learn-html`, for example, writes its page to `/tmp`. A new `.html` page can go to any folder that is neither in the project nor in another Git repository, and every other file to temporary folders (`/tmp` and `$TMPDIR`).
+- Any other `Write` or `Edit` is refused, and so is every other tool that Claude Code does not mark as reading. For a tool of an MCP server the mark comes from the server, so one that only reads but does not say so is refused too.
+- A command that only reads, such as `git log`, runs as in the main chat.
+- Any other command runs with its writes locked by macOS: `gh pr view` works, and a write outside temporary folders fails with `Operation not permitted`. The scripts of skills run this way too. `ps` and `sudo` do not work there.
+- A side chat can send messages only to agents it started, not to your main chat. After a restart of Claude Code it has to start new ones.
+
+What the lock does not cover:
+
+- The commands that Claude Code runs while it loads a skill, written as `` !`command` `` in its text. They come from the skill's author. The side chat can only add plain arguments.
+- A program that a command asks to do something: an app that `open` starts, or a tmux server or Docker that runs already.
+- Things that are no files on your Mac: `gh pr merge` works.
+- Git repositories in temporary folders, for commands. `Write` and `Edit` are refused there too.
+- The worktrees that a workflow or an agent's own definition asks for. They are made in `.claude/worktrees` and removed afterwards.
+
+On Linux there is no such lock, so a command that could write is refused. The same goes for macOS when you have turned on the sandbox of Claude Code (`sandbox.enabled`): then these commands fail with `sandbox_apply: Operation not permitted`.
 
 ## What it costs
 
@@ -84,6 +102,7 @@ claude --plugin-dir ./plugins/sidepanel   # load from source
 claude plugin validate ./plugins/sidepanel
 claude plugin test ./plugins/sidepanel
 node ./plugins/sidepanel/tests/independence.mjs        # each tool without the other
+node ./plugins/sidepanel/tests/writeLock.mjs           # what the write lock lets through, on macOS
 node ./plugins/sidepanel/tests/fixtures/recordGit.mjs  # record Git's output for the tests again
 ```
 
