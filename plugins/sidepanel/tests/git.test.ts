@@ -339,11 +339,11 @@ describe('Last turn', () => {
     // Act
     const { diff } = await lastTurnOf('a turn')
 
-    // Assert: `dirty.txt`, `untracked.txt`, `large-untouched.bin`, `nested` and `ignored-later.txt` were there before, and
-    // `locked.txt` may not be read
+    // Assert: `dirty.txt`, `untracked.txt`, `nested`, `ignored-later.txt` and `large-untouched.bin` were there before, the last
+    // two are ignored since the turn, and `locked.txt` may not be read
     expect([diff.scope, diff.base, diff.commit, diff.moreUntracked]).toEqual(['last-turn', null, null, 0])
     expect(namesOf(diff)).toEqual([
-      'A .gitignore +1 -0',
+      'A .gitignore +2 -0',
       'M committed.txt +1 -0',
       'D deleted.txt +0 -1',
       'M dirtier.txt +1 -0',
@@ -372,9 +372,10 @@ describe('Last turn', () => {
 
     // Assert
     expect(['grown.txt', 'large.bin', 'new folder/cloned'].map(path => underHeader(diff, path))).toEqual(['Too large to show', 'Too large to show', 'Git repository'])
-    expect(commands.filter(({ command }) => command.includes(' add ')).map(({ command }) => command.replace(/^.* -- \. /, ''))).toEqual([
-      ':(exclude,literal)large-untouched.bin :(exclude,literal)large.bin :(exclude,literal)nested',
-      ':(exclude,literal)large-untouched.bin :(exclude,literal)large.bin :(exclude,literal)grown.txt :(exclude,literal)nested :(exclude,literal)new folder/cloned',
+    const excluded = commands.filter(({ command }) => command.includes(' add ')).map(({ command }) => command.split(' :(exclude,literal)').slice(1).sort())
+    expect(excluded).toEqual([
+      ['large-untouched.bin', 'large.bin', 'nested'],
+      ['grown.txt', 'large-untouched.bin', 'large.bin', 'nested', 'new folder/cloned'],
     ])
   })
 

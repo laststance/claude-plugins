@@ -513,7 +513,7 @@ await recordTurn(
     rmSync(join(top, 'deleted.txt'))
     renameSync(join(top, 'renamed-before.txt'), join(top, 'renamed.txt'))
     write('new folder/設定.ts', 'new\n')
-    write('.gitignore', 'ignored-later.txt\n')
+    write('.gitignore', 'ignored-later.txt\nlarge-untouched.bin\n')
     write('grown.txt', 'x'.repeat(MORE_THAN_4_MIB))
     write('large.bin', 'y'.repeat(MORE_THAN_4_MIB + 1))
     git('init', '-q', 'new folder/cloned')

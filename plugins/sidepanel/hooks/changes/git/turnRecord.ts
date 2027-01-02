@@ -83,7 +83,7 @@ async function recordFirst($: EngineInterface, id: string, top: string, start: S
   try {
     place = await makePlace($, top)
     const files = await recordFiles($, place)
-    if (start.isLate) throw new Error('Recording the files took longer than 5 seconds')
+    if (start.isLate) throw new Error('Took longer than 5 seconds')
     return { kind: 'recorded', id, ...place, start: files, end: null }
   } catch (error) {
     if (place !== null) await removeFolder($, place.folder)
@@ -144,7 +144,7 @@ export async function endTurn($: EngineInterface, id: string): Promise<void> {
     if (turn === null || (turn.kind === 'unrecorded' && turn.id === id)) return
     try {
       // What is kept is of the turn before
-      if (turn.kind === 'unrecorded' || turn.id !== id) throw new Error('The side panel was loaded after the turn began')
+      if (turn.kind === 'unrecorded' || turn.id !== id) throw new Error('The start of the turn was not recorded')
       const end = isChanged ? await recordFiles($, turn, turn.start.leftOut) : (turn.end ?? turn.start)
       await changeTurn($, now => (now?.kind === 'recorded' && now.folder === turn.folder ? { ...now, end } : now))
     } catch (error) {

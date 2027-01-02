@@ -51,21 +51,28 @@ export function recordEnvironment({ folder, objects }: Pick<RecordPlace, 'folder
 export async function recordFiles($: EngineInterface, place: RecordPlace, earlier: LeftOut = {}): Promise<FilesRecord> {
   const { top, folder } = place
   const startedAt = await $.clock.now()
-  const run = async (args: readonly string[], { answers = [0], env = {} }: { answers?: readonly number[]; env?: Record<string, string> } = {}) =>
-    await runGit($, top, args, {
-      answers,
-      // In a partial clone Git would ask the remote for each new file, whether it has it
-      env: { ...recordEnvironment(place), GIT_INDEX_FILE: `${folder}/index`, GIT_NO_LAZY_FETCH: '1', ...env },
-      timeoutMs: Math.max(1, startedAt + MAX_RECORD_MS - (await $.clock.now())),
-    })
+  const leftMs = async () => startedAt + MAX_RECORD_MS - (await $.clock.now())
+  const run = async (args: readonly string[], { answers = [0], env = {} }: { answers?: readonly number[]; env?: Record<string, string> } = {}) => {
+    try {
+      return await runGit($, top, args, {
+        answers,
+        // In a partial clone Git would ask the remote for each new file, whether it has it
+        env: { ...recordEnvironment(place), GIT_INDEX_FILE: `${folder}/index`, GIT_NO_LAZY_FETCH: '1', ...env },
+        timeoutMs: Math.max(1, await leftMs()),
+      })
+    } catch (error) {
+      if ((await leftMs()) <= 0) throw new Error('Took longer than 10 seconds')
+      throw error
+    }
+  }
 
   const { stdout, isCut } = await run(UNRECORDED_ARGUMENTS)
   const changed = stdout.split('\0').slice(0, -1)
-  if (isCut || changed.length > MAX_CHANGED_FILES) throw new Error('More than 10,000 changed files')
+  if (isCut || changed.length > MAX_CHANGED_FILES) throw new Error('Over 10,000 changed files')
   const { leftOut, copiedBytes } = await findLeftOut($, top, changed, earlier)
   const leftOutPaths = Object.keys(leftOut)
-  if (leftOutPaths.length > MAX_LEFT_OUT) throw new Error('More than 200 changed files over 4 MiB or repositories inside this one')
-  if (copiedBytes > MAX_COPIED_BYTES) throw new Error('More than 256 MiB of changed files')
+  if (leftOutPaths.length > MAX_LEFT_OUT) throw new Error('Over 200 changed files of more than 4 MiB')
+  if (copiedBytes > MAX_COPIED_BYTES) throw new Error('Over 256 MiB of changed files')
 
   if (leftOutPaths.length > 0) await run(leaveOutArguments(leftOutPaths))
   // The paths are patterns here, or nothing could be left out. Git ends with 1 when it could not read a file, and goes on
