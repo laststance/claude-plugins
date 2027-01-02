@@ -368,7 +368,7 @@ Build one mod, `plugins/sidepanel/`, that draws one pane.
 - **Left out.** Files of more than 4 MiB and repositories inside this one are not copied. The record holds their size and time, and one that differs shows its header with `Too large to show` or `Git repository`. The time of a repository is the one of its folder, so an edit deep inside it does not show. A file that may not be read is not in the record. When Git takes such a file for the old or the new name of another one, the two are read again without renames.
 - **What Git ignores** is not in the record. When the turn takes a line such as `dist/` out of `.gitignore`, all files there count as added, as they do in Unstaged. A file that the turn adds with `git add -f` does not show.
 - **The state in memory counts**, and `$.state` only after a reload of the mod: a record is taken long after the event that asked for it, and all reads of `$.state` in one dispatch give the state of one moment.
-- **No record** for more than 10,000 files that differ from the index, untracked ones included, more than 200 that are left out, more than 256 MiB to copy, or when Git takes longer than 10 seconds. The panel says which.
+- **No record** for more than 10,000 files that differ from the index, untracked ones included, more than 200 that are left out, more than 256 MiB to copy, an index that could not be copied, or when Git takes longer than 10 seconds. The panel says which.
 - **The folder goes** with the next turn's record, at `session.end`, and when the plugin is turned off. When Claude Code is killed it stays until the system cleans its temporary folders.
 - Only a terminal session records. `claude -p`, the desktop app and VS Code run no Git.
 

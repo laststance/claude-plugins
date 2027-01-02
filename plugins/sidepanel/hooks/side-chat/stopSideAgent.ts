@@ -111,13 +111,15 @@ async function stopAgent($: EngineInterface, agentId: string): Promise<string | 
 /** Stops the agents below another one, and gives the error when one of them works on. */
 async function stopBelow($: EngineInterface, agentId: string): Promise<string | null> {
   const errors = new Map<string, string | null>()
-  for (;;) {
-    const left = workBelow(await readStartedTasks($), agentId)
-    // One can have started another just before it was stopped
-    const untried = left.filter(id => !errors.has(id))
-    if (untried.length === 0) return left.map(id => errors.get(id)).find(error => typeof error === 'string') ?? null
-    await Promise.all(untried.map(async id => errors.set(id, await stopAgent($, id))))
+  let left = workBelow(await readStartedTasks($), agentId)
+  while (left.length > 0) {
+    await Promise.all(left.map(async id => errors.set(id, await stopAgent($, id))))
+    const tasks = await readStartedTasks($)
+    // One of them can have started another just before its stop. What the side agent starts from here on is for its next question
+    left = [...new Set([...errors.keys()].flatMap(id => workBelow(tasks, id)))].filter(id => !errors.has(id))
   }
+  const tasks = await readStartedTasks($)
+  return [...errors].find(([id, error]) => error !== null && isAtWork(tasks, id))?.[1] ?? null
 }
 
 /** Waits a second at most until a question has arrived, or cannot. */

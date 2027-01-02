@@ -144,8 +144,9 @@ async function makePlace($: EngineInterface, top: string, start: Start): Promise
   const [index = '', objects = ''] = stdout.split('\n')
   const folder = await makeFolder($)
   start.folder = folder
-  // Without one Git makes its own
-  await copyIndex($, top, index, folder)
+  const isCopied = await copyIndex($, top, index, folder)
+  // Before the first `git add` there is none, and Git makes one. Else it would not know which of the ignored files it tracks
+  if (!isCopied && (await $.fs.stat(index).catch(() => null)) !== null) throw new Error('Could not copy the index of Git')
   return { top, folder, objects }
 }
 

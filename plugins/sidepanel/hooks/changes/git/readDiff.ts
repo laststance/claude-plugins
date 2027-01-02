@@ -75,8 +75,8 @@ async function* readFiles(
   const [list, unmerged, untracked] = await Promise.all([
     runGit($, top, listArguments(sides.compared), { env: sides.env }),
     // Against a commit Git lists a file in conflict as modified
-    empty.scope === 'branch' ? listUnmerged($, top) : new Set<string>(),
-    sides.newSide === 'disk' ? listUntracked($, top) : { files: [], more: 0, isCut: false },
+    empty.scope === 'branch' ? listUnmerged($, top, sides.env) : new Set<string>(),
+    sides.newSide === 'disk' ? listUntracked($, top, sides.env) : { files: [], more: 0, isCut: false },
   ])
   let named = filesIn(list)
   // A tree without a file that was left out says nothing of it, so Git is wrong to take it for the old or the new name of another
@@ -122,8 +122,8 @@ function filesIn(list: GitAnswer): ListedFile[] {
 }
 
 /** Lists the files in conflict. */
-async function listUnmerged($: EngineInterface, top: string): Promise<Set<string>> {
-  const { stdout } = await runGit($, top, UNMERGED_ARGUMENTS)
+async function listUnmerged($: EngineInterface, top: string, env: Sides['env']): Promise<Set<string>> {
+  const { stdout } = await runGit($, top, UNMERGED_ARGUMENTS, { env })
   // `100644 <blob> 2<tab>name`, once for each side
   return new Set(
     stdout

@@ -2418,7 +2418,8 @@ export const RECORDINGS = {
         }
       ]
     },
-    "files": {}
+    "files": {},
+    "stats": {}
   },
   "a turn before the first commit, ended": {
     "runs": {

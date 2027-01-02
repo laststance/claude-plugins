@@ -216,6 +216,22 @@ describe('Changes reads from a copy of the index, which Git writes and locks whi
     })
   }
 
+  test('a file that is staged during the reading is not left out: what Git tracks and what it does not come from the same copy', async () => {
+    // Arrange
+    const world = recorded('many kinds')
+    const indexes = new Set<string>()
+    const run: World['run'] = (argv, cwd, env) => {
+      if (argv.includes('diff') || argv.includes('ls-files') || argv.includes('grep')) indexes.add(env.GIT_INDEX_FILE ?? 'the index of the repository')
+      return world.run(argv, cwd, env)
+    }
+
+    // Act
+    await diffOf({ ...world, run }, 'branch')
+
+    // Assert
+    expect([...indexes]).toEqual(['/record/index'])
+  })
+
   test('the copy is deleted when another entry was picked before the reading has ended', async () => {
     // Arrange
     const { world, seen } = watched(recorded('many kinds'))
@@ -408,8 +424,9 @@ describe('the oldest commit of a shallow clone', () => {
 
 describe('Last turn', () => {
   /** Runs a turn that calls a tool which may write, and reads what it changed. */
-  async function lastTurnOf(name: Parameters<typeof recordedTurn>[0]) {
-    const world = recordedTurn(name)
+  async function lastTurnOf(name: Parameters<typeof recordedTurn>[0], change: (world: World) => World = world => world) {
+    const turn = recordedTurn(name)
+    const world = change(turn)
     const commands: { command: string; env: Readonly<Record<string, string>> }[] = []
     const { $ } = standIn({
       ...world,
@@ -422,7 +439,7 @@ describe('Last turn', () => {
     await changeTurn($, () => null)
     await startTurn($, 'turn-1', null)
     await holdForStart($, 'toolu_1')
-    world.act()
+    turn.act()
     noteWritten()
     await endTurn($, 'turn-1')
     const steps: Diff[] = []
@@ -489,6 +506,21 @@ describe('Last turn', () => {
 
     // Assert
     expect([diff.files, diff.sides === null]).toEqual([[], false])
+  })
+
+  test('says so when the index could not be copied, and does not pass over a tracked file that .gitignore names', async () => {
+    // Arrange
+    const withoutCopy = (world: World): World => ({
+      ...world,
+      run: async (...asked) => ({ ...(await world.run(...asked)), ...(asked[0][0] === 'cp' ? { exitCode: 1, stderr: 'cp: Permission denied' } : {}) }),
+      stat: path => (path === '/repo/.git/index' ? { size: 1, mtimeMs: 0 } : (world.stat?.(path) ?? { size: 0, mtimeMs: 0 })),
+    })
+
+    // Act
+    const failure = await lastTurnOf('a turn that changed nothing', withoutCopy).catch(String)
+
+    // Assert
+    expect(failure).toBe('Error: Could not copy the index of Git')
   })
 
   test('before the first commit it shows what the turn added', async () => {
