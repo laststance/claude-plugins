@@ -128,6 +128,7 @@ export function addAllArguments(leftOut: readonly string[]): string[] {
     // It would refuse files with two kinds of line ends
     '-c',
     'core.safecrlf=false',
+    // `post-index-change` is a hook of the person's repository, and this index is none of it
     '-c',
     'core.hooksPath=/dev/null',
     // The objects are gone with the next turn
