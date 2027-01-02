@@ -1,10 +1,8 @@
 ---
 name: tool-description-graph
-description: |
-  Graph the tool descriptions Claude Code sends to Anthropic. Captures the first request of a new session through the local agent-proxy, shows where every token of the request goes with the text of every item, ranks tools and plugins by size, and saves an HTML graph and a JSON file in ~/.claude/tool-description-graph/.
-  Use when: the user wants to see which tool, MCP server or plugin fills the context, read the tool descriptions that are really sent, or compare them before and after a settings change.
-  Keywords: tool description, tool definitions, agent-proxy, context usage per tool, MCP tool size, ツールデスクリプション, ツール定義のサイズ, ツールをグラフで表示.
+description: Graph the tool descriptions Claude Code sends to Anthropic, ranked by size, with the text of every item, and save the graph in ~/.claude/tool-description-graph/.
 argument-hint: "[--from <log>.request.txt] [--model <model>]"
+disable-model-invocation: true
 ---
 
 # Tool Description Graph

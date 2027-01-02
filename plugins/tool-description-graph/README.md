@@ -47,7 +47,7 @@ Run it in the project you want to look at. MCP servers, plugins and permissions 
 /tool-description-graph
 ```
 
-You can also ask in your own words, such as "which MCP server or plugin fills my context?". If another command already has that name, type `/tool-description-graph:tool-description-graph`.
+Claude does not know the skill until you type the command, so the plugin adds nothing to what your sessions send. If another command already has that name, type `/tool-description-graph:tool-description-graph`.
 
 | Option | Does |
 | --- | --- |
