@@ -41,7 +41,7 @@ const standInForClaudeCode = (on: On): Seen => {
   })
   on('process.run', (_, e) => {
     const asked = JSON.parse(String(e.init?.stdin ?? '{}')) as Record<string, unknown>
-    const text = String(asked.output ?? asked.code ?? asked.command ?? '')
+    const text = String(asked.output ?? asked.command ?? '')
     const lines = text.split('\n').map(t => (t === '' ? [] : [{ t, fg: '#ff0000', b: false, i: false, u: false }]))
 
     return { value: { exitCode: 0, stdout: JSON.stringify({ editor: 'test', theme: 'test', lines }), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }

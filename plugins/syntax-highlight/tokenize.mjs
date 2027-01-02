@@ -1,5 +1,5 @@
 // Deterministic syntax highlighter: VS Code's own TextMate grammars + the colour theme VS Code is set to.
-// stdin: {"command": "..."} | {"code", "language"} | {"output", "command"}, plus "editor"?/"theme"?
+// stdin: {"command": "..."} | {"output": "...", "command": "..."}, plus "editor"?/"theme"?
 // stdout: {"lines": [[{t, fg, b, i, u}, ...], ...]}
 // A shell command is tokenized with the shell grammar; code embedded in it (node -e, python -c, heredocs ...)
 // is found by a plain shell lexer (no AI) and re-tokenized with its own grammar.
@@ -75,8 +75,7 @@ const styleOf = (fg, font) => {
 /**
  * Styles each character of a text with a grammar, line by line, carrying the grammar's state from one line to the next.
  *
- * Called for a Bash command, a `show_code` snippet, code inside a command, an Output block's Language and its Output
- * shapes.
+ * Called for a Bash command, code inside a command, an Output block's Language and its Output shapes.
  *
  * @param scope - The grammar's TextMate scope; null or a scope with no grammar styles nothing.
  * @param text - The text, its lines joined by `\n`.
@@ -204,8 +203,7 @@ const findEmbedded = (src, segments) => {
 
 // ---------- main ----------
 
-const src = String(input.output ?? input.code ?? input.command ?? '')
-const language = input.language ? grammarIndex.languages[norm(input.language)] ?? null : null
+const src = String(input.output ?? input.command ?? '')
 const SHELL = 'source.shell'
 let styles
 if (input.output !== undefined) {
@@ -259,9 +257,6 @@ if (input.output !== undefined) {
     offset += text.length + 1
     k = j
   }
-} else if (input.code !== undefined) {
-  // plain code in a named language (or the shell when none is named / known)
-  styles = await tokenizeText(language ?? (input.language ? null : SHELL), src)
 } else {
   styles = await tokenizeText(SHELL, src)
   for (const e of findEmbedded(src, lex(src))) {
@@ -283,4 +278,4 @@ for (const line of src.split('\n')) {
   lines.push(runs.map(({ s, t }) => ({ t, fg: s?.fg ?? null, b: !!s?.b, i: !!s?.i, u: !!s?.u })))
   offset += line.length + 1
 }
-process.stdout.write(JSON.stringify({ editor: editor.id, theme: wanted, themeSource: resolved.source, language: input.language ? (language ? input.language : null) : undefined, lines }))
+process.stdout.write(JSON.stringify({ editor: editor.id, theme: wanted, themeSource: resolved.source, lines }))

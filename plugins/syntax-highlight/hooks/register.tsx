@@ -1,7 +1,7 @@
 import type { EngineInterface, Register, RenderElement, SessionMessage } from 'claude-code'
 
 import { hasColour, planOutput, type OutputPlan } from '../outputs.mjs'
-import { COMMAND_INDENT, FOLD_INDENT, PROMPT_ROWS, SHOW_CODE } from './constants'
+import { COMMAND_INDENT, FOLD_INDENT, PROMPT_ROWS } from './constants'
 import { cellsOf } from './utils/cellsOf'
 import { dotColourOf } from './utils/dotColourOf'
 import { isCommandTooTallToRedraw } from './utils/isCommandTooTallToRedraw'
@@ -16,8 +16,8 @@ type Run = { t: string; fg: string | null; b: boolean; i: boolean; u: boolean }
 type Result = { lines: Run[][]; editor: string; theme: string }
 /** A Bash call's Output block to colour: the part within the colouring cap, its command and call, and its plan. */
 type OutputPayload = { output: string; command: string; id: string; plan: OutputPlan }
-/** What tokenize.mjs is asked to colour: a Bash command, a snippet in a language, or a command's Output block. */
-type Payload = { command: string } | { code: string; language: string } | OutputPayload
+/** What tokenize.mjs is asked to colour: a Bash command, or a command's Output block. */
+type Payload = { command: string } | OutputPayload
 /**
  * A payload's colours while cached: the lines; still being made; failed, or an Output block with nothing coloured (both
  * left for Claude Code to draw).
@@ -33,7 +33,7 @@ type Colours = Result | 'pending' | 'failed' | 'plain'
 type WorkerFailure = { message: string; reason: string; kind: 'cannot-start' | 'deterministic' | 'transient' | 'skipped' }
 /** What one run of the colouring worker came to: its colours, or why it failed. */
 type WorkerRun = { result: Result } | { failure: WorkerFailure }
-type Options = { editor: string; theme: string; strength: number; codeStrength: number; outputStrength: number; collapsedLines: number }
+type Options = { editor: string; theme: string; strength: number; outputStrength: number; collapsedLines: number }
 /** The fields of a Bash result this mod reads; the rest it leaves to Claude Code. */
 type BashOutput = {
   stdout?: unknown
@@ -92,9 +92,9 @@ const MAX_OUTPUT_LINES = 2000
 const MAX_OUTPUT_CHARS = 200_000
 // How long a finished Bash call waits for its Output block to be coloured, so the block is ready when first drawn
 const OUTPUT_WAIT_MS = 1500
-// How long a Command row or a show_code panel waits for its colours before Claude Code draws it. While a ToolUse hook has
-// not answered, Claude Code paints nothing of the row's new state, so colours back within the wait are the row's first
-// drawing; the call itself runs meanwhile
+// How long a Command row waits for its colours before Claude Code draws it. While a ToolUse hook has not answered, Claude
+// Code paints nothing of the row's new state, so colours back within the wait are the row's first drawing; the call itself
+// runs meanwhile
 const ROW_WAIT_MS = 1500
 // How many of a resumed conversation's newest rows are read at session start to find the Bash calls to colour: a call
 // takes two rows (its tool_use and its tool_result), and the blocks drawn last are the ones a person looks at
@@ -123,15 +123,15 @@ const MAX_REGROUP_REDRAWS = 20
 // unfolding a group does so seconds apart, a loop of redraws milliseconds apart
 const REGROUP_QUIET_MS = 2000
 
-// the colours of commands and snippets, by their text
+// the colours of commands, by their text
 const cache = new Map<string, Colours>()
-// commands and snippets whose colours are being made, by their text, each with the run making them: kept out of `cache`,
-// whose bound could push one out while it waits for a worker, before its row is ever coloured, and every redraw would
-// then queue it again. Every ask of the text meanwhile takes that run (see highlight)
+// commands whose colours are being made, by their text, each with the run making them: kept out of `cache`, whose bound
+// could push one out while it waits for a worker, before its row is ever coloured, and every redraw would then queue it
+// again. Every ask of the text meanwhile takes that run (see highlight)
 const colouring = new Map<string, Promise<void>>()
-// command and snippet rows whose colours were made, by call, drawn in colour or kept as first drawn: one whose colours
-// were pushed out of `cache` since is drawn by Claude Code rather than coloured again, so redrawing more rows than
-// `cache` holds cannot start workers without end
+// Command rows whose colours were made, by call, drawn in colour or kept as first drawn: one whose colours were pushed
+// out of `cache` since is drawn by Claude Code rather than coloured again, so redrawing more rows than `cache` holds
+// cannot start workers without end
 const colouredRows = new Map<string, true>()
 // calls whose expanded Output block Claude Code drew first and the main screen cannot redraw whole (see
 // isTooTallToRedraw): the block stays as Claude Code drew it while expanded
@@ -197,7 +197,7 @@ const keptPlain = new Map<string, true>()
 let workerFailuresInARow = 0
 // whether the user was told that the worker cannot run: once a session is enough
 let isWorkerNoticeShown = false
-let options: Options = { editor: 'auto', theme: '', strength: 0.55, codeStrength: 1, outputStrength: 0.75, collapsedLines: 3 }
+let options: Options = { editor: 'auto', theme: '', strength: 0.55, outputStrength: 0.75, collapsedLines: 3 }
 
 /**
  * A theme colour as its red, green and blue channels, or null when it is not a hex colour.
@@ -233,9 +233,6 @@ const soften = (hex: string, strength: number) => {
   return `#${mixed.map(c => c.toString(16).padStart(2, '0')).join('')}`
 }
 
-// a command's or a snippet's colours are found by its text
-const keyOf = (payload: Exclude<Payload, OutputPayload>) => ('code' in payload ? `code:${payload.language}:${payload.code}` : `cmd:${payload.command}`)
-
 // an Output block's colours are kept per call and plan: a command learned later (a resumed session) plans it differently
 const outputKey = (payload: OutputPayload) => `${payload.id}:${payload.plan.language ?? ''}:${payload.plan.shapes.join(',')}`
 
@@ -253,8 +250,8 @@ const remember = <V,>(map: Map<string, V>, key: string, value: V, max = MAX_CACH
 }
 
 /**
- * The colours cached for a payload: a command's or a snippet's by its text, an Output block's only when they were made
- * from the same text, and `'plain'` for an Output block whose colours were pushed out of the cache.
+ * The colours cached for a payload: a command's by its text, an Output block's only when they were made from the same
+ * text, and `'plain'` for an Output block whose colours were pushed out of the cache.
  *
  * Called by every hook before it colours or draws.
  *
@@ -265,7 +262,7 @@ const remember = <V,>(map: Map<string, V>, key: string, value: V, max = MAX_CACH
  */
 const coloursOf = (payload: Payload): Colours | undefined => {
   if (!('output' in payload)) {
-    const key = keyOf(payload)
+    const key = payload.command
     return colouring.has(key) ? 'pending' : cache.get(key)
   }
   // a version waiting for its worker is answered first, whatever the bounded cache kept
@@ -301,7 +298,7 @@ const keepColours = (payload: Payload, colours: Exclude<Colours, 'pending'> | Pr
     const others = (outputColours.get(key) ?? []).filter(version => version.source !== payload.output)
     remember(outputColours, key, [...others.slice(-1), { source: payload.output, colours }], MAX_CACHED, pushed => remember(pushedOut, pushed, true, MAX_CALLS))
   } else {
-    const key = keyOf(payload)
+    const key = payload.command
     // a command waiting for its colours stays apart until they are made; then they join the bounded cache
     if (colours instanceof Promise) colouring.set(key, colours)
     else {
@@ -422,7 +419,7 @@ const runWorker = async ($: EngineInterface, payload: Payload, shouldStart: () =
       return { failure: { message: String(error), reason: 'unexpected output', kind: 'transient' } }
     }
     // JSON of another shape would throw in the caller, past the failure handling, and leave the payload pending for good
-    if (!isResultFor(printed, 'output' in asked ? asked.output : 'code' in asked ? asked.code : asked.command)) return { failure: { message: 'the worker printed JSON that is not the coloured lines of its text', reason: 'unexpected output', kind: 'deterministic' } }
+    if (!isResultFor(printed, 'output' in asked ? asked.output : asked.command)) return { failure: { message: 'the worker printed JSON that is not the coloured lines of its text', reason: 'unexpected output', kind: 'deterministic' } }
     return { result: printed }
   } finally {
     endWork()
@@ -523,8 +520,8 @@ const makeColours = async ($: EngineInterface, payload: Payload) => {
  * Colours a payload in the node worker: starts the run that makes its colours, or hands back the run already making them,
  * so no two asks send one text to two workers.
  *
- * Called when a Bash call starts (its command), when it ends (its Output block), when `show_code` runs, by a render hook
- * that finds nothing cached yet, and by {@link coloursInTime}, which waits for the run.
+ * Called when a Bash call starts (its command), when it ends (its Output block), by a render hook that finds nothing
+ * cached yet, and by {@link coloursInTime}, which waits for the run.
  *
  * @param $ - The engine interface, for the worker.
  * @param payload - What to colour.
@@ -534,7 +531,7 @@ const makeColours = async ($: EngineInterface, payload: Payload) => {
  * coloursOf({ command: 'ls -la' }) // => { lines: [[{ t: 'ls', fg: '#8cb6ff', ... }, ...]], editor: 'vscode', theme: '...' }
  */
 const highlight = ($: EngineInterface, payload: Payload): Promise<void> => {
-  const underWay = 'output' in payload ? colouringOutputs.get(pendingKey(payload)) : colouring.get(keyOf(payload))
+  const underWay = 'output' in payload ? colouringOutputs.get(pendingKey(payload)) : colouring.get(payload.command)
   // a text whose colours are being made goes to no second worker: the ask takes the run under way
   if (underWay !== undefined) return underWay
   const run = makeColours($, payload)
@@ -550,7 +547,7 @@ const highlight = ($: EngineInterface, payload: Payload): Promise<void> => {
  * wait are the row's first drawing. A row answered before them is painted plain first, and the main screen cannot
  * repaint the rows of it that scroll off: a tall Command row kept that plain top above its coloured rest (#57). The call
  * itself is not held: its command runs meanwhile. Called by the `ToolUse` hook for a Bash row with a command, a grouped
- * one too, and for a `show_code` row with code.
+ * one too, and by {@link mcpRow} for a row asked for while its call ran.
  *
  * @param $ - The engine interface, for the worker and the clock.
  * @param payload - What to colour.
@@ -1217,23 +1214,7 @@ export const register: Register = (on, userOptions) => {
   workerFailuresInARow = 0
   isWorkerNoticeShown = false
 
-  // the tool Claude calls to show you code in a language of its choice
   on('session.start', async ($, e, next) => {
-    await $.tool.register({
-      name: 'show_code',
-      description:
-        'Show the user a code snippet, syntax-highlighted in the given language with their editor theme. Use it when the user asks to see code, or when a snippet is the answer. The code is drawn in the terminal; do not repeat it in your reply.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          code: { type: 'string', description: 'The code to show, exactly as it should read.' },
-          language: { type: 'string', description: 'Language id or alias, for example python, js, ts, bash, json, rust, sql.' },
-          title: { type: 'string', description: 'Optional caption, for example a file name.' },
-        },
-        required: ['code', 'language'],
-      },
-      isDeferred: false,
-    })
     // a resumed conversation (`claude --resume`, `--continue`) is readable now: its newest Bash calls start being coloured,
     // without holding the start up (Claude Code draws the transcript at this very moment). A session with a person at the
     // prompt only: a `-p` run or the SDK draws nothing
@@ -1241,14 +1222,6 @@ export const register: Register = (on, userOptions) => {
 
     return next(e)
   })
-
-  on('tool.call', { tool: SHOW_CODE }, ($, e, next) => {
-    const input = e as unknown as { code?: string; language?: string }
-    const code = (input.code ?? '').trimEnd()
-    void highlight($, { code, language: input.language ?? '' })
-
-    return { result: `Showed ${code.split('\n').length} lines of ${input.language} to the user.` }
-  }).catch(($, e, next) => ({ deny: 'syntax-highlight: could not show the code.' }))
 
   // colour a Bash call's command as it starts and its Output block as it ends, so both rows are ready when first drawn
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
@@ -1366,51 +1339,43 @@ export const register: Register = (on, userOptions) => {
       const { output: _output, ...propsWithoutOutput } = e.props
       return (await mcpRow($, e, $.ui.resolve(e), () => next({ ...e, props: propsWithoutOutput }))) ?? next(e)
     }
-    const input = e.props.input as { command?: unknown; code?: unknown; language?: unknown; title?: unknown } | null
-    const isShow = e.props.tool === SHOW_CODE
-    const isBash = e.props.tool === 'Bash'
-    if (!isShow && !isBash) return next(e)
+    const input = e.props.input as { command?: unknown } | null
+    // any other tool's row is Claude Code's, and so is a Bash row without a command
+    if (e.props.tool !== 'Bash' || typeof input?.command !== 'string') return next(e)
     const id = String(e.props.tool_use_id)
-    const command = isBash && typeof input?.command === 'string' ? input.command.trimEnd() : null
+    const command = input.command.trimEnd()
     // the Output block's row has no command of its own: keep it for the ToolResult hook (a resumed session too)
-    if (command !== null) {
-      remember(commands, id, command, MAX_CALLS)
-      // its Output block was drawn before the command was known: draw it again, once, planned from the command
-      if (waitingForCommand.delete(id)) $.ui.invalidate('ui.render')
-    }
+    remember(commands, id, command, MAX_CALLS)
+    // its Output block was drawn before the command was known: draw it again, once, planned from the command
+    if (waitingForCommand.delete(id)) $.ui.invalidate('ui.render')
 
-    const payload: Exclude<Payload, OutputPayload> | null = isShow
-      ? typeof input?.code === 'string' ? { code: input.code.trimEnd(), language: String(input.language ?? '') } : null
-      : command !== null && command.trim() !== '' ? { command } : null
+    const payload = command.trim() === '' ? null : { command }
     const row = e.props.tool_use_id === undefined ? null : id
     // a command row coloured before whose colours were pushed out of the cache since: Claude Code draws it, so redrawing
-    // more rows than the cache holds starts no workers without end. A snippet is coloured again instead: its panel is
-    // the one place show_code draws its code, and a session shows few
-    let done = payload === null ? undefined : coloursOf(payload) ?? (row !== null && isBash && colouredRows.has(row) ? 'plain' : undefined)
+    // more rows than the cache holds starts no workers without end
+    let done = payload === null ? undefined : coloursOf(payload) ?? (row !== null && colouredRows.has(row) ? 'plain' : undefined)
     if (payload !== null && row !== null && resumedCalls.has(row)) {
       // a resumed call's row was painted by Claude Code before this mod was loaded: its colours are started, never waited for
       if (done === undefined) void highlight($, payload)
       // until it is first coloured, its Command row counts as drawn plain, even when the colours warmColours started are back
       // by its first drawing: it is coloured only if the main screen can redraw it whole
-      if (command !== null && isMainScreen(e) && !colouredRows.has(row)) remember(drawnPlain, row, true, MAX_CALLS)
+      if (isMainScreen(e) && !colouredRows.has(row)) remember(drawnPlain, row, true, MAX_CALLS)
     } else if (payload !== null && (done === undefined || done === 'pending')) {
       // any other row waits for colours still to come, a grouped one too: Claude Code would paint a plain row first, and
       // the main screen cannot repaint the rows of it that scroll off
       done = await coloursInTime($, payload)
     }
 
-    if (command !== null) {
-      const isFolded = isMainScreen(e) ? grouped.get(id) : undefined
-      // a row of a group draws its own result, which no ToolResult will; a row it cannot draw whole is Claude Code's
-      if (isFolded !== undefined) return groupedRow($, e, $.ui.resolve(e), id, command, isFolded) ?? next(e)
-      // an expanded row with a result that no group has named yet: a group naming it later draws it again (see drawnBare)
-      if (isMainScreen(e) && e.props.isExpanded === true && e.props.output !== undefined) remember(drawnBare, id, true, MAX_CALLS)
-    }
+    const isFolded = isMainScreen(e) ? grouped.get(id) : undefined
+    // a row of a group draws its own result, which no ToolResult will; a row it cannot draw whole is Claude Code's
+    if (isFolded !== undefined) return groupedRow($, e, $.ui.resolve(e), id, command, isFolded) ?? next(e)
+    // an expanded row with a result that no group has named yet: a group naming it later draws it again (see drawnBare)
+    if (isMainScreen(e) && e.props.isExpanded === true && e.props.output !== undefined) remember(drawnBare, id, true, MAX_CALLS)
     if (payload === null) return next(e)
     // no colours to draw: Claude Code draws the row. A Command row it paints on the main screen while its colours are
     // still to come is noted, so once they are back it is drawn in colour only if the screen can redraw it whole
     if (typeof done !== 'object') {
-      if (command !== null && row !== null && isMainScreen(e) && (done === undefined || done === 'pending')) remember(drawnPlain, row, true, MAX_CALLS)
+      if (row !== null && isMainScreen(e) && (done === undefined || done === 'pending')) remember(drawnPlain, row, true, MAX_CALLS)
       return next(e)
     }
     // noted once the colours are made, even for a row that stays as Claude Code drew it: once they are pushed out of the
@@ -1418,36 +1383,19 @@ export const register: Register = (on, userOptions) => {
     if (row !== null) remember(colouredRows, row, true, MAX_CALLS)
     // on the main screen, a Command row Claude Code drew while its colours were out stays as drawn, for good, when the
     // screen cannot redraw it whole; any other is drawn in colour from now on, as every row is in fullscreen
-    if (command !== null && row !== null && isMainScreen(e)) {
+    if (row !== null && isMainScreen(e)) {
       if (drawnPlain.delete(row) && isCommandTooTallToRedraw(command, e.props.isExpanded === true, e.viewport)) remember(rowsKeptAsDrawn, row, true, MAX_CALLS)
       if (rowsKeptAsDrawn.has(row)) return next(e)
     }
 
     const { Box, Text } = $.ui.resolve(e)
-    const scope = scopeOf('', String(e.props.tool_use_id ?? keyOf(payload).length))
+    const scope = scopeOf('', String(e.props.tool_use_id ?? payload.command.length))
     const dot = dotColourOf(e.props)
-
-    // marginTop keeps the blank line Claude Code leaves above a tool row
-    if (isShow) {
-      return (
-        <Box flexDirection="column" marginTop={1}>
-          <Text>
-            <Text color={dot}>⏺ </Text>
-            <Text weight="bold">{typeof input?.title === 'string' && input.title !== '' ? input.title : 'Code'}</Text>
-            <Text dimColor>{` (${String(input?.language ?? '')}) · ${done.theme}`}</Text>
-          </Text>
-          <Box flexDirection="column" borderStyle="round" borderColor="inactive" paddingX={1} marginLeft={2}>
-            {done.lines.map(runs => (
-              <Text wrap="wrap" hover={{ scope }}>{renderRuns(Text, runs, options.codeStrength, scope)}</Text>
-            ))}
-          </Box>
-        </Box>
-      )
-    }
 
     const shown = e.props.isExpanded ? done.lines : done.lines.slice(0, options.collapsedLines)
     const hidden = done.lines.length - shown.length
 
+    // marginTop keeps the blank line Claude Code leaves above a tool row
     return (
       <Box flexDirection="column" marginTop={1}>
         {drawCommand(Box, Text, shown, hidden, dot, scope)}

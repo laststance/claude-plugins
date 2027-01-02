@@ -67,7 +67,7 @@ const standInForClaudeCode = (on: On, answerRead: (args: { id?: string; last?: n
   })
   on('process.run', (_, e) => {
     const asked = JSON.parse(String(e.init?.stdin ?? '{}')) as Record<string, unknown>
-    const text = String(asked.output ?? asked.code ?? asked.command ?? '')
+    const text = String(asked.output ?? asked.command ?? '')
     seen.workerTexts.push(text)
     seen.workerAsked.push(asked)
     if (isWorkerStuck) return new Promise<never>(() => {})
@@ -85,7 +85,6 @@ const standInForClaudeCode = (on: On, answerRead: (args: { id?: string; last?: n
 
     return next(e)
   })
-  on('tool.register', (_, e) => ({ value: { tool: e.name } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
 
   return seen

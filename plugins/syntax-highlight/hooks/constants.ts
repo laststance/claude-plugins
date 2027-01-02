@@ -1,6 +1,3 @@
-/** The tool this mod registers to show a snippet: its name as Claude Code gives it. Read by the hooks and by {@link isMcpTool}. */
-export const SHOW_CODE = 'mcp__syntax-highlight__show_code'
-
 /** The rows Claude Code keeps on the main screen below the transcript: the prompt box, its hints and the status line. */
 export const PROMPT_ROWS = 8
 
