@@ -845,6 +845,62 @@ export const RECORDINGS = {
         0,
         "tree f795ae8b2995c663319269ff288fa87a8da7d95b\nparent 413e23f9354effadc8a5e527158c2f17f6ab60f1\nauthor a <a@a> 1798761600 +0000\ncommitter a <a@a> 1798761600 +0000\n\none file\n",
         ""
+      ],
+      "/repo> git rev-parse --verify --quiet 413e23f9354effadc8a5e527158c2f17f6ab60f1^{tree}": [
+        1,
+        "",
+        ""
+      ]
+    },
+    "folders": {},
+    "files": {}
+  },
+  "a shallow clone, with the parent fetched on its own": {
+    "runs": {
+      "/repo> git rev-parse --show-toplevel": [
+        0,
+        "/repo\n",
+        ""
+      ],
+      "/repo> git symbolic-ref --quiet --short HEAD": [
+        0,
+        "main\n",
+        ""
+      ],
+      "/repo> git rev-parse --verify --quiet --short HEAD": [
+        0,
+        "fbddbd1\n",
+        ""
+      ],
+      "/repo> git log --no-show-signature --no-color --encoding=UTF-8 --ignore-missing --no-walk=unsorted --format=%H%n%P%n%h %s HEAD --": [
+        0,
+        "fbddbd1f73389cd2c2b99cddbfc541f54f94673e\n\nfbddbd1 one file\n",
+        ""
+      ],
+      "/repo> git cat-file commit fbddbd1f73389cd2c2b99cddbfc541f54f94673e": [
+        0,
+        "tree f795ae8b2995c663319269ff288fa87a8da7d95b\nparent 413e23f9354effadc8a5e527158c2f17f6ab60f1\nauthor a <a@a> 1798761600 +0000\ncommitter a <a@a> 1798761600 +0000\n\none file\n",
+        ""
+      ],
+      "/repo> git rev-parse --verify --quiet 413e23f9354effadc8a5e527158c2f17f6ab60f1^{tree}": [
+        0,
+        "1c390da50031d78a5ad24f47056e9504ada9001c\n",
+        ""
+      ],
+      "/repo> git -c core.quotePath=false -c diff.autoRefreshIndex=true diff --no-color --no-ext-diff --no-textconv --no-relative --src-prefix=a/ --dst-prefix=b/ --submodule=short -M --raw --numstat -z 413e23f9354effadc8a5e527158c2f17f6ab60f1 fbddbd1f73389cd2c2b99cddbfc541f54f94673e --": [
+        0,
+        ":000000 100644 0000000 3e75765 A\u0000new.ts\u00001\t0\tnew.ts\u0000",
+        ""
+      ],
+      "/repo> git -c core.quotePath=false -c diff.autoRefreshIndex=true diff --no-color --no-ext-diff --no-textconv --no-relative --src-prefix=a/ --dst-prefix=b/ --submodule=short -M --patch -U3 --inter-hunk-context=0 413e23f9354effadc8a5e527158c2f17f6ab60f1 fbddbd1f73389cd2c2b99cddbfc541f54f94673e -- new.ts": [
+        0,
+        "diff --git a/new.ts b/new.ts\nnew file mode 100644\nindex 0000000..3e75765\n--- /dev/null\n+++ b/new.ts\n@@ -0,0 +1 @@\n+new\n",
+        ""
+      ],
+      "/repo> git grep --no-color --no-recurse-submodules --count -z -I -e  fbddbd1f73389cd2c2b99cddbfc541f54f94673e -- new.ts": [
+        0,
+        "fbddbd1f73389cd2c2b99cddbfc541f54f94673e:new.ts\u00001\n",
+        ""
       ]
     },
     "folders": {},

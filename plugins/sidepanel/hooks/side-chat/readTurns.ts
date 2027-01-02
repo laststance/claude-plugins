@@ -46,7 +46,7 @@ export function readTurns(messages: readonly ApiMessage[], kept: readonly KeptTu
     const isNotice = role === 'user' && text.includes(NOTICE)
     // One of a turn that Retry moved the question behind. Its text is sorted in when Retry comes
     const isMoved = isNotice && moved.length > sinceRetry.length + beforeRetry.length && isRetryNext(blocks.slice(at + 1))
-    const begun = role === 'user' && !isMoved ? (findBegun(turns, index, text, timesToCome, () => countNotices(blocks.slice(at + 1))) ?? findRetried(turns, index, text, timesToCome)) : undefined
+    const begun = role === 'user' && !isMoved ? (findBegun(turns, index, text, timesToCome, blocks.slice(at + 1)) ?? findRetried(turns, index, text, timesToCome)) : undefined
     if (begun !== undefined) {
       index = begun
       moved = findMoved(turns, index)
@@ -91,7 +91,7 @@ function findMoved(turns: readonly ChatTurn[], index: number): ChatTurn[] {
  * @param index - The turn the texts before belong to; -1 before the first.
  * @param text - The text.
  * @param timesToCome - How often a question stands further on in the record.
- * @param noticesToCome - How many notices follow before any other word of the person.
+ * @param later - What follows the text in the record.
  * @returns The turn's index, or `undefined` when the text begins none.
  */
 function findBegun(
@@ -99,15 +99,18 @@ function findBegun(
   index: number,
   text: string,
   timesToCome: (question: string) => number,
-  noticesToCome: () => number,
+  later: readonly Said[],
 ): number | undefined {
   if (text.includes(NOTICE)) {
     // A notice can also come while an answer runs; only when a turn of its own follows did it begin one
     if (turns[index + 1]?.question !== null) return undefined
     const questionAt = turns.findIndex((turn, at) => at > index && turn.question !== null)
-    const waiting = (questionAt === -1 ? turns.length : questionAt) - (index + 1)
-    // As for a question below: with more notices than turns, the first ones are from before the compaction
-    return turns[index]?.isCompacted === true && noticesToCome() >= waiting ? undefined : index + 1
+    const turnsToCome = (questionAt === -1 ? turns.length : questionAt) - index - 1
+    // The record of a compacted agent still has the end of what came before. A notice is of that part when more of them follow than
+    // turns are left for, and what the model wrote to it is a kept answer already
+    const reply = replyIn(later)
+    const isBefore = countNotices(later) >= turnsToCome && reply !== '' && turns.some(turn => turn.isCompacted && turn.answer.includes(reply))
+    return isBefore ? undefined : index + 1
   }
   // The next one may stand further on, in the same words too, when this one never reached the agent
   const found = turns.findIndex((turn, at) => at > index && turn.question !== null && isInRecord(turn) && hasLines(text, turn.question))
@@ -137,6 +140,12 @@ function isRetryNext(later: readonly Said[]): boolean {
 function countNotices(later: readonly Said[]): number {
   const end = later.findIndex(isAsked)
   return later.slice(0, end === -1 ? later.length : end).filter(({ role, text }) => role === 'user' && text.includes(NOTICE)).length
+}
+
+/** Gives the first text the model wrote before anything else of the user role. */
+function replyIn(later: readonly Said[]): string {
+  const next = later.find(({ role, text }) => role === 'user' || text.trim() !== '')
+  return next?.role === 'assistant' ? next.text : ''
 }
 
 /** Whether the side agent's record can have the question of a turn: one that never reached the agent is not in it. */

@@ -568,7 +568,13 @@ describe('a side chat whose agent was compacted, after /clear and /resume', () =
 
     const afterAnotherReport = readTurns([SUMMARY, NOTICE, assistant('An old report.'), NOTICE, assistant('The command has ended.')] as never, [first, { ...ended, answer: 'An old report.' }, ended] as never)
 
+    const whileItWrites = readTurns([SUMMARY, NOTICE, assistant('The command has ended.'), NOTICE, assistant('So has the other one.')] as never, [first, ended] as never)
+
+    const inTheSameWords = readTurns([SUMMARY, NOTICE, assistant('Done.')] as never, [first, { ...ended, answer: 'Done.' }, ended] as never)
+
     // Assert
+    expect(inTheSameWords.map(({ answer: text }) => text)).toEqual(['One.', 'Done.', 'Done.'])
+    expect(whileItWrites.map(({ answer: text }) => text)).toEqual(['One.', 'The command has ended.\n\nSo has the other one.'])
     expect(afterAnotherReport.map(({ answer: text }) => text)).toEqual(['One.', 'An old report.', 'The command has ended.'])
     expect(withTheSameAskedAgain.map(({ answer: text }) => text)).toEqual(['One.', 'Two.', 'Two again.'])
     expect(ofTheFirst.map(({ answer: text }) => text)).toEqual(['One.'])

@@ -311,8 +311,8 @@ await record(
   },
 )
 
-await record(
-  'a shallow clone',
+for (const hasParent of [false, true]) await record(
+  hasParent ? 'a shallow clone, with the parent fetched on its own' : 'a shallow clone',
   ({ top, git, write }) => {
     // The clone is the repository, and what it was made of stands in a folder that Git passes over
     const origin = join(top, '.git-origin')
@@ -320,12 +320,14 @@ await record(
     writeFileSync(join(origin, 'same.ts'), 'same\n')
     git('-C', origin, 'add', '.')
     git('-C', origin, 'commit', '-qm', 'base')
+    git('-C', origin, 'branch', 'before')
     writeFileSync(join(origin, 'new.ts'), 'new\n')
     git('-C', origin, 'add', '.')
     git('-C', origin, 'commit', '-qm', 'one file')
     git('init', '-q', '-b', 'main')
     git('fetch', '-q', '--depth=1', `file://${origin}`, 'main')
     git('reset', '-q', '--hard', 'FETCH_HEAD')
+    if (hasParent) git('fetch', '-q', '--depth=1', `file://${origin}`, 'before')
     write('.git/info/exclude', '.git-origin\n')
   },
   async engineAt => await diffs(engineAt(''), ['commit']).catch(() => {}),

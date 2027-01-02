@@ -320,6 +320,14 @@ describe('the oldest commit of a shallow clone', () => {
     // Act, Assert
     await expect(diffOf(recorded('a shallow clone'), 'commit')).rejects.toThrow('The commit before it is not in this shallow clone')
   })
+
+  test('shows what it changed when the one before it was fetched on its own', async () => {
+    // Act
+    const diff = await diffOf(recorded('a shallow clone, with the parent fetched on its own'), 'commit')
+
+    // Assert
+    expect(namesOf(diff)).toEqual(['A new.ts +1 -0'])
+  })
 })
 
 describe('Last turn', () => {

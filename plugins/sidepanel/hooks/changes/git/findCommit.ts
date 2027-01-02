@@ -1,7 +1,7 @@
 import type { EngineInterface } from 'claude-code'
 
 import type { Commit } from '../types'
-import { commitArguments, EMPTY_TREE_ARGUMENTS, storedCommitArguments } from './gitArguments'
+import { commitArguments, EMPTY_TREE_ARGUMENTS, storedCommitArguments, treeArguments } from './gitArguments'
 import { runGit } from './runGit'
 
 /**
@@ -21,8 +21,10 @@ export async function findCommit($: EngineInterface, top: string, picked: string
   const commit = { hash, name }
   const [parent = ''] = parents.split(' ')
   if (parent !== '') return { commit, parent }
-  // Against the empty tree the whole repository would show as added
   const [head = ''] = (await runGit($, top, storedCommitArguments(hash))).stdout.split('\n\n')
-  if (/^parent /m.test(head)) throw new Error('The commit before it is not in this shallow clone')
-  return { commit, parent: (await runGit($, top, EMPTY_TREE_ARGUMENTS)).stdout.trim() }
+  const stored = /^parent (\S+)/m.exec(head)?.[1]
+  if (stored === undefined) return { commit, parent: (await runGit($, top, EMPTY_TREE_ARGUMENTS)).stdout.trim() }
+  // Where a shallow clone ends, the parent can still have come with another fetch. Against the empty tree all files would show as added
+  if ((await runGit($, top, treeArguments(stored), { answers: [0, 1] })).exitCode === 1) throw new Error('The commit before it is not in this shallow clone')
+  return { commit, parent: stored }
 }

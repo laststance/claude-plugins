@@ -100,6 +100,16 @@ export function storedCommitArguments(hash: string): string[] {
 }
 
 /**
+ * Asks whether the repository has a commit with its files.
+ *
+ * @param hash - The commit.
+ * @returns Git's arguments; exit code 1 when it is not there.
+ */
+export function treeArguments(hash: string): string[] {
+  return ['rev-parse', '--verify', '--quiet', `${hash}^{tree}`]
+}
+
+/**
  * Asks which of some refs exist, and what a symbolic one leads to.
  *
  * @param refs - Full names, such as `refs/remotes/origin/main`.
