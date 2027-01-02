@@ -6,7 +6,9 @@ The card **Whole request** has a section for each part of the request: tool defi
 
 In the terminal, the script also prints the ten largest tools and the five largest plugins. A plugin's size is that of its skills, agents, MCP tools and MCP server instructions.
 
-![/tool-description-graph captures a request, then the graph in Safari ranks sources, plugins and tools by tokens](docs/tool-description-graph.gif)
+![/tool-description-graph captures a request, then the graph shows four numbers and the Whole request card; a click on Tool definitions opens it, a link leads to the Bash tool, and its name stays at the top while its text scrolls by](docs/tool-description-graph.gif)
+
+The request in this recording is made up, and waits are shortened.
 
 ## Install
 
@@ -57,6 +59,8 @@ You can also ask in your own words, such as "which MCP server or plugin fills my
 | `--no-open` | Leaves the browser closed |
 
 In the graph, the row of an open section stays at the top of the window while you read. Click it to close the section.
+
+When a section with more than one item does not fit the window, it starts with a link to each of its items. Click one to go to that item. In a window wider than 640 px, the row of the section also names the item you are reading, with its tokens.
 
 The graph (HTML) and its data (JSON) land in `~/.claude/tool-description-graph/`, or under `$CLAUDE_CONFIG_DIR` when you set it. Each run gets its own two files, named for the time it started.
 
