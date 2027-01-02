@@ -50,7 +50,10 @@ export function standIn(world: World, root = '/repo') {
         return { cancel: () => (timers = timers.filter(other => other !== timer)) }
       },
     },
-    ui: { toast: (text: string) => toasts.push(text) },
+    ui: {
+      toast: (text: string) => toasts.push(text),
+      panes: async () => [{ id: 'sidepanel', title: 'Side panel', isShown: true, isFocused: false, isPlaced: true }],
+    },
     process: {
       run: async (argv: readonly string[], init: ProcessRunInit = {}): Promise<ProcessRunResult> => {
         commands.push(argv.join(' '))

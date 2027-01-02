@@ -63,6 +63,8 @@ export type ChatTurn = {
   areStepsShown: boolean
   /** Empty until the turn has ended; what arrives until then is in `live`. */
   answer: string
+  /** Whether the side agent was compacted since the answer began: its record no longer has the answer whole. */
+  isCompacted: boolean
   end: TurnEnd
 }
 

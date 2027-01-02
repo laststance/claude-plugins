@@ -1,8 +1,9 @@
 import { describe, expect, test } from 'claude-code/testing'
 
+import { readTurns } from '../hooks/side-chat/readTurns'
 import { mountPanel, start, typeCommand } from './panelWorld'
 import type { Engine, On } from './panelWorld'
-import { answer, ask, beginTurn, chatOf, chatWorld, endTurn, fieldOf, openChat, typeText } from './side-chat-world'
+import { answer, ask, beginTurn, chatOf, chatWorld, compact, endTurn, fieldOf, openChat, stream, typeText } from './side-chat-world'
 import type { RecordedMessage } from './side-chat-world'
 
 const TABS = { tabs: [{ id: 'tab-1', tool: 'side-chat', title: 'Tauri', isBusy: false }], activeId: 'tab-1' }
@@ -98,6 +99,69 @@ describe('a side chat after a restart of Claude Code', () => {
     ])
     await panel.press({ key: 'retry-2' })
     expect(engine.sent).toEqual(['agent-old: Answer my last question.'])
+  })
+
+  for (const [name, between, replies] of [
+    ['a command that ended after the failure', [['The command has ended.']], ['The command has ended.']],
+    ['a command that ended after each of two failures', [['The first has ended.'], ['The second has ended.']], ['The first has ended.', 'The second has ended.']],
+    ['a command that ended during the answer that failed, and one after it', [['Half an answer.', 'The command has ended.']], ['The command has ended.']],
+  ] as const) {
+    test(`shows the text about ${name}, which stands before the question since Retry moved that`, async ($, on) => {
+      // Arrange: each failure is followed by notices with a text each, and then by Retry
+      const notice: RecordedMessage = { role: 'user', content: [said('<system-reminder>\n<task-notification>\n<status>completed</status>\n</task-notification>\n</system-reminder>')] }
+      const kept = [
+        { question: 'first', askedAt: 0, end: { kind: 'answered', at: 1000 } },
+        ...replies.map(() => ({ question: null, askedAt: 2000, end: { kind: 'answered', at: 3000 } })),
+        { question: 'second', askedAt: 4000, end: { kind: 'answered', at: 5000 } },
+      ]
+      const record: RecordedMessage[] = [
+        ...opening('first'),
+        { role: 'assistant', content: [said('One.')] },
+        { role: 'user', content: [coordinator('second')] },
+        ...between.flatMap((texts): RecordedMessage[] => [
+          { role: 'assistant', content: [said('API Error: 529 overloaded')] },
+          ...texts.flatMap((text): RecordedMessage[] => [notice, { role: 'assistant', content: [said(text)] }]),
+          { role: 'user', content: [coordinator('Answer my last question.')] },
+        ]),
+        { role: 'assistant', content: [said('Two.')] },
+        notice,
+        { role: 'assistant', content: [said('And a word on a command that ended meanwhile.')] },
+      ]
+
+      // Act
+      const { panel } = await comeBack($, on, kept, record)
+
+      // Assert
+      expect(await chatOf(panel)).toEqual([
+        ...['first', 'Worked for 1s', 'One.', 'Copy'],
+        ...replies.flatMap(text => [text, 'Copy']),
+        ...['second', 'Worked for 1s', 'Two.\n\nAnd a word on a command that ended meanwhile.', 'Copy'],
+      ])
+    })
+  }
+
+  test('leaves the text about a command that ended before the question, when two more ended until Retry', async ($, on) => {
+    // Arrange
+    const notice: RecordedMessage = { role: 'user', content: [said('<task-notification>\n<status>completed</status>\n</task-notification>')] }
+    const assistant = (text: string): RecordedMessage => ({ role: 'assistant', content: [said(text)] })
+    const answered = { kind: 'answered', at: 1000 }
+    const kept = [
+      { question: 'first', askedAt: 0, end: answered },
+      { question: null, askedAt: 0, end: answered },
+      { question: null, askedAt: 0, end: answered },
+      { question: 'second', askedAt: 0, end: answered },
+    ]
+    const record: RecordedMessage[] = [
+      ...[...opening('first'), assistant('One.'), notice, assistant('Ended before the question.'), { role: 'user' as const, content: [coordinator('second')] }],
+      ...[notice, assistant('Ended during the answer that failed.'), notice, assistant('Ended after the failure.')],
+      ...[{ role: 'user' as const, content: [coordinator('Answer my last question.')] }, assistant('Two.')],
+    ]
+
+    // Act
+    const { panel } = await comeBack($, on, kept, record)
+
+    // Assert
+    expect(await chatOf(panel)).toEqual(['first', 'Worked for 1s', 'One.', 'Copy', 'Ended before the question.', 'Copy', 'Ended after the failure.', 'Copy', 'second', 'Worked for 1s', 'Two.', 'Copy'])
   })
 
   test('gives the answer to the question that was asked, not to the same one that never reached the agent before', async ($, on) => {
@@ -318,6 +382,170 @@ describe('what is kept of a side chat', () => {
 
     // Assert
     expect((await fieldOf(panel)).text).toBe('Why Tau')
+  })
+})
+
+describe('a side chat whose agent was compacted, after /clear and /resume', () => {
+  /** How the record of a side agent begins after a compaction. */
+  const SUMMARY: RecordedMessage = { role: 'user', content: [said('This session is being continued from a previous conversation that ran out of context.')] }
+  const NOTICE: RecordedMessage = { role: 'user', content: [said('<task-notification>\n<status>completed</status>\n</task-notification>')] }
+
+  /** Asks a question, and the side agent answers it. */
+  const askAndAnswer = async ($: Engine, panel: Awaited<ReturnType<typeof openChat>>, question: string, text: string) => {
+    await ask(panel, question)
+    await beginTurn($)
+    await answer($, text)
+  }
+
+  /** Goes to another session and comes back, where the agent is read from its record. */
+  const clearAndResume = async (engine: ReturnType<typeof chatWorld>, panel: Awaited<ReturnType<typeof openChat>>, record: RecordedMessage[]) => {
+    engine.records.set('agent-1', record)
+    await engine.swap('clear', 'session-b')
+    await engine.swap('resume', 'session-a')
+    await panel.redraw()
+  }
+
+  test('shows the answers from before the compaction too, and those after it from the record', async ($, on) => {
+    // Arrange
+    const engine = chatWorld($, on)
+    const panel = await openChat($)
+    await askAndAnswer($, panel, 'first', 'One.')
+    await askAndAnswer($, panel, 'second', 'Two.')
+    await ask(panel, 'third')
+    await beginTurn($)
+    await compact($)
+    await answer($, 'Three.')
+
+    // Act
+    await clearAndResume(engine, panel, [SUMMARY, { role: 'assistant', content: [said('Two.')] }, { role: 'user', content: [coordinator('third')] }, { role: 'assistant', content: [said('Three, as the record has it.')] }])
+
+    // Assert
+    expect(await chatOf(panel)).toEqual([
+      ...['first', 'Worked for 0s', 'One.', 'Copy'],
+      ...['second', 'Worked for 0s', 'Two.', 'Copy'],
+      ...['third', 'Worked for 0s', 'Three, as the record has it.', 'Copy'],
+    ])
+  })
+
+  test('shows an answer whole during which the agent was compacted, and the text of a command that ended after it', async ($, on) => {
+    // Arrange: the record begins within the answer, without its question
+    const engine = chatWorld($, on)
+    const panel = await openChat($)
+    await askAndAnswer($, panel, 'first', 'One.')
+    await ask(panel, 'second')
+    await beginTurn($)
+    await stream($, ['I look first.'])
+    await compact($)
+    await answer($, 'It is two.')
+    await beginTurn($, { text: '<task-notification>' })
+    await answer($, 'The command has ended.')
+
+    // Act
+    await clearAndResume(engine, panel, [SUMMARY, { role: 'assistant', content: [said('It is two.')] }, NOTICE, { role: 'assistant', content: [said('The command has ended.')] }])
+
+    // Assert
+    expect(await chatOf(panel)).toEqual(['first', 'Worked for 0s', 'One.', 'Copy', 'second', 'Worked for 0s', 'I look first.\n\nIt is two.', 'Copy', 'The command has ended.', 'Copy'])
+  })
+
+  test('still shows them after a second /clear and /resume', async ($, on) => {
+    // Arrange
+    const engine = chatWorld($, on)
+    const panel = await openChat($)
+    await askAndAnswer($, panel, 'first', 'One.')
+    await compact($)
+
+    // Act
+    await clearAndResume(engine, panel, [SUMMARY])
+    await clearAndResume(engine, panel, [SUMMARY])
+
+    // Assert
+    expect(await chatOf(panel)).toEqual(['first', 'Worked for 0s', 'One.', 'Copy'])
+  })
+
+  test('shows the answer that Retry brought when the question itself is no longer in the record', async ($, on) => {
+    // Arrange: a compaction before the request that Retry sends
+    const engine = chatWorld($, on)
+    const panel = await openChat($)
+    await askAndAnswer($, panel, 'first', 'One.')
+    await ask(panel, 'second')
+    await beginTurn($)
+    await endTurn($, 'error')
+    await panel.press({ key: 'retry-1' })
+    await beginTurn($)
+    await compact($)
+    await answer($, 'Two.')
+
+    // Act
+    await clearAndResume(engine, panel, [SUMMARY, { role: 'assistant', content: [said('One.')] }, { role: 'user', content: [coordinator('Answer my last question.')] }, { role: 'assistant', content: [said('Two.')] }])
+
+    // Assert
+    expect(await chatOf(panel)).toEqual(['first', 'Worked for 0s', 'One.', 'Copy', 'second', 'Worked for 0s', 'Two.', 'Copy'])
+  })
+
+  test('tells a Retry of a question that is no longer in the record from one of a text without a question', async ($, on) => {
+    // Arrange: first was answered before the compaction; a command that ended brought the turn after it
+    const answered = { kind: 'answered', at: 1000 }
+    const first = { question: 'first', askedAt: 0, end: answered, answer: 'One.' }
+    const ended = { question: null, askedAt: 0, end: answered }
+    const assistant = (text: string): RecordedMessage => ({ role: 'assistant', content: [said(text)] })
+    const coordinated = (text: string): RecordedMessage => ({ role: 'user', content: [coordinator(text)] })
+    const RETRY = coordinated('Answer my last question.')
+
+    // Act
+    const ofTheQuestion = readTurns([SUMMARY, NOTICE, assistant('The command has ended.'), RETRY, assistant('Two.')] as never, [first, ended, { question: 'second', askedAt: 0, end: answered }] as never)
+    const ofTheText = readTurns([SUMMARY, NOTICE, RETRY, assistant('The command has ended.'), coordinated('second'), assistant('Two.')] as never, [first, ended, { question: 'second', askedAt: 0, end: answered }] as never)
+    const whileAnotherIsAsked = readTurns([...opening('first'), RETRY, assistant('One.')] as never, [{ question: 'first', askedAt: 0, end: answered }, { question: 'second', askedAt: 0, end: { kind: 'running', isStopping: false, isAsked: false } }] as never)
+
+    // Assert
+    expect(ofTheQuestion.map(({ answer: text }) => text)).toEqual(['One.', 'The command has ended.', 'Two.'])
+    expect(ofTheText.map(({ answer: text }) => text)).toEqual(['One.', 'The command has ended.', 'Two.'])
+    expect(whileAnotherIsAsked.map(({ answer: text }) => text)).toEqual(['One.', ''])
+  })
+
+  for (const [name, options] of [
+    ['was only prepared', { trigger: 'precompute' }],
+    ['was refused', { isRefused: true }],
+  ] as const) {
+    test(`keeps no answer when the compaction ${name}, since the record has them all`, async ($, on) => {
+      // Arrange
+      const engine = chatWorld($, on)
+      const panel = await openChat($)
+      await askAndAnswer($, panel, 'first', 'One.')
+
+      // Act
+      await compact($, options)
+      await engine.clock.advance(1000)
+
+      // Assert
+      expect(JSON.stringify(engine.store.get('session:session-a'))).not.toContain('One.')
+    })
+  }
+
+  test('keeps 1 MiB of answers in all, and lets the oldest go: each would fit, the three do not', async ($, on) => {
+    // Arrange
+    const engine = chatWorld($, on)
+    const panel = await openChat($)
+    await askAndAnswer($, panel, 'first', `One. ${'あ'.repeat(150 * 1024)}`)
+    await engine.clock.advance(1000)
+    await askAndAnswer($, panel, 'second', `Two. ${'あ'.repeat(150 * 1024)}`)
+    await engine.clock.advance(1000)
+    await askAndAnswer($, panel, 'third', `Three. ${'あ'.repeat(150 * 1024)}`)
+
+    // Act
+    await compact($)
+    await engine.clock.advance(1000)
+
+    // Assert
+    const { chats } = engine.store.get('session:session-a') as { chats: Record<string, { turns: { question: string; answer?: string }[] }> }
+    expect(chats['tab-1']?.turns.map(({ question, answer: kept }) => `${question}: ${kept?.slice(0, 6)}`)).toEqual(['first: ', 'second: Two. あ', 'third: Three.'])
+  })
+
+  test('shows a question without its answer when what the store holds for the answer is no text', async ($, on) => {
+    // Act
+    const { panel } = await comeBack($, on, [{ question: 'first', askedAt: 1000, end: { kind: 'answered', at: 9000 }, answer: 7 }], [SUMMARY])
+
+    // Assert
+    expect(await chatOf(panel)).toEqual(['first', 'Worked for 8s'])
   })
 })
 

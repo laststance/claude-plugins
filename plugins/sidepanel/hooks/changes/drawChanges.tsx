@@ -14,6 +14,7 @@ import { drawWords } from './draw/drawWords'
 import { fitWidth } from './fitWidth'
 import { findMissing, getLists } from './folderState'
 import type { ListFailure, ListId } from './folderState'
+import { isReadingOwed, scheduleReading } from './git/reading'
 import { giveFilterField } from './giveFilterField'
 import { isCovered } from './isCovered'
 import { layoutScope } from './layout/layoutScope'
@@ -82,6 +83,7 @@ export async function drawChanges($: EngineInterface, elements: Elements['termin
   // After a reload of the mod nobody knows whether the filter field is a new one
   if (getPlace() === null) afterDrawing($, () => giveFilterField($))
   setPlace({ bodyTop, bodyRows, treeRows, coverRows: isTreeOver ? treeRows + COVER_FRAME : 0, menu })
+  if (isReadingOwed()) scheduleReading($)
   if (hasHeldDiff() && !isCovered(view)) afterDrawing($, () => adoptHeldDiff($))
   const bars = findUnsearched(rows.slice(Math.max(0, top - bodyRows), top + 2 * bodyRows), reading.memories)
   if (bars.length > 0) afterDrawing($, () => locateContexts($, bars))

@@ -1,6 +1,7 @@
 import type { EngineInterface, On } from 'claude-code'
 
 import { PANE_ID } from '../panel/constants'
+import { isPaneShown } from '../panel/isPaneShown'
 import { getPanel } from '../panel/panelState'
 import { registerGit } from './git/registerGit'
 import { isCovered } from './isCovered'
@@ -33,7 +34,7 @@ export function registerChanges(on: On): void {
     const isOurs = e.requestId === PANE_ID || e.component === 'Prompt'
     if (!isOurs || !(await isChangesShown($)) || !isCovered(await getView($))) return next(e)
     // The tab of another pane can stand before the panel. Asked last, since nearly every Esc ends above
-    if (!(await $.ui.panes()).some(pane => pane.id === PANE_ID && pane.isShown)) return next(e)
+    if (!(await isPaneShown($))) return next(e)
     // This Esc closes what lies over the diff; the next one does what it does without the panel
     await changeView($, view => ({ ...view, menu: null, isTreeOver: false }))
     return {}

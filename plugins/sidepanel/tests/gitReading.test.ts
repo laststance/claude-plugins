@@ -80,6 +80,8 @@ async function openPanel($: Engine, on: On) {
   const clock = mock.clock(on)
   const repository = smallRepository('/repo')
   const commands: string[] = []
+  /** Where the panel stands: whether the tab of another plugin's pane covers it, and how often something in it has changed. */
+  const seat = { isOpen: false, isCovered: false, changes: 0 }
   mock.store(on)
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.surfaces', () => ({ value: ['terminal'] }))
@@ -89,7 +91,15 @@ async function openPanel($: Engine, on: On) {
   on('command.run', () => ({ text: 'moved' }))
   on('tool.call', () => ({ result: 'done' }) as never)
   on('turn.complete', (_, e) => ({ text: e.answer }))
-  on('ui.open', () => ({ value: { isPlaced: true } }) as never)
+  on('ui.open', () => {
+    seat.isOpen = true
+    return { value: { isPlaced: true } }
+  })
+  on('ui.panes', () => ({ value: seat.isOpen ? [{ id: 'sidepanel', title: 'Side panel', isShown: !seat.isCovered, isFocused: false, isPlaced: true }] : [] }))
+  on('state.set', { plugin: 'sidepanel' }, (_, e, next) => {
+    seat.changes += 1
+    return next(e)
+  })
   on('process.run', async (_, { argv }) => {
     commands.push(argv.join(' '))
     return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false, ...(await answer(repository, argv)) } }
@@ -105,7 +115,7 @@ async function openPanel($: Engine, on: On) {
   } as never)
   await panel.press({ key: 'open-changes' })
   await clock.advance(300)
-  return { clock, panel, repository, commands, lists: () => commands.filter(command => command.includes('--raw')).length }
+  return { clock, panel, repository, commands, seat, lists: () => commands.filter(command => command.includes('--raw')).length }
 }
 
 describe('what Changes shows while it reads', () => {
@@ -190,6 +200,30 @@ describe('what Changes shows while it reads', () => {
     refreshDiff($)
     await advance(300)
     expect(shown()).toBe('staged: staged.ts hunks')
+  })
+
+  test('a refresh that failed while a menu lay over the diff still says why when the rows that waited under the menu show', async ($, on) => {
+    // Arrange: the first edit gives a second line, which waits under the menu, and Git fails at the second edit
+    const { clock, panel, repository } = await openPanel($, on)
+    const edit = async () => {
+      await $.tool.call({ tool: 'Bash', command: 'make' } as never)
+      await clock.advance(300)
+    }
+    await panel.press({ key: 'scope menu' })
+    repository.added = 2
+    await edit()
+    repository.error = 'fatal: index file corrupt'
+    await edit()
+
+    // Act
+    await panel.press({ key: 'scope menu' })
+    await clock.advance(100)
+    await panel.redraw()
+
+    // Assert
+    const texts = (await panel.findAll({ type: 'Text' })).map(({ text }) => text)
+    expect(texts).toContain('+2')
+    expect(texts).toContain('Could not refresh: fatal: index file corrupt')
   })
 
   test('without Git on the computer the words name it', async () => {
@@ -549,6 +583,36 @@ describe('when Changes reads', () => {
     // Assert
     expect(whileHidden).toBe(before)
     expect(lists()).toBe(2)
+  })
+
+  test('nothing is read while the pane of another plugin covers the panel, not by gh on a new branch either, and the panel that comes back reads once', async ($, on) => {
+    // Arrange
+    const { clock, panel, lists, commands, repository, seat } = await openPanel($, on)
+    const before = commands.length
+    const changesBefore = seat.changes
+
+    // Act
+    seat.isCovered = true
+    repository.branch = 'feature'
+    for (let call = 0; call < 3; call += 1) {
+      await $.tool.call({ tool: 'Edit', file_path: '/repo/a.ts', old_string: 'a', new_string: 'b' } as never)
+      await clock.advance(1_000)
+      // A drawing under the other pane, should one come, starts nothing
+      await panel.redraw()
+      await clock.advance(1_000)
+    }
+    const whileCovered = commands.length
+    const changesWhileCovered = seat.changes - changesBefore
+    seat.isCovered = false
+    await panel.redraw()
+    await clock.advance(1_000)
+
+    // Assert
+    expect(whileCovered).toBe(before)
+    // Claude Code draws a pane that comes back only when something it shows has changed
+    expect(changesWhileCovered).toBe(1)
+    expect(lists()).toBe(2)
+    expect(commands.filter(command => command.startsWith('gh'))).toHaveLength(2)
   })
 })
 

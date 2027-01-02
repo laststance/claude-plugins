@@ -74,10 +74,10 @@ async function pickTool($: EngineInterface, id: string, tool: ToolId): Promise<v
   if (tool === 'side-chat') await focusField($, id)
 }
 
-/** Closes a tab; its tool lets go of what it holds first. The last one takes the panel with it. */
+/** Closes a tab; its tool lets go of what it holds first, or keeps the tab when it cannot. The last one takes the panel with it. */
 async function closeTab($: EngineInterface, id: string): Promise<void> {
   const { tabs } = await getPanel($)
-  if (tabs.find(tab => tab.id === id)?.tool === 'side-chat') await closeSideChat($, id)
+  if (tabs.find(tab => tab.id === id)?.tool === 'side-chat' && !(await closeSideChat($, id))) return
   await applyMove($, { kind: 'close', id })
   if ((await getPanel($)).tabs.length > 0) return
   await $.ui.close({ id: PANE_ID })

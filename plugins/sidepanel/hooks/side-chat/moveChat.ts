@@ -20,6 +20,8 @@ export type ChatEvent =
   /** Claude Code says why a request failed, a moment before or after the `ended` with `error`. */
   | { kind: 'failed'; reason: string; answer: string; at: number }
   | { kind: 'ended'; reason: TurnCompleteReason; explanation: string | null; answer: string; at: number }
+  /** Claude Code put a summary in the place of the side agent's conversation. `isAnswerBegun`: a request of the turn that runs had gone out. */
+  | { kind: 'compacted'; isAnswerBegun: boolean }
   | { kind: 'stop' }
   /** Claude Code did not stop the side agent, which works on. */
   | { kind: 'stop refused' }
@@ -28,6 +30,8 @@ export type ChatEvent =
   /** `×` on a queued question; `index` is where it stood when it was drawn. */
   | { kind: 'unqueue'; index: number; question: string }
   | { kind: 'retry'; at: number }
+  /** `×` on the tab: what runs is about to be stopped, and its end must send no question that waits. */
+  | { kind: 'closing' }
   /** Another conversation takes the place of this one, or the plugin is turned off: nobody hears the end of an answer. */
   | { kind: 'session ended'; answer: string; at: number }
 
@@ -83,6 +87,11 @@ export function moveChat(chat: Chat, event: ChatEvent): Moved {
     }
     case 'ended':
       return end(chat, event)
+    case 'compacted': {
+      // The question of a turn that is about to send its first request stands after the summary, and so will its answer
+      const isAfter = (turn: ChatTurn) => turn === last && turn.end.kind === 'running' && !event.isAnswerBegun
+      return { chat: { ...chat, turns: chat.turns.map(turn => (isAfter(turn) ? turn : { ...turn, isCompacted: true })) }, call: null }
+    }
     case 'stop':
       if (last?.end.kind !== 'running' || last.end.isStopping) return stay
       return {
@@ -109,9 +118,10 @@ export function moveChat(chat: Chat, event: ChatEvent): Moved {
       const turns = [...chat.turns.filter(turn => turn !== failed), newTurn(question, event.at, failed.end.isAsked)]
       return send({ ...chat, turns }, failed.end.isAsked ? RETRY_TEXT : (question ?? RETRY_TEXT))
     }
+    case 'closing':
+      return chat.queue.length === 0 ? stay : { chat: emptyQueue(chat), call: null }
     case 'session ended': {
-      const draft = takeBack(chat.queue, chat.draft)
-      const emptied = { ...chat, queue: [], draft, field: draft }
+      const emptied = emptyQueue(chat)
       if (last?.end.kind !== 'running') return { chat: emptied, call: null }
       return endTurn(emptied, { ...last, answer: event.answer }, { kind: 'stopped', at: event.at })
     }
@@ -132,6 +142,12 @@ export function turnToRetry({ turns }: Pick<Chat, 'turns'>): number {
   return turns[at]?.end.kind === 'failed' ? at : -1
 }
 
+/** Puts the questions that wait back into the field, over what was typed since. */
+function emptyQueue(chat: Chat): Chat {
+  const draft = takeBack(chat.queue, chat.draft)
+  return { ...chat, queue: [], draft, field: draft }
+}
+
 /** A turn that has just begun. */
 const newTurn = (question: string | null, askedAt: number, isAsked = false): ChatTurn => ({
   question,
@@ -139,6 +155,7 @@ const newTurn = (question: string | null, askedAt: number, isAsked = false): Cha
   steps: [],
   areStepsShown: false,
   answer: '',
+  isCompacted: false,
   end: { kind: 'running', isStopping: false, isAsked },
 })
 

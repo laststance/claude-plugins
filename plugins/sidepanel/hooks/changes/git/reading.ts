@@ -1,10 +1,11 @@
 import type { EngineInterface, Timer } from 'claude-code'
 
 import type { ChangesView } from '../../../types'
+import { isPaneShown } from '../../panel/isPaneShown'
 import { adoptDiff } from '../adoptDiff'
 import { getReading } from '../diffState'
 import type { DiffStatus } from '../types'
-import { getView } from '../viewState'
+import { changeView, getView } from '../viewState'
 import { findTop } from './findTop'
 import { forgetPullRequest, readPullRequest } from './pullRequest'
 import { readDiff } from './readDiff'
@@ -24,6 +25,8 @@ let timer: Timer | null = null
 let running: Question | null = null
 /** Whether something happened during a reading, which the reading may have missed. */
 let isAskedAgain = false
+/** Whether a reading was due while the pane of another plugin covered the panel. The drawing that comes with the panel starts it. */
+let isOwed = false
 /** What the status in memory answers; `null` before the first answer. */
 let answered: Question | null = null
 
@@ -39,6 +42,8 @@ export function noteShown(isNowShown: boolean): boolean {
   if (!isShown) {
     timer?.cancel()
     timer = null
+    // It is read anyway when it shows again
+    isOwed = false
   }
   return isOpened
 }
@@ -63,7 +68,16 @@ export async function isAnswered($: EngineInterface): Promise<boolean> {
  * @returns False once nothing is asked for that the newest reading did not see.
  */
 export function isReadingDue(): boolean {
-  return timer !== null || isAskedAgain
+  return timer !== null || isAskedAgain || isOwed
+}
+
+/**
+ * Tells whether a reading was left out because nobody saw the panel, and none is due yet; the drawing of Changes asks.
+ *
+ * @returns True from then until {@link scheduleReading}, and again when the panel is still covered 300 ms later.
+ */
+export function isReadingOwed(): boolean {
+  return isOwed && timer === null
 }
 
 /**
@@ -82,6 +96,8 @@ export function scheduleReading($: EngineInterface): void {
 
 /** Runs one reading at a time. Another question does not wait for the answer to the old one, which ends at its next step. */
 async function startReading($: EngineInterface): Promise<void> {
+  if (!(await isPaneShown($))) return await oweReading($)
+  isOwed = false
   const question = await askNow($)
   if (isSame(running, question)) {
     isAskedAgain = true
@@ -98,6 +114,14 @@ async function startReading($: EngineInterface): Promise<void> {
       if (isAskedAgain) scheduleReading($)
     }
   }
+}
+
+/** Leaves a reading to the next drawing. Claude Code does not draw a pane that is covered, and one that comes back only when something in it changed. */
+async function oweReading($: EngineInterface): Promise<void> {
+  // One change is enough, and a drawing under the other pane starts no circle
+  if (isOwed) return
+  isOwed = true
+  await changeView($, view => ({ ...view, revision: view.revision + 1 }))
 }
 
 /** Reads and shows what Git tells. */
