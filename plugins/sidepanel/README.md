@@ -47,7 +47,7 @@ Claude Code gives a panel at most 45% of the terminal's width. Drag its border t
 - `⟳` reads again, `◧` switches between unified and split, `≡` collapses all files, `▥` shows and hides the file tree.
 - `Open PR` opens the branch's pull request in your browser. It needs the [GitHub CLI](https://cli.github.com).
 
-Changes only reads: no commit, no staging, no `git fetch`. In a partial clone Git itself downloads the contents of files it needs for the diff, as it does for every `git diff`. Edits made outside Claude Code show after `⟳`.
+Changes only reads: no commit, no staging, no `git fetch`. It reads from a copy of the Git index in a temporary folder, so it does not lock yours, and deletes the copy right after. In a partial clone Git itself downloads the contents of files it needs for the diff, as it does for every `git diff`. Edits made outside Claude Code show after `⟳`.
 
 For `Last turn` the mod records your files at the start of each turn, and again at its end when a tool may have changed something. It copies changed files that are not staged and untracked files, but none that Git ignores, into a temporary folder that only you can read. The next turn, `/clear` and leaving Claude Code delete it. If Claude Code is killed, the system deletes it with its other temporary files. Your repository stays as it is.
 
