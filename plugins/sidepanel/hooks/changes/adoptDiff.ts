@@ -81,7 +81,7 @@ export function hasHeldDiff(): boolean {
 }
 
 /** Whether two readings compare the same things; else what was opened in one means nothing in the other. */
-const isSameComparison = (left: Diff, right: Diff) => left.scope === right.scope && left.base === right.base
+const isSameComparison = (left: Diff, right: Diff) => left.comparison === right.comparison
 
 /** Whether the first row that shows has code above it that Git has not told yet. */
 async function isMissingAbove($: EngineInterface, next: DiffStatus): Promise<boolean> {

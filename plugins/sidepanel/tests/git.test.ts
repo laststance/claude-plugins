@@ -4,6 +4,7 @@ import type { Scope } from '../types'
 import type { ChangedFile, Diff } from '../hooks/changes/types'
 import { findTop } from '../hooks/changes/git/findTop'
 import { listBases } from '../hooks/changes/git/listBases'
+import { listCommits } from '../hooks/changes/git/listCommits'
 import { listFolder, listKnownFiles } from '../hooks/changes/git/listFiles'
 import { readDiff } from '../hooks/changes/git/readDiff'
 import { RECORDINGS } from './fixtures/gitRecordings'
@@ -11,13 +12,13 @@ import type { Recording } from './fixtures/gitRecordings'
 import { recorded, standIn } from './fixtures/standIn'
 import type { Ran, World } from './fixtures/standIn'
 
-type Asked = { base?: string | null; root?: string; shownLargeFiles?: string[]; markedFile?: string }
+type Asked = { base?: string | null; commit?: string | null; root?: string; shownLargeFiles?: string[]; markedFile?: string }
 
 /** Reads a diff and gives what was known after each step. */
-async function stepsOf(world: World, scope: Scope, { base = null, root, shownLargeFiles = [], markedFile }: Asked = {}): Promise<Diff[]> {
+async function stepsOf(world: World, scope: Scope, { base = null, commit = null, root, shownLargeFiles = [], markedFile }: Asked = {}): Promise<Diff[]> {
   const { $ } = standIn(world, root)
   const steps: Diff[] = []
-  for await (const diff of readDiff($, (await findTop($)) ?? '', { scope, base, shownLargeFiles, markedFile: markedFile ?? null })) steps.push(diff)
+  for await (const diff of readDiff($, (await findTop($)) ?? '', { scope, base, commit, shownLargeFiles, markedFile: markedFile ?? null })) steps.push(diff)
   return steps
 }
 
@@ -169,9 +170,145 @@ describe('the files of each entry of the menu', () => {
     const kinds = new Set(commands.map(command => command.replace(/^git (-c \S+ )*/, '').split(' ')[0]))
 
     // Assert
-    expect([...kinds].sort()).toEqual(['diff', 'for-each-ref', 'grep', 'ls-files', 'merge-base', 'rev-parse', 'show', 'symbolic-ref'])
+    expect([...kinds].sort()).toEqual(['diff', 'for-each-ref', 'grep', 'hash-object', 'log', 'ls-files', 'merge-base', 'rev-parse', 'show', 'symbolic-ref'])
     // With a second name this one would move a branch
     expect(commands.filter(command => command.startsWith('git symbolic-ref')).every(command => command === 'git symbolic-ref --quiet --short HEAD')).toBe(true)
+    // With `-w` this one would write
+    expect(commands.filter(command => command.startsWith('git hash-object')).every(command => command === 'git hash-object -t tree /dev/null')).toBe(true)
+  })
+})
+
+describe('Commit', () => {
+  /** The commits of the recording, by their subjects. */
+  const COMMITS = {
+    nothing: 'f55d01de35fcc9121076543675b39bbd19b2b238',
+    merge: '7c90efb6d6cd385589c90ab1a98969c440feb48f',
+    every: '5e74178581eaf737720c6c4b6ce0aabe1bf178ee',
+    base: 'c4cdabffb63e8dc4feb93ffac757e002a4a32893',
+    gone: '0123456789012345678901234567890123456789',
+  }
+
+  test('a picked commit shows what it changed against its parent, and neither edits made since nor untracked files', async () => {
+    // Act
+    const diff = await diffOf(recorded('commits'), 'commit', { commit: COMMITS.every })
+
+    // Assert
+    expect([diff.scope, diff.commit?.name, diff.base, diff.moreUntracked]).toEqual(['commit', '5e74178 Every "kind" of\tchange 設定', null, 0])
+    expect(namesOf(diff)).toEqual([
+      'M :a "b"\t\\\u0001\u007f.txt +1 -0',
+      'M app/[id]/page.tsx +1 -0',
+      'M app/i/page.tsx +1 -0',
+      'M becomes-link.txt +1 -2',
+      'M blank.txt +1 -1',
+      'M dashes.sql +0 -1',
+      'D deleted.txt +0 -1',
+      'A docs/が.md +1 -0',
+      'M docs/仕様 書.md +1 -0',
+      'R edited-before.txt → edited.txt +1 -1',
+      'A empty.ts +0 -0',
+      'M image.png +0 -0',
+      'M library +1 -1',
+      'M line-ends.txt +1 -1',
+      'M mode.sh +0 -0',
+      'A new.png +0 -0',
+      'A new.ts +2 -0',
+      'M no-newline.txt +1 -1',
+      'A outside +1 -0',
+      'R renamed-before.txt → renamed.txt +0 -0',
+      'A say "hi"\tnow\\.txt +1 -0',
+      'M src/app.ts +1 -1',
+      'A staged.ts +1 -0',
+      'M two-places.txt +2 -2',
+      'M windows.txt +1 -1',
+      'A 日本 語.md +1 -0',
+    ])
+  })
+
+  test('its files have the same rows as in the other entries, with the number of lines they had in the commit', async () => {
+    // Act
+    const diff = await diffOf(recorded('commits'), 'commit', { commit: COMMITS.every })
+
+    // Assert
+    expect(underHeader(diff, 'src/app.ts')).toEqual([
+      '@ 18 18 function main() {',
+      '18 18  17',
+      '19 19  18',
+      '20 20  19',
+      '21 . -20',
+      '. 21 +twenty',
+      '22 22  21',
+      '23 23  22',
+      '24 24  23',
+    ])
+    // On disk the file has one line by now
+    expect(fileIn(diff, 'src/app.ts').lineCount).toBe(32)
+    expect(['deleted.txt', 'image.png', 'mode.sh', 'empty.ts'].map(path => underHeader(diff, path))).toEqual(['none', 'Binary file', 'Mode 100644 → 100755', 'Empty file'])
+  })
+
+  test('the first commit shows all its files as added', async () => {
+    // Act
+    const diff = await diffOf(recorded('commits'), 'commit', { commit: COMMITS.base })
+
+    // Assert
+    expect(diff.commit?.name).toBe('c4cdabf base')
+    expect(new Set(diff.files.map(({ state }) => state))).toEqual(new Set(['A']))
+    expect(underHeader(diff, 'dashes.sql')).toEqual(['@ 0 1', '. 1 +-- a comment', '. 2 +select 1'])
+  })
+
+  test('a merge shows what it brought into the branch', async () => {
+    // Act
+    const diff = await diffOf(recorded('commits'), 'commit', { commit: COMMITS.merge })
+
+    // Assert
+    expect([diff.commit?.name, ...namesOf(diff)]).toEqual(["7c90efb Merge branch 'side' into feature", 'A side.ts +1 -0'])
+  })
+
+  test('without a picked one the newest commit shows, and so it does when Git no longer has the picked one', async () => {
+    // Act
+    const unpicked = await diffOf(recorded('commits'), 'commit')
+    const gone = await diffOf(recorded('commits'), 'commit', { commit: COMMITS.gone })
+
+    // Assert
+    expect([unpicked.commit?.name, unpicked.files]).toEqual(['f55d01d nothing', []])
+    expect(gone).toEqual(unpicked)
+  })
+
+  test('before the first commit there is none', async () => {
+    // Act
+    const diff = await diffOf(recorded('no commit yet'), 'commit')
+
+    // Assert
+    expect([diff.scope, diff.branch, diff.commit, diff.sides, diff.files]).toEqual(['commit', 'main', null, null, []])
+  })
+
+  test('the menu has the commits of the branch, newest first, by their short hash and subject', async () => {
+    // Act
+    const commits = await listCommits(standIn(recorded('commits')).$)
+    const beforeTheFirst = await listCommits(standIn(recorded('no commit yet')).$)
+
+    // Assert
+    expect(commits.map(({ name }) => name)).toEqual([
+      'f55d01d nothing',
+      "7c90efb Merge branch 'side' into feature",
+      '5e74178 Every "kind" of\tchange 設定',
+      'f5d7dae side',
+      'b7fcefc feature',
+      '7db4952 submodule',
+      'c4cdabf base',
+    ])
+    expect(commits[2]?.hash).toBe(COMMITS.every)
+    expect(beforeTheFirst).toEqual([])
+  })
+
+  test("a person's own Git settings, such as log.showSignature, format.pretty and color.ui, change nothing", async () => {
+    // Act
+    const diffs = await Promise.all((['many kinds', 'many kinds, own settings'] as const).map(name => diffOf(recorded(name), 'commit')))
+    const lists = await Promise.all((['many kinds', 'many kinds, own settings'] as const).map(name => listCommits(standIn(recorded(name)).$)))
+
+    // Assert
+    expect(namesOf(diffs[1] as Diff)).toEqual(['A committed.ts +1 -0'])
+    expect(diffs[1]).toEqual(diffs[0] as Diff)
+    expect(lists[1]).toEqual(lists[0] as { hash: string; name: string }[])
   })
 })
 

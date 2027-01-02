@@ -4,7 +4,7 @@ import { getDiffStatus } from '../diffState'
 import type { ChangedFile, Hunk, UnmodifiedLines } from '../types'
 import { cleanLine } from './cleanLine'
 import { findTop } from './findTop'
-import { indexFileArguments } from './gitArguments'
+import { fileArguments } from './gitArguments'
 import { isReadingDue, scheduleReading } from './reading'
 import { runGit } from './runGit'
 
@@ -62,11 +62,12 @@ async function readFile($: EngineInterface, file: ChangedFile, hunks: readonly H
   return null
 }
 
-/** Reads the new side of a file: from the index for `staged`, else from disk. */
+/** Reads the new side of a file from where it stands. */
 async function readText($: EngineInterface, top: string, path: string): Promise<string> {
   const status = getDiffStatus()
-  if (status.kind !== 'ready' || status.diff.scope !== 'staged') return await $.fs.read(`${top}/${path}`)
-  const { stdout, isCut } = await runGit($, top, indexFileArguments(path))
+  const newSide = (status.kind === 'ready' ? status.diff.sides?.newSide : undefined) ?? 'disk'
+  if (newSide === 'disk') return await $.fs.read(`${top}/${path}`)
+  const { stdout, isCut } = await runGit($, top, fileArguments(newSide, path))
   if (isCut) throw new Error('more than 4 MiB')
   return stdout
 }

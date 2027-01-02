@@ -3,6 +3,7 @@ import type { EngineInterface } from 'claude-code'
 import { getLists, markAsked, setLists } from './folderState'
 import type { ListFailure, ListId } from './folderState'
 import { listBases } from './git/listBases'
+import { listCommits } from './git/listCommits'
 import { listFolder, listKnownFiles } from './git/listFiles'
 import { reasonOf } from './git/reasonOf'
 import { changeView } from './viewState'
@@ -44,6 +45,10 @@ async function readList($: EngineInterface, id: ListId, failed: (error: unknown)
   if (id === 'bases') {
     const bases = await listBases($).catch(failed)
     return () => setLists({ bases })
+  }
+  if (id === 'commits') {
+    const commits = await listCommits($).catch(failed)
+    return () => setLists({ commits })
   }
   const folder = id.slice('folder '.length)
   const entries = await listFolder($, folder).catch(failed)

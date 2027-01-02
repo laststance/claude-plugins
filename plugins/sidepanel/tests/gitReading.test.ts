@@ -552,6 +552,52 @@ describe('when Changes reads', () => {
   })
 })
 
+describe('the commit that shows', () => {
+  /** A repository whose commits each change a file named after them; `commits` is its branch, newest first. */
+  function committed(top: string) {
+    const repository = { commits: ['b', 'a'], kept: ['b', 'a'] }
+    const run = (argv: readonly string[]): Ran => {
+      if (argv.includes('--show-toplevel')) return { stdout: `${top}\n` }
+      if (argv.includes('--no-walk=unsorted')) {
+        const asked = [argv.at(-3)?.charAt(0), repository.commits[0]].filter(commit => commit !== undefined && repository.kept.includes(commit))
+        return { stdout: asked.map(commit => `${commit?.repeat(40)}\n${'0'.repeat(40)}\n${commit} subject\n`).join('') }
+      }
+      if (argv.includes('--raw')) return { stdout: `:000000 100644 0 1 A\0${argv.at(-2)?.charAt(0)}.ts\0` + `0\t0\t${argv.at(-2)?.charAt(0)}.ts\0` }
+      return {}
+    }
+    return { repository, world: standIn({ run }, top) }
+  }
+
+  test('is the newest one, also after a new one was made, and a picked one stays until Git no longer has it', async () => {
+    // Arrange
+    const { repository, world } = committed('/commits')
+    const { $, advance } = world
+    await setChangesShown($, false)
+    await changeView($, view => ({ ...view, scope: 'commit' }))
+    await setChangesShown($, true)
+    const readAgain = async () => {
+      refreshDiff($)
+      await advance(300)
+      return shown()
+    }
+
+    // Act
+    const first = await readAgain()
+    Object.assign(repository, { commits: ['c', 'b', 'a'], kept: ['c', 'b', 'a'] })
+    const afterANewOne = await readAgain()
+    await changeView($, view => ({ ...view, commit: 'b'.repeat(40) }))
+    const picked = await readAgain()
+    // An amend took `b` and `c` off the branch
+    Object.assign(repository, { commits: ['d', 'a'], kept: ['d', 'c', 'b', 'a'] })
+    const offTheBranch = await readAgain()
+    repository.kept = ['d', 'a']
+    const gone = await readAgain()
+
+    // Assert
+    expect([first, afterANewOne, picked, offTheBranch, gone]).toEqual(['commit: b.ts note', 'commit: c.ts note', 'commit: b.ts note', 'commit: b.ts note', 'commit: d.ts note'])
+  })
+})
+
 describe('Open PR', () => {
   /** How often `gh` was asked. */
   const asked = (commands: string[]) => commands.filter(command => command === 'gh pr view --json url').length
@@ -766,6 +812,24 @@ describe('opening unmodified lines', () => {
 
     // Assert
     expect([notes.path, lines]).toEqual(['1:notes.txt', { old: 1, new: 1, lines: ['1', '2'] }])
+  })
+
+  test('in Commit they come from the commit, not from the file on disk', async () => {
+    // Arrange: on disk the file has one other line
+    const { $, advance } = standIn(recorded('commits'))
+    await setChangesShown($, false)
+    await changeView($, view => ({ ...view, scope: 'commit', commit: '5e74178581eaf737720c6c4b6ce0aabe1bf178ee' }))
+    await setChangesShown($, true)
+    await advance(300)
+    const status = getDiffStatus()
+    const app = status.kind === 'ready' ? status.diff.files.find(({ path }) => path === 'src/app.ts') : undefined
+    if (app === undefined) throw new Error('not in the diff')
+
+    // Act
+    const lines = await readUnmodified($, app, { from: 1, to: 3 })
+
+    // Assert
+    expect(lines).toEqual({ old: 1, new: 1, lines: ['function main() {', '1', '2'] })
   })
 
   test('a file that changed since gives no lines, and Git is read again', async () => {

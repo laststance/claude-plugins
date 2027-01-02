@@ -26,8 +26,9 @@ registerHooks({
 const { findTop } = await import(`${GIT}/findTop.ts`)
 const { readDiff } = await import(`${GIT}/readDiff.ts`)
 const { listBases } = await import(`${GIT}/listBases.ts`)
+const { listCommits } = await import(`${GIT}/listCommits.ts`)
 const { listFolder, listKnownFiles } = await import(`${GIT}/listFiles.ts`)
-const { indexFileArguments } = await import(`${GIT}/gitArguments.ts`)
+const { fileArguments } = await import(`${GIT}/gitArguments.ts`)
 const { runGit } = await import(`${GIT}/runGit.ts`)
 
 // Neither the person's settings nor the time may reach a recording
@@ -93,9 +94,9 @@ async function record(name, build, read) {
 }
 
 /** Asks for the diff of some entries of the menu, to the end. */
-async function diffs(engine, scopes, base = null) {
+async function diffs(engine, scopes, { base = null, commit = null } = {}) {
   const top = await findTop(engine)
-  for (const scope of scopes) for await (const _ of readDiff(engine, top, { scope, base, shownLargeFiles: [], markedFile: null }));
+  for (const scope of scopes) for await (const _ of readDiff(engine, top, { scope, base, commit, shownLargeFiles: [], markedFile: null }));
 }
 
 const numbers = (from, to) => Array.from({ length: to - from + 1 }, (_, index) => `${from + index}\n`).join('')
@@ -170,10 +171,11 @@ function manyKinds({ top, git, write }) {
 }
 
 await record('many kinds', manyKinds, async engineAt => {
-  await diffs(engineAt(''), ['branch', 'unstaged', 'staged'])
+  await diffs(engineAt(''), ['branch', 'unstaged', 'staged', 'commit'])
   await diffs(engineAt('src'), ['unstaged'])
-  await runGit(engineAt(''), await findTop(engineAt('')), indexFileArguments('staged.ts'))
+  await runGit(engineAt(''), await findTop(engineAt('')), fileArguments('index', 'staged.ts'))
   await listBases(engineAt(''))
+  await listCommits(engineAt(''))
   await listKnownFiles(engineAt(''))
   await listFolder(engineAt(''), '')
   await listFolder(engineAt(''), 'src')
@@ -200,6 +202,9 @@ await record(
       'diff.suppressBlankEmpty': 'true',
       'grep.column': 'true',
       'grep.lineNumber': 'true',
+      'format.pretty': 'fuller',
+      'i18n.logOutputEncoding': 'ISO-8859-1',
+      'log.showSignature': 'true',
       'submodule.recurse': 'true',
     }
     for (const [key, value] of Object.entries(settings)) tools.git('config', key, value)
@@ -207,7 +212,41 @@ await record(
     // The same content with a new date
     tools.write('committed.ts', 'committed\n')
   },
-  async engineAt => diffs(engineAt('src'), ['branch', 'unstaged']),
+  async engineAt => {
+    await diffs(engineAt('src'), ['branch', 'unstaged', 'commit'])
+    await listCommits(engineAt(''))
+  },
+)
+
+await record(
+  'commits',
+  tools => {
+    const { top, git, write } = tools
+    manyKinds(tools)
+    // Git cannot commit a repository that has no commit itself
+    rmSync(join(top, 'nested'), { recursive: true })
+    git('add', '-A')
+    git('commit', '-qm', 'Every "kind" of\tchange 設定\n\nMore words')
+    git('checkout', '-qb', 'side', 'HEAD~1')
+    write('side.ts', 'side\n')
+    git('add', 'side.ts')
+    git('commit', '-qm', 'side')
+    git('checkout', '-q', 'feature')
+    git('merge', '-q', '--no-edit', 'side')
+    git('commit', '-q', '--allow-empty', '-m', 'nothing')
+    // Not in any commit, so no commit shows them
+    write('src/app.ts', 'edited since\n')
+    write('untracked.ts', 'new\n')
+  },
+  async engineAt => {
+    const engine = engineAt('')
+    const top = await findTop(engine)
+    const hashOf = async subject => (await listCommits(engine)).find(({ name }) => name.includes(subject)).hash
+    await diffs(engine, ['commit'])
+    for (const subject of ['Merge', 'Every', 'base']) await diffs(engine, ['commit'], { commit: await hashOf(subject) })
+    await diffs(engine, ['commit'], { commit: '0123456789012345678901234567890123456789' })
+    await runGit(engine, top, fileArguments({ tree: await hashOf('Every') }, 'src/app.ts'))
+  },
 )
 
 await record(
@@ -240,7 +279,10 @@ await record(
     git('add', '.')
     write('new.ts', 'new\n')
   },
-  async engineAt => diffs(engineAt(''), ['branch', 'staged']),
+  async engineAt => {
+    await diffs(engineAt(''), ['branch', 'staged', 'commit'])
+    await listCommits(engineAt(''))
+  },
 )
 
 await record(
@@ -258,8 +300,8 @@ await record(
     const engine = engineAt('')
     // No remote; then a picked base that is there, and one that is gone
     await diffs(engine, ['branch'])
-    await diffs(engine, ['branch'], 'feature')
-    await diffs(engine, ['branch'], 'gone')
+    await diffs(engine, ['branch'], { base: 'feature' })
+    await diffs(engine, ['branch'], { base: 'gone' })
   },
 )
 
@@ -364,7 +406,7 @@ await record(
   },
   async engineAt => {
     await diffs(engineAt(''), ['staged'])
-    await runGit(engineAt(''), await findTop(engineAt('')), indexFileArguments('1:notes.txt'))
+    await runGit(engineAt(''), await findTop(engineAt('')), fileArguments('index', '1:notes.txt'))
   },
 )
 

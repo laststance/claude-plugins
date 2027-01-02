@@ -3,7 +3,7 @@ import type { EngineInterface } from 'claude-code'
 import type { ChangesView } from '../../../types'
 import type { Diff } from '../types'
 import { changedFiles } from './changedFiles'
-import { findBase } from './findBase'
+import { findSides } from './findSides'
 import { BRANCH_ARGUMENTS, HEAD_ARGUMENTS, listArguments, UNMERGED_ARGUMENTS } from './gitArguments'
 import { listUntracked } from './listUntracked'
 import { parseList } from './parseList'
@@ -19,39 +19,37 @@ const BATCH_FILES = 200
  *
  * @param $ - The engine interface.
  * @param top - The top folder of the repository.
- * @param view - What the person picked: entry, base, large files to show, and the marked file, which is read first.
+ * @param view - What the person picked: entry, base, commit, large files to show, and the marked file, which is read first.
  * @returns The diff after each step; in the last one no file waits for its patch.
  * @throws When Git fails, with its reason.
  */
 export async function* readDiff(
   $: EngineInterface,
   top: string,
-  view: Pick<ChangesView, 'scope' | 'base' | 'shownLargeFiles' | 'markedFile'>,
+  view: Pick<ChangesView, 'scope' | 'base' | 'commit' | 'shownLargeFiles' | 'markedFile'>,
 ): AsyncGenerator<Diff> {
   const [branchName, head] = await Promise.all([runGit($, top, BRANCH_ARGUMENTS, [0, 1]), runGit($, top, HEAD_ARGUMENTS, [0, 1])])
   const branch = (branchName.stdout || head.stdout).trim()
-  // Before the first commit there is none the branch could have in common with a base
-  const base = view.scope === 'branch' && head.exitCode === 0 ? await findBase($, top, view.base, branch) : null
-  const isBaseMissing = view.scope === 'branch' && base === null
-  const scope = isBaseMissing ? 'unstaged' : view.scope
-  // `--ours`, so that a file in conflict has a diff like any other
-  const compared = scope === 'staged' ? '--cached' : (base?.commit ?? '--ours')
+  const comparison = await findSides($, top, view, { branch, hasCommit: head.exitCode === 0 })
+  const { scope, sides } = comparison
+  if (sides === null) {
+    yield { ...comparison, branch, files: [], moreUntracked: 0, isUntrackedCut: false }
+    return
+  }
 
   const [list, unmerged, untracked] = await Promise.all([
-    runGit($, top, listArguments(compared)),
+    runGit($, top, listArguments(sides.compared)),
     // Against a commit Git lists a file in conflict as modified
     scope === 'branch' ? listUnmerged($, top) : new Set<string>(),
-    scope === 'staged' ? { files: [], more: 0, isCut: false } : listUntracked($, top),
+    sides.newSide === 'disk' ? listUntracked($, top) : { files: [], more: 0, isCut: false },
   ])
   // The counts come after all the names, so a list that was cut has none
   if (list.isCut) throw new Error('Too many changed files')
   const listed = parseList(list.stdout).map(file => (unmerged.has(file.path) ? { ...file, state: 'U' as const } : file))
 
   let diff: Diff = {
-    scope,
-    isBaseMissing,
+    ...comparison,
     branch,
-    base: base?.name ?? null,
     files: changedFiles(listed, untracked.files, view.shownLargeFiles),
     moreUntracked: untracked.more,
     isUntrackedCut: untracked.isCut,
@@ -63,7 +61,7 @@ export async function* readDiff(
   // The marked file is the one in view
   waiting.sort((left, right) => Number(right.path === view.markedFile) - Number(left.path === view.markedFile))
   while (waiting.length > 0) {
-    const bodies = await readBodies($, top, compared, waiting.splice(0, BATCH_FILES), untrackedByPath)
+    const bodies = await readBodies($, top, sides, waiting.splice(0, BATCH_FILES), untrackedByPath)
     diff = {
       ...diff,
       files: diff.files.flatMap(file => {

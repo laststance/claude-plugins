@@ -16,11 +16,14 @@ export function scopeInput(scope: Scope, diff: Diff | null, changedNow: readonly
   const now = new Set(changedNow)
   // The diff of another entry shows until the new one is there, and it has no base
   const isBaseKnown = diff !== null && scope === 'branch' && (diff.scope === 'branch' || diff.isBaseMissing)
+  const commit = scope === 'commit' ? (diff?.commit ?? null) : null
   const sum = (side: 'added' | 'removed') => diff?.files.reduce((total, file) => total + file[side], 0) ?? 0
   return {
     label: SCOPE_NAMES[scope],
     counts: diff === null ? null : { added: sum('added'), removed: sum('removed') },
-    branches: !isBaseKnown ? null : { branch: visibleName(diff.branch), base: visibleName(diff.base ?? 'No base') },
+    branches: isBaseKnown
+      ? { branch: visibleName(diff.branch), base: visibleName(diff.base ?? 'No base') }
+      : commit && { branch: null, base: visibleName(commit.name) },
     files: diff === null || isWide ? { before: '', name: '', after: '' } : wordsBesideTree(diff, diff.files.filter(file => now.has(file.path))),
     isWide,
   }

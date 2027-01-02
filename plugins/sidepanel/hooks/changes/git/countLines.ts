@@ -1,5 +1,6 @@
 import type { EngineInterface } from 'claude-code'
 
+import type { NewSide } from '../types'
 import { countArguments } from './gitArguments'
 import { runGit } from './runGit'
 
@@ -16,11 +17,12 @@ import { runGit } from './runGit'
 export async function countLines(
   $: EngineInterface,
   top: string,
-  where: '--cached' | '--untracked' | null,
+  where: NewSide | 'untracked',
   paths: readonly string[],
 ): Promise<Map<string, number>> {
   // Without a path Git would count the whole repository
   if (paths.length === 0) return new Map()
   const { stdout } = await runGit($, top, countArguments(where, paths), [0, 1])
-  return new Map(Array.from(stdout.matchAll(/([^\0]+)\0(\d+)\n/g), ([, path = '', count]) => [path, Number(count)]))
+  const beforePath = typeof where === 'string' ? '' : `${where.tree}:`
+  return new Map(Array.from(stdout.matchAll(/([^\0]+)\0(\d+)\n/g), ([, path = '', count]) => [path.slice(beforePath.length), Number(count)]))
 }

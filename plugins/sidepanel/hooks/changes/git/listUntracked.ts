@@ -46,7 +46,7 @@ export async function listUntracked($: EngineInterface, top: string): Promise<{ 
   const counts = await countLines(
     $,
     top,
-    '--untracked',
+    'untracked',
     countable.map(file => file.path),
   )
   return { files: files.map(file => ({ ...file, lineCount: counts.get(file.path) ?? null })), more: names.length - listed.length, isCut }

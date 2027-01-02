@@ -14,7 +14,7 @@ import { reasonOf } from './reasonOf'
 const WAIT_MS = 300
 
 /** What a reading answers. When the person or the session has moved on to another one, its result is thrown away. */
-type Question = Pick<ChangesView, 'scope' | 'base'> & { root: string }
+type Question = Pick<ChangesView, 'scope' | 'base' | 'commit'> & { root: string }
 
 let isShown = false
 /** Starts the next reading; `null` when none is due. */
@@ -141,8 +141,8 @@ async function getShown($: EngineInterface): Promise<DiffStatus> {
 
 /** What the person wants to see now. */
 async function askNow($: EngineInterface): Promise<Question> {
-  const { scope, base } = await getView($)
-  return { root: await $.session.root(), scope, base }
+  const { scope, base, commit } = await getView($)
+  return { root: await $.session.root(), scope, base, commit }
 }
 
 /** Tells whether a reading's result is still wanted. */
@@ -153,5 +153,5 @@ async function isStillAsked($: EngineInterface, question: Question): Promise<boo
 
 /** Compares two questions. */
 function isSame(left: Question | null, right: Question): boolean {
-  return left !== null && left.root === right.root && left.scope === right.scope && left.base === right.base
+  return left !== null && left.root === right.root && left.scope === right.scope && left.base === right.base && left.commit === right.commit
 }

@@ -101,7 +101,7 @@ export type LiveAnswer = {
 export type RunsOn = { model: string; effort: string | null }
 
 /** What Changes compares. */
-export type Scope = 'branch' | 'unstaged' | 'staged'
+export type Scope = 'branch' | 'unstaged' | 'staged' | 'commit'
 
 /** How Changes draws the diff. `auto` follows the width. */
 export type DiffStyle = 'auto' | 'unified' | 'split'
@@ -123,13 +123,15 @@ export type ChangesView = {
   scope: Scope
   /** The base the person picked, such as `origin/main`; `null` for the repository's default. */
   base: string | null
+  /** The full hash of the commit the person picked; `null` for the newest. */
+  commit: string | null
   style: DiffStyle
   /** Whether the tree stands beside the diff, where there is room for both. */
   isTreeShown: boolean
   /** Whether the tree lies over the diff, where there is no room for both. */
   isTreeOver: boolean
   /** Which menu is open. */
-  menu: 'scope' | 'base' | null
+  menu: 'scope' | 'base' | 'commit' | null
   /** The first entry of the open menu that shows. */
   menuTop: number
   /** What filters the tree: the text in the filter field. */

@@ -1,6 +1,6 @@
 import type { Elements, EngineInterface } from 'claude-code'
 
-import type { ChangesView, Scope } from '../../types'
+import type { ChangesView } from '../../types'
 import { afterDrawing } from '../utils/afterDrawing'
 import { adoptHeldDiff, hasHeldDiff } from './adoptDiff'
 import { clampTop } from './clampTop'
@@ -13,7 +13,7 @@ import { drawTree } from './draw/drawTree'
 import { drawWords } from './draw/drawWords'
 import { fitWidth } from './fitWidth'
 import { findMissing, getLists } from './folderState'
-import type { ListId } from './folderState'
+import type { ListFailure, ListId } from './folderState'
 import { giveFilterField } from './giveFilterField'
 import { isCovered } from './isCovered'
 import { layoutScope } from './layout/layoutScope'
@@ -21,6 +21,7 @@ import type { TreeRow } from './layout/layoutTree'
 import { partsOf } from './layout/layoutWidth'
 import { layoutWords, NO_REPOSITORY } from './layout/layoutWords'
 import { scopeInput } from './layout/scopeInput'
+import { SCOPES } from './layout/scopeNames'
 import { visibleName } from './layout/visibleName'
 import { loadLists } from './loadLists'
 import { findUnsearched, locateContexts } from './locateContexts'
@@ -35,9 +36,6 @@ type Room = { columns: number; rows: number }
 
 /** The rows of the tree over the diff that are not files: its border and the filter field. */
 const COVER_FRAME = 3
-
-/** What can be compared, in the order of the menu. */
-const SCOPES: readonly Scope[] = ['branch', 'unstaged', 'staged']
 
 /**
  * Draws the Changes tab; the panel's drawing calls it while that tab shows. It draws the rows that fit and no others, and
@@ -79,7 +77,7 @@ export async function drawChanges($: EngineInterface, elements: Elements['termin
   const input = scopeInput(view.scope, diff, reading.changedNow, isWide)
   const scope = layoutScope(room.columns - margin, input)
   const entries = entriesOf(view, diff)
-  const menu = view.menu === null ? null : placeMenu(entries, room, margin + (view.menu === 'base' ? scope.baseLeft : 0))
+  const menu = view.menu === null ? null : placeMenu(entries, room, margin + (view.menu === 'scope' ? 0 : scope.baseLeft))
 
   // After a reload of the mod nobody knows whether the filter field is a new one
   if (getPlace() === null) afterDrawing($, () => giveFilterField($))
@@ -126,19 +124,29 @@ export async function drawChanges($: EngineInterface, elements: Elements['termin
   )
 }
 
-/** Lists what the open menu offers, or says why there are no branches. */
+/** Lists what the open menu offers, or says why there is nothing to pick. */
 function entriesOf(view: ChangesView, diff: Diff | null): MenuEntry[] {
-  if (view.menu !== 'base') return SCOPES.map(scope => ({ kind: 'scope', scope, isPicked: scope === view.scope }))
-  const { bases } = getLists()
-  if (bases === null) return [{ kind: 'words', text: 'Loading…' }]
-  if ('reason' in bases) return [{ kind: 'words', text: `Could not read the branches: ${visibleName(bases.reason)}` }]
-  if (bases.length === 0) return [{ kind: 'words', text: 'No branches' }]
-  return bases.map(base => ({ kind: 'base', base, isPicked: base === diff?.base }))
+  const { bases, commits } = getLists()
+  switch (view.menu) {
+    case 'base':
+      return choicesOf(bases, 'branches', base => ({ kind: 'base', base, isPicked: base === diff?.base }))
+    case 'commit':
+      return choicesOf(commits, 'commits', commit => ({ kind: 'commit', commit, isPicked: commit.hash === diff?.commit?.hash }))
+    default:
+      return SCOPES.map(scope => ({ kind: 'scope', scope, isPicked: scope === view.scope }))
+  }
+}
+
+/** Makes the entries of a list that Git gives, or the words in their place. */
+function choicesOf<Item>(list: readonly Item[] | ListFailure | null, name: string, choiceOf: (item: Item) => MenuEntry): MenuEntry[] {
+  if (list === null) return [{ kind: 'words', text: 'Loading…' }]
+  if ('reason' in list) return [{ kind: 'words', text: `Could not read the ${name}: ${visibleName(list.reason)}` }]
+  return list.length === 0 ? [{ kind: 'words', text: `No ${name}` }] : list.map(choiceOf)
 }
 
 /** Lists what the drawing has to know beside the diff. Only folders on the screen are read. */
 function shownLists(view: ChangesView, tree: readonly TreeRow[]): ListId[] {
-  const lists: ListId[] = view.menu === 'base' ? ['bases'] : []
+  const lists: ListId[] = view.menu === 'base' ? ['bases'] : view.menu === 'commit' ? ['commits'] : []
   if (!view.isAllOpen || tree.length === 0) return lists
   if (view.filter.trim() !== '') return [...lists, 'known']
   return [...lists, 'folder ', ...tree.flatMap((row): ListId[] => (row.kind === 'folder' && row.section === 'all' && row.isOpen ? [`folder ${row.path}`] : []))]

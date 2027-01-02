@@ -8,7 +8,7 @@ import { goToFile } from '../hooks/changes/goToFile'
 import { loadLists } from '../hooks/changes/loadLists'
 import { readChangesView } from '../hooks/changes/readChangesView'
 import { scrollChanges } from '../hooks/changes/scrollChanges'
-import type { ChangedFile, Diff, DiffStatus } from '../hooks/changes/types'
+import type { ChangedFile, Commit, Diff, DiffStatus } from '../hooks/changes/types'
 import { changeView, FIRST_VIEW } from '../hooks/changes/viewState'
 import { viewToKeep } from '../hooks/changes/viewToKeep'
 import type { ChangesView } from '../types'
@@ -41,6 +41,10 @@ const SPEC_FILES: ChangedFile[] = [
 /** A file of many changed lines, `line 1` and so on. */
 const longFile = (path: string, lines: number): ChangedFile =>
   changed(path, [hunk(0, 1, Array.from({ length: lines }, (_, index) => `+line ${index + 1}`))], { state: 'A', lineCount: lines })
+
+/** Two commits as the menu lists them. */
+const NEWEST: Commit = { hash: '1111111111111111111111111111111111111111', name: '1111111 Read the theme from Ghostty' }
+const OLDER: Commit = { hash: '2222222222222222222222222222222222222222', name: '2222222 Add the menu' }
 
 /** The rows of the code alone. */
 const codeOf = (screen: string[]) => screen.slice(2)
@@ -207,6 +211,8 @@ describe('the words in the place of a diff', () => {
     ['when Git fails on a refresh', ready({ files: [MENU] }, { error: 'index.lock' }), ['Could not refresh: index.lock  [ Retry ]', 'RS src-tauri/src/menu.rs                            +14 -8']],
     ['without changes', ready({}), ['No changes against origin/main']],
     ['without a base', ready({ scope: 'unstaged', isBaseMissing: true, base: null }), ['No base to compare with. Showing Unstaged.', 'No unstaged changes']],
+    ['before the first commit', ready({ scope: 'commit', sides: null, base: null }), ['No commits yet']],
+    ['for a commit that changed nothing', ready({ scope: 'commit', base: null, commit: NEWEST }), ['No changes in this commit']],
     ['for a binary file', noted('Binary file'), ['BI a.bin                                             +0 -0', '     Binary file']],
     ['for an empty file', noted('Empty file'), ['BI a.bin                                             +0 -0', '     Empty file']],
     ['for another file mode', noted('Mode 100644 → 100755'), ['BI a.bin                                             +0 -0', '     Mode 100644 → 100755']],
@@ -300,6 +306,93 @@ describe('the base in the scope row', () => {
       'Branch⌄ +2 -0 origin/main⌄  ⟳ ◧ ≡ ▥ 1 [ Open PR ]',
       'Branch⌄ +2 -0 No base⌄  ⟳ ◧ ≡ ▥ 1 [ Open PR ]',
     ])
+  })
+})
+
+describe('the commit in the scope row', () => {
+  const ofCommit = (commit: Commit) => diffOf([longFile('a.ts', 2)], { scope: 'commit', base: null, commit, comparison: `commit ${commit.hash}` })
+  const listOf = (...commits: Commit[]) => ({ stdout: commits.map(({ hash, name }) => `${hash} ${name}\n`).join('') })
+
+  test('it stands where the base is, and is cut as the base is', async ($, on) => {
+    // Arrange
+    const world = changesWorld({ columns: 58, rows: 6 }, { scope: 'commit' })
+    await world.start()
+    await world.read(ofCommit(NEWEST))
+    const ui = await mountChanges($, on, world)
+
+    // Act
+    const narrow = (await ui.screen())[0]
+    world.room.columns = 120
+    const wide = (await ui.screen())[0]?.replace(/ {4,}/, '    ')
+
+    // Assert
+    expect(narrow).toBe('Commit⌄ +2 -0 1111111 Read the theme fr…⌄ ⟳ ◧ ≡ ▥ 1 [ PR ]')
+    expect(wide).toBe(' Commit ⌄ +2 -0   1111111 Read the theme from Ghostty ⌄    [ Open PR ]')
+  })
+
+  test('a press lists the commits with a check mark at the one that shows, and another press picks one', async ($, on) => {
+    // Arrange
+    const world = changesWorld({ columns: 58, rows: 8 }, { scope: 'commit' })
+    world.answerGit('log', listOf(NEWEST, OLDER))
+    await world.start()
+    await world.read(ofCommit(NEWEST))
+    const ui = await mountChanges($, on, world)
+    await ui.screen()
+
+    // Act
+    await ui.press({ key: 'commit menu' })
+    const menu = (await ui.screen()).slice(1, 5)
+    await ui.press({ key: `pick ${OLDER.name}` })
+
+    // Assert: it begins under the name
+    expect(menu.map(row => row.slice(14, 55))).toEqual([
+      '╭───────────────────────────────────────╮',
+      '│ ✓ 1111111 Read the theme from Ghostty │',
+      '│   2222222 Add the menu                │',
+      '╰───────────────────────────────────────╯',
+    ])
+    expect([world.view().commit, world.view().menu]).toEqual([OLDER.hash, null])
+  })
+
+  test('the menu says why Git could not list the commits, and asks again when it is opened again', async ($, on) => {
+    // Arrange
+    const world = changesWorld({ columns: 58, rows: 12 }, { scope: 'commit' })
+    world.answerGit('log', { exitCode: 128, stdout: '', stderr: 'fatal: bad object HEAD\n' })
+    await world.start()
+    await world.read(ofCommit(NEWEST))
+    const ui = await mountChanges($, on, world)
+    await ui.screen()
+
+    // Act
+    await ui.press({ key: 'commit menu' })
+    await ui.screen()
+    const failed = (await ui.findAll({ type: 'Text' })).map(({ text }) => text)
+    await ui.press({ key: 'commit menu' })
+    world.answerGit('log', listOf(NEWEST, OLDER))
+    await ui.press({ key: 'commit menu' })
+    await ui.screen()
+
+    // Assert
+    expect(failed).toContain('Could not read the commits: fatal: bad object HEAD')
+    expect(await ui.find({ key: `pick ${OLDER.name}` })).toBeDefined()
+  })
+
+  test('a subject with an escape code does not cost the drawing', async ($, on) => {
+    // Arrange
+    const world = changesWorld({ columns: 58, rows: 8 }, { scope: 'commit' })
+    const foreign = { hash: NEWEST.hash, name: '1111111 \u001b[31mred\u202e' }
+    world.answerGit('log', listOf(foreign))
+    await world.start()
+    await world.read(ofCommit(foreign))
+    const ui = await mountChanges($, on, world)
+    await ui.screen()
+
+    // Act
+    await ui.press({ key: 'commit menu' })
+    const screen = await ui.screen()
+
+    // Assert
+    expect([screen[0]?.slice(0, 32), screen[2]?.slice(14)]).toEqual(['Commit⌄ +2 -0 1111111 ␛[31mred\ufffd⌄', '│ ✓ 1111111 ␛[31mred\ufffd │'])
   })
 })
 
@@ -1221,6 +1314,14 @@ describe('what was kept of Changes', () => {
     const expected: ChangesView = { ...FIRST_VIEW, style: 'split', closedFolders: ['app'], filter: 'ab', filterField: 'ab' }
     expect(view).toEqual(expected)
     expect(readChangesView('broken')).toEqual(FIRST_VIEW)
+  })
+
+  test('a picked commit comes back, and nothing else that stands in its place, since Git gets it as an argument', () => {
+    // Act
+    const picked = ['1111111111111111111111111111111111111111', '--output=/tmp/x', 'HEAD', 7].map(commit => readChangesView({ scope: 'commit', commit }))
+
+    // Assert
+    expect(picked.map(({ scope, commit }) => `${scope} ${commit}`)).toEqual(['commit 1111111111111111111111111111111111111111', 'commit null', 'commit null', 'commit null'])
   })
 
   test('the row that was read last shows again after a restart', async ($, on) => {

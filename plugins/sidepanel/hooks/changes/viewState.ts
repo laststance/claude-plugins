@@ -8,6 +8,7 @@ import { markChanged } from '../utils/changeMark'
 export const FIRST_VIEW: ChangesView = {
   scope: 'branch',
   base: null,
+  commit: null,
   style: 'auto',
   isTreeShown: true,
   isTreeOver: false,

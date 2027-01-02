@@ -55,9 +55,13 @@ export function changed(path: string, hunks: Hunk[], rest: Partial<ChangedFile> 
 /** Makes a reading of `main` against `origin/main`. */
 export const diffOf = (files: ChangedFile[], rest: Partial<Diff> = {}): Diff => ({
   scope: 'branch',
+  // Another entry and another base are another comparison
+  comparison: `${rest.scope ?? 'branch'} ${rest.base ?? ''}`,
+  sides: { compared: ['0a1b2c3d4e5f60718293a4b5c6d7e8f901234567'], newSide: 'disk' },
   isBaseMissing: false,
   branch: 'main',
   base: 'origin/main',
+  commit: null,
   files,
   moreUntracked: 0,
   isUntrackedCut: false,

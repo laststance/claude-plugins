@@ -1,7 +1,13 @@
-import type { ChangedFile } from '../types'
+import type { ChangedFile, NewSide } from '../types'
 
 /** What the first 50 branches are taken from: a remote's `HEAD` is no branch, and each remote can have one. */
 const MAX_LISTED_REFS = 100
+
+/** How many commits the menu has. */
+const MAX_COMMITS = 50
+
+/** What a person's own settings could change in a list of commits: signatures, colours, another encoding. */
+const LOG = ['log', '--no-show-signature', '--no-color', '--encoding=UTF-8']
 
 /**
  * What a person's own settings could change in a diff: colours, prefixes, context, other programs. Each is set here, so a
@@ -52,6 +58,22 @@ export const BRANCHES_ARGUMENTS = [
   'refs/remotes',
 ]
 
+/** The newest commits of `HEAD`, each as its full hash, a blank, and its name; an empty answer before the first commit. */
+export const COMMITS_ARGUMENTS = [...LOG, '--ignore-missing', `--max-count=${MAX_COMMITS}`, '--format=%H %h %s', 'HEAD', '--']
+
+/** The hash of a tree without files. It writes nothing, and a repository with SHA-256 has another one than most. */
+export const EMPTY_TREE_ARGUMENTS = ['hash-object', '-t', 'tree', '/dev/null']
+
+/**
+ * Asks for one commit: its full hash, its parents and its name, each on a line of its own.
+ *
+ * @param picked - The full hash of the one that is wanted. Git passes over one it does not have, and `HEAD` stands first then.
+ * @returns Git's arguments; an empty answer before the first commit.
+ */
+export function commitArguments(picked: string | null): string[] {
+  return [...LOG, '--ignore-missing', '--no-walk=unsorted', '--format=%H%n%P%n%h %s', ...(picked === null ? [] : [picked]), 'HEAD', '--']
+}
+
 /**
  * Asks which of some refs exist, and what a symbolic one leads to.
  *
@@ -75,43 +97,46 @@ export function mergeBaseArguments(ref: string): string[] {
 /**
  * Asks for the changed files with their counts. Nothing about context lines here: `-U3` would add every patch to the list.
  *
- * @param compared - A commit, `--ours` for the index with the files on disk, `--cached` for `HEAD` with the index.
+ * @param compared - As in `Sides`.
  * @returns Git's arguments.
  */
-export function listArguments(compared: string): string[] {
-  return [...DIFF, '--raw', '--numstat', '-z', compared, '--']
+export function listArguments(compared: readonly string[]): string[] {
+  return [...DIFF, '--raw', '--numstat', '-z', ...compared, '--']
 }
 
 /**
  * Asks for the patches of some of the changed files.
  *
- * @param compared - As in {@link listArguments}.
+ * @param compared - As in `Sides`.
  * @param files - The files. Of a renamed one Git needs both names, or it calls the file new.
  * @returns Git's arguments.
  */
-export function patchArguments(compared: string, files: readonly Pick<ChangedFile, 'path' | 'oldPath'>[]): string[] {
+export function patchArguments(compared: readonly string[], files: readonly Pick<ChangedFile, 'path' | 'oldPath'>[]): string[] {
   const paths = files.flatMap(file => (file.oldPath === null ? [file.path] : [file.oldPath, file.path]))
-  return [...DIFF, '--patch', '-U3', '--inter-hunk-context=0', compared, '--', ...paths]
+  return [...DIFF, '--patch', '-U3', '--inter-hunk-context=0', ...compared, '--', ...paths]
 }
 
 /**
  * Asks how many lines some files have. Files that Git takes for binary, and empty ones, are left out of the answer.
  *
- * @param where - `--cached` for the index, `--untracked` for files on disk Git does not track, `null` for tracked ones on disk.
+ * @param where - Where the files stand; `untracked` for those on disk that Git does not track.
  * @param paths - The files.
- * @returns Git's arguments; exit code 1 when no file has a line.
+ * @returns Git's arguments; exit code 1 when no file has a line. In a commit or tree each name has the hash and a colon before it.
  */
-export function countArguments(where: '--cached' | '--untracked' | null, paths: readonly string[]): string[] {
-  return ['grep', '--no-color', '--no-recurse-submodules', ...(where === null ? [] : [where]), '--count', '-z', '-I', '-e', '', '--', ...paths]
+export function countArguments(where: NewSide | 'untracked', paths: readonly string[]): string[] {
+  const place = where === 'index' ? ['--cached'] : where === 'untracked' ? ['--untracked'] : []
+  const tree = typeof where === 'string' ? [] : [where.tree]
+  return ['grep', '--no-color', '--no-recurse-submodules', ...place, '--count', '-z', '-I', '-e', '', ...tree, '--', ...paths]
 }
 
 /**
- * Asks for a file as it stands in the index.
+ * Asks for a file as Git holds it.
  *
+ * @param where - The index, or a commit or tree.
  * @param path - From the top folder.
  * @returns Git's arguments.
  */
-export function indexFileArguments(path: string): string[] {
+export function fileArguments(where: Exclude<NewSide, 'disk'>, path: string): string[] {
   // Without the 0, which is the index outside a conflict, `1:notes.txt` would be `notes.txt` on one side of a conflict
-  return ['show', '--no-color', '--no-textconv', `:0:${path}`]
+  return ['show', '--no-color', '--no-textconv', `${where === 'index' ? ':0' : where.tree}:${path}`]
 }

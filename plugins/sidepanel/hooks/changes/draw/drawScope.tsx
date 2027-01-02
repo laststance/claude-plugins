@@ -6,7 +6,7 @@ import { cutToCells } from '../../utils/cutToCells'
 import { drawTooltip } from '../../utils/drawTooltip'
 import { changeShown } from '../changeShown'
 import { getReading } from '../diffState'
-import { askForBasesAgain } from '../folderState'
+import { askAgain } from '../folderState'
 import { getPullRequest, openPullRequest } from '../git/pullRequest'
 import { refreshDiff } from '../git/refreshDiff'
 import { giveFilterField } from '../giveFilterField'
@@ -28,8 +28,9 @@ const NEXT_STYLE: Record<DiffStyle, { style: DiffStyle; tip: string }> = {
 const REFRESHING = 'Refreshing…'
 
 /** Opens a menu, or closes the one that is open. */
-async function toggleMenu($: EngineInterface, menu: 'scope' | 'base'): Promise<void> {
-  if (menu === 'base') askForBasesAgain()
+async function toggleMenu($: EngineInterface, menu: NonNullable<ChangesView['menu']>): Promise<void> {
+  if (menu === 'base') askAgain('bases')
+  if (menu === 'commit') askAgain('commits')
   await changeView($, view => ({ ...view, menu: view.menu === menu ? null : menu, menuTop: 0 }))
 }
 
@@ -99,12 +100,13 @@ export async function drawScope($: EngineInterface, elements: Elements['terminal
       </Button>
     </Box>
   )
+  const baseMenu = view.scope === 'commit' ? 'commit' : 'base'
   const branches =
     base === null ? null : (
       <Box marginLeft={isWide ? 3 : 1}>
         {layout.branch === null ? null : <Text color="inactive">{`${layout.branch} → `}</Text>}
         <Box key="base" hover={{ backgroundColor: 'userMessageBackground' }}>
-          <Button key="base menu" plain hover={{ inverse: false }} onPress={() => toggleMenu($, 'base')}>
+          <Button key={`${baseMenu} menu`} plain hover={{ inverse: false }} onPress={() => toggleMenu($, baseMenu)}>
             <Text color={isWordInBase ? 'inactive' : 'text'}>{`${base}${gap}`}</Text>
             <Text color="text">⌄</Text>
           </Button>

@@ -1,6 +1,6 @@
 import type { EngineInterface } from 'claude-code'
 
-import type { ChangedFile, FileBody, Hunk } from '../types'
+import type { ChangedFile, FileBody, Hunk, Sides } from '../types'
 import { addedHunk } from './addedHunk'
 import type { UntrackedFile } from './changedFiles'
 import { countLines } from './countLines'
@@ -26,7 +26,7 @@ type ReadBody = { body: FileBody; lineCount: number | null } | null
  *
  * @param $ - The engine interface.
  * @param top - The top folder of the repository.
- * @param compared - As in {@link patchArguments}.
+ * @param sides - What is compared.
  * @param batch - The files, tracked or not.
  * @param untracked - What is known of the untracked ones, by path.
  * @returns What was read, by path.
@@ -34,17 +34,17 @@ type ReadBody = { body: FileBody; lineCount: number | null } | null
 export async function readBodies(
   $: EngineInterface,
   top: string,
-  compared: string,
+  sides: Sides,
   batch: readonly ChangedFile[],
   untracked: ReadonlyMap<string, UntrackedFile>,
 ): Promise<Map<string, ReadBody>> {
   const tracked = batch.filter(file => !untracked.has(file.path))
   const [patches, counts, texts] = await Promise.all([
-    readPatches($, top, compared, tracked),
+    readPatches($, top, sides.compared, tracked),
     countLines(
       $,
       top,
-      compared === '--cached' ? '--cached' : null,
+      sides.newSide,
       tracked.map(file => file.path),
     ),
     Promise.all(batch.flatMap(file => untracked.get(file.path) ?? []).map(async file => [file.path, await readUntracked($, top, file)] as const)),
@@ -56,7 +56,7 @@ export async function readBodies(
 }
 
 /** Reads the patches of some tracked files. What does not fit into one answer is read again in halves, and what Git pairs otherwise alone. */
-async function readPatches($: EngineInterface, top: string, compared: string, files: readonly ChangedFile[]): Promise<Map<string, FileBody>> {
+async function readPatches($: EngineInterface, top: string, compared: Sides['compared'], files: readonly ChangedFile[]): Promise<Map<string, FileBody>> {
   // Without a path Git would give the whole diff
   if (files.length === 0) return new Map()
   const { stdout, isCut } = await runGit($, top, patchArguments(compared, files))
