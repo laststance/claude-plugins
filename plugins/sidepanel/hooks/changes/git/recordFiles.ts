@@ -46,8 +46,8 @@ export function recordEnvironment({ folder, objects }: Pick<RecordPlace, 'folder
  *
  * @param $ - The engine interface.
  * @param place - Where the record goes.
- * @param earlier - What the turn's first record left out. It is looked up again, or a file that Git ignores by now would seem
- * deleted.
+ * @param earlier - What the records of the turn left out until now. It is looked up again, or a file that Git ignores would seem
+ * deleted: a record takes what it leaves out from its index, and then Git no longer names it.
  * @returns The tree and what it leaves out. A file that may not be read is in neither.
  * @throws When there is too much to record, or Git fails or takes longer than 10 seconds.
  */
@@ -99,9 +99,13 @@ async function findLeftOut($: EngineInterface, top: string, changed: readonly st
     if (kind === 'file' && size > MAX_READ_BYTES) leftOut[path] = { kind, size, mtimeMs }
     else copiedBytes += size
   }
+  const named = new Set(changed)
   await Promise.all(
     paths.filter(isRepository).map(async path => {
-      const found = await $.fs.stat(`${top}/${path}`).catch(() => null)
+      const look = async (place: string) => await $.fs.stat(`${top}/${place}`).catch(() => null)
+      // Git names one that still is a repository. The turn can have deleted its `.git`, and then its files are files of the turn
+      if (!named.has(path) && (await look(`${path}.git`)) === null) return
+      const found = await look(path)
       if (found !== null) leftOut[path.slice(0, -1)] = { kind: 'repository', size: found.size, mtimeMs: found.mtimeMs }
     }),
   )

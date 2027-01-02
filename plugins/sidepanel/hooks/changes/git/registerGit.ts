@@ -2,10 +2,13 @@ import type { EngineInterface, On } from 'claude-code'
 
 import { getView } from '../viewState'
 import { scheduleReading } from './reading'
-import { endTurn, holdForStart, restartTurn, startTurn } from './turnRecord'
+import { endTurn, holdForStart, noteWritten, restartTurn, startTurn } from './turnRecord'
 
-/** Tools that change no file. Any other one may, tools of MCP servers included. */
-const READ_ONLY_TOOLS = new Set(['Read', 'Grep', 'Glob', 'WebFetch', 'WebSearch'])
+/** Tools that change no file. Any other one may, tools of MCP servers included. The panel itself calls `TaskStop`. */
+const READ_ONLY_TOOLS = new Set(['Read', 'Grep', 'Glob', 'WebFetch', 'WebSearch', 'TaskStop'])
+
+/** The tools that take the session to other files in the middle of a turn. */
+const WORKTREE_TOOLS = new Set(['EnterWorktree', 'ExitWorktree'])
 
 /** Whether the prompt that starts the next turn came from Claude Code, because a background task ended. */
 let isFromTask = false
@@ -42,15 +45,16 @@ export function registerGit(on: On): void {
       return await next(e)
     } finally {
       // A call that failed can have written before it did
+      noteWritten()
       scheduleReading($)
-      // The worktree tools take the session to other files in the middle of a turn
-      if ((await $.session.root()) !== root) void readAfter($, restartTurn($))
+      // Any other call can have run while one of these two moved the session
+      if (WORKTREE_TOOLS.has(e.tool) && (await $.session.root()) !== root) void readAfter($, restartTurn($))
     }
   })
 
   on('turn.complete', async ($, e, next) => {
     // The end of a subagent is not the end of the turn
-    if (e.agentId === undefined) void endTurn($, e.turnId)
+    if (e.agentId === undefined) void readAfter($, endTurn($, e.turnId))
     const completed = await next(e)
     scheduleReading($)
     return completed
@@ -64,8 +68,11 @@ export function registerGit(on: On): void {
   })
 }
 
-/** Empties Last turn on the screen once the new turn has its record. */
+/** Reads Last turn again once a record is there, or could not be had: a new turn empties it, and the end of one can come late. */
 async function readAfter($: EngineInterface, recorded: Promise<void>): Promise<void> {
   await recorded
-  if ((await getView($)).scope === 'last-turn') scheduleReading($)
+  // All reads of one dispatch give the state of one moment, and another entry can have been picked since
+  void $.clock.after(0, async () => {
+    if ((await getView($)).scope === 'last-turn') scheduleReading($)
+  })
 }

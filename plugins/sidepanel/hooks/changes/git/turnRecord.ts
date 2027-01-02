@@ -1,6 +1,6 @@
 import type { EngineInterface, Timer } from 'claude-code'
 
-import type { FilesRecord, Turn } from '../../../types'
+import type { FilesRecord, LeftOut, Turn } from '../../../types'
 import { findTop } from './findTop'
 import { PLACES_ARGUMENTS } from './gitArguments'
 import { reasonOf } from './reasonOf'
@@ -20,18 +20,33 @@ type Start = {
   isLate: boolean
   /** Whether the session ended, and nobody wants it any more. */
   isDropped: boolean
+  /** Where it goes; `null` until that folder is made. */
+  folder: string | null
 }
 
+/** The one of the newest turn, for which its tools wait. */
 let starting: Start | null = null
 
-/** Whether the last record came too late. No tool waits then until one is in time, so a large repository costs 5 seconds once. */
+/** All that are on their way: a turn that was interrupted can still have one before the one of the next turn. */
+const starts = new Set<Start>()
+
+/**
+ * Whether the last record of a start took longer than a tool waits. No tool waits then until one is in time, so a large repository
+ * costs 5 seconds once.
+ */
 let wasLate = false
+
+/** What the records of the turn left out until now, by path. */
+let leftOut: LeftOut = {}
 
 /** The last piece of work on a record. They run one after the other, since each goes on with the index of the one before. */
 let last: Promise<unknown> = Promise.resolve()
 
 /** Whether a tool that may write has run since the last record. After a reload of the mod nobody knows. */
 let mayHaveWritten = true
+
+/** How many tool calls that may write run now. One of a subagent can begin in one turn and write in the next. */
+let writing = 0
 
 /** The turn that runs; `null` between two turns, and after a reload of the mod until the next one. */
 let running: string | null = null
@@ -54,12 +69,13 @@ function inOrder<Result>(work: () => Promise<Result>): Promise<Result> {
 export async function startTurn($: EngineInterface, id: string, isContinued: boolean): Promise<void> {
   running = id
   // A task can have written at any time until its end
-  mayHaveWritten = isContinued
-  const start: Start = { done: Promise.resolve(), isLate: false, isDropped: false }
+  mayHaveWritten = isContinued || writing > 0
+  const start: Start = { done: Promise.resolve(), isLate: false, isDropped: false, folder: null }
   starting = start
+  starts.add(start)
   start.done = inOrder(() => recordStart($, id, isContinued, start)).catch(() => undefined)
   await start.done
-  if (!start.isLate) wasLate = false
+  starts.delete(start)
   if (starting === start) starting = null
 }
 
@@ -70,6 +86,7 @@ async function recordStart($: EngineInterface, id: string, isContinued: boolean,
   // Without Git the reading itself says why there is nothing to see
   const top = await findTop($).catch(() => null)
   const before = await getTurn($)
+  if (start.isDropped) return
   if (isContinued && before !== null && before.top === top) {
     await changeTurn($, turn => (turn?.kind === 'recorded' ? { ...turn, id, end: null } : turn && { ...turn, id }))
     return
@@ -83,26 +100,37 @@ async function recordStart($: EngineInterface, id: string, isContinued: boolean,
 
 /** Takes the first record of a turn, or says why there is none. */
 async function recordFirst($: EngineInterface, id: string, top: string, start: Start): Promise<Turn> {
-  let place: RecordPlace | null = null
+  const startedAt = await $.clock.now()
   try {
-    place = await makePlace($, top)
+    const place = await makePlace($, top, start)
     const files = await recordFiles($, place)
     if (start.isLate) throw new Error(TOOK_TOO_LONG)
+    leftOut = files.leftOut
     return { kind: 'recorded', id, ...place, start: files, end: null }
   } catch (error) {
-    if (place !== null) await removeFolder($, place.folder)
+    if (start.folder !== null) await removeFolder($, start.folder)
     return { kind: 'unrecorded', id, top, reason: reasonOf(error) }
+  } finally {
+    wasLate = start.isLate || (await $.clock.now()) - startedAt > MAX_WAIT_MS
   }
 }
 
+/** Takes another record of a turn, at its end or while it runs. */
+async function recordNow($: EngineInterface, turn: Extract<Turn, { kind: 'recorded' }>): Promise<FilesRecord> {
+  const files = await recordFiles($, turn, { ...turn.start.leftOut, ...leftOut })
+  leftOut = { ...leftOut, ...files.leftOut }
+  return files
+}
+
 /** Makes the folder of a record, with a copy of the repository's index to begin with. */
-async function makePlace($: EngineInterface, top: string): Promise<RecordPlace> {
+async function makePlace($: EngineInterface, top: string, start: Start): Promise<RecordPlace> {
   const { stdout } = await runGit($, top, PLACES_ARGUMENTS)
   const [index = '', objects = ''] = stdout.split('\n')
   // Only this user can read it
   const made = await $.process.run(['mktemp', '-d'])
   if (made.exitCode !== 0) throw new Error(made.stderr.trim() || 'mktemp failed')
   const folder = made.stdout.replace(/\n$/, '')
+  start.folder = folder
   // With its time, by which Git knows the files it has to look into. Before the first `git add` there is no index, and Git makes one
   await $.process.run(['cp', '-p', index, `${folder}/index`])
   return { top, folder, objects }
@@ -110,18 +138,24 @@ async function makePlace($: EngineInterface, top: string): Promise<RecordPlace> 
 
 /**
  * Has a tool call that may write wait until the turn's first record is there, 5 seconds at most, and not at all when the record
- * before came too late. A call that goes on without it leaves the turn without a record.
+ * before came too late. A call that goes on without it leaves the turn without a record. {@link noteWritten} has to follow.
  *
  * @param $ - The engine interface.
  */
 export async function holdForStart($: EngineInterface): Promise<void> {
   mayHaveWritten = true
+  writing += 1
   const start = starting
   if (start === null || start.isLate) return
   let timer: Timer | undefined
   const isInTime = await Promise.race([start.done.then(() => true), new Promise<boolean>(resolve => (timer = $.clock.after(wasLate ? 0 : MAX_WAIT_MS, () => resolve(false))))])
   timer?.cancel()
   if (!isInTime) start.isLate = wasLate = true
+}
+
+/** Notes that a tool call which {@link holdForStart} let go has ended. */
+export function noteWritten(): void {
+  writing -= 1
 }
 
 /**
@@ -142,7 +176,7 @@ export async function restartTurn($: EngineInterface): Promise<void> {
 export async function endTurn($: EngineInterface, id: string): Promise<void> {
   // The next turn can begin before its turn comes
   const isChanged = mayHaveWritten
-  mayHaveWritten = false
+  mayHaveWritten = writing > 0
   running = null
   await inOrder(async () => {
     const turn = await getTurn($)
@@ -150,7 +184,7 @@ export async function endTurn($: EngineInterface, id: string): Promise<void> {
     try {
       // What is kept is of the turn before
       if (turn.kind === 'unrecorded' || turn.id !== id) throw new Error('The start of the turn was not recorded')
-      const end = isChanged ? await recordFiles($, turn, turn.start.leftOut) : (turn.end ?? turn.start)
+      const end = isChanged ? await recordNow($, turn) : (turn.end ?? turn.start)
       await changeTurn($, now => (now?.kind === 'recorded' && now.folder === turn.folder ? { ...now, end } : now))
     } catch (error) {
       await changeTurn($, now => (now?.id === turn.id ? { kind: 'unrecorded', id, top: turn.top, reason: reasonOf(error) } : now))
@@ -174,22 +208,25 @@ export async function readTurn($: EngineInterface, top: string): Promise<(Extrac
     const turn = await getTurn($)
     if (turn === null || turn.top !== top) return null
     if (turn.kind === 'unrecorded') throw new Error(turn.reason)
-    return { ...turn, end: turn.end ?? (isChanged ? await recordFiles($, turn, turn.start.leftOut) : turn.start) }
+    return { ...turn, end: turn.end ?? (isChanged ? await recordNow($, turn) : turn.start) }
   })
 }
 
 /**
- * Forgets the newest turn and deletes its record; the end of the session runs it, and so does turning the plugin off.
+ * Forgets the newest turn and deletes its record, and those that are on their way; the end of the session runs it, and so does
+ * turning the plugin off.
  *
  * @param $ - The engine interface.
  */
 export async function forgetTurn($: EngineInterface): Promise<void> {
-  if (starting !== null) starting.isDropped = true
+  for (const start of starts) start.isDropped = true
+  const folders = [...starts].flatMap(({ folder }) => folder ?? [])
   starting = null
   running = null
   const turn = await getTurn($)
   await changeTurn($, () => null)
-  await removeRecord($, turn)
+  // Claude Code does not wait for a record at its end, so what is there of it goes now
+  await Promise.all([removeRecord($, turn), ...folders.map(folder => removeFolder($, folder))])
 }
 
 /** Deletes the folder of a turn, if it has one. */

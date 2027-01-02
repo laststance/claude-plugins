@@ -37,14 +37,23 @@ async function session(
     files: [] as string[],
     /** What the list of changed files names; the files on disk when left out. */
     listed: null as string[] | null,
+    /** What a folder holds; the changed files when left out. */
+    onDisk: null as string[] | null,
+    /** The folders that are repositories of their own, and those that are none any more. */
+    repositories: new Set<string>(),
+    plainFolders: new Set<string>(),
     /** How large each file is. */
     bytes: 1,
+    /** How long a command runs before it writes its file. */
+    commandMs: 0,
     /** When set, `git add` waits for it. */
     hold: null as Promise<void> | null,
     /** The folders of records that are there. */
     records: new Set<string>(),
     /** What ran, in order. */
     log: [] as string[],
+    /** What each `git add` was told to leave out. */
+    leftOut: [] as string[][],
   }
   let made = 0
   const answer = async (argv: readonly string[]): Promise<Ran> => {
@@ -59,7 +68,10 @@ async function session(
     if (argv.includes('--git-path')) return { stdout: `${repository.top}/.git/index\n${repository.top}/.git/objects\n` }
     if (argv.includes('symbolic-ref')) return { stdout: 'main\n' }
     if (argv.includes('--modified')) return { stdout: (repository.listed ?? repository.files).map(path => `${path}\0`).join('') }
-    if (argv.includes('add')) await repository.hold
+    if (argv.includes('add')) {
+      repository.leftOut.push(argv.filter(argument => argument.startsWith(':(exclude')))
+      await repository.hold
+    }
     // A tree is named after what is in it
     if (argv.includes('write-tree')) {
       repository.log.push('recorded')
@@ -74,7 +86,13 @@ async function session(
   }
   on('session.root', () => ({ value: repository.top }))
   on('process.run', async (_, { argv }) => ({ value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false, ...(await answer(argv)) } }))
-  on('fs.list' as never, (() => ({ value: (repository.listed ?? repository.files).map(name => ({ name, kind: 'file', size: repository.bytes, mtimeMs: 0, isLink: false })) })) as never)
+  on('fs.stat' as never, ((_: unknown, { path }: { path: string }) => {
+    const name = path.replace(`${repository.top}/`, '').replace(/\/(\.git)?$/, '')
+    const isThere = repository.repositories.has(name) || (repository.plainFolders.has(name) && !path.endsWith('.git'))
+    if (!isThere) throw new Error(`nothing at ${path}`)
+    return { value: { kind: 'dir', size: 64, mtimeMs: 0, isLink: false } }
+  }) as never)
+  on('fs.list' as never, (() => ({ value: (repository.onDisk ?? repository.listed ?? repository.files).map(name => ({ name, kind: 'file', size: repository.bytes, mtimeMs: 0, isLink: false })) })) as never)
   // With the version of a key nobody has written, or the kit would refuse the mod's first write over it
   on('state.get' as never, (async (_: unknown, e: { key: string }, next: (e: unknown) => unknown) =>
     e.key === 'turn' && keptTurn !== undefined && !engine.state.has('turn') ? { value: { value: keptTurn, version: 0 } } : next(e)) as never)
@@ -85,9 +103,10 @@ async function session(
     return { turnId: e.turnId }
   })
   on('turn.complete', (_, e) => ({ text: e.answer }))
-  on('tool.call', (_, e) => {
+  on('tool.call', async (_, e) => {
     repository.log.push(`${e.tool} ran`)
     const input = e as { command?: string; name?: string }
+    if (e.tool === 'Bash' && repository.commandMs > 0) await engine.clock.sleep(repository.commandMs)
     if (e.tool === 'Bash' && input.command !== undefined) repository.files = [...repository.files, input.command]
     if (e.tool === 'EnterWorktree') Object.assign(repository, { top: `/work/${input.name}`, files: ['there-before.ts'] })
     return { result: 'done' } as never
@@ -201,6 +220,36 @@ describe('the record of a turn', () => {
     ])
   })
 
+  test('a turn in which no tool waited does not bring the 5 seconds back while the records take that long', async ($, on) => {
+    // Arrange: a turn whose tool waited in vain
+    const { repository, clock, ask, bash, end } = await session($, on)
+    repository.files = ['before.ts']
+    repository.hold = clock.sleep(9_000)
+    await ask('turn-1')
+    const first = bash('first.ts')
+    await clock.advance(9_000)
+    await first
+    await end('turn-1')
+    // One that only reads, and one that a background task started
+    repository.hold = clock.sleep(9_000)
+    await ask('turn-2')
+    await clock.advance(9_000)
+    await end('turn-2')
+    await ask('turn-3', 'task-notification')
+    await end('turn-3')
+    repository.hold = clock.sleep(9_000)
+    repository.log = []
+
+    // Act
+    await ask('turn-4')
+    const writing = bash('fourth.ts')
+    await clock.advance(0)
+    await writing
+
+    // Assert: it ran without a wait
+    expect(repository.log).toEqual(['turn started', 'Bash ran'])
+  })
+
   test('what a command changed while Changes was closed shows when it is opened, and what the person changed since does not', async ($, on) => {
     // Arrange
     const { repository, ask, bash, end, seen } = await session($, on, { isPanelOpen: false })
@@ -215,6 +264,62 @@ describe('the record of a turn', () => {
 
     // Assert
     expect(await seen()).toEqual(['by-claude.ts'])
+  })
+
+  test('the record of the end can take longer than the wait of a reading, and then Last turn shows what the turn changed', async ($, on) => {
+    // Arrange
+    const { repository, clock, ask, bash, end, seen } = await session($, on)
+    await ask('turn-1')
+    await bash('by-claude.ts')
+    await clock.advance(300)
+    repository.hold = clock.sleep(4_000)
+
+    // Act
+    await end('turn-1')
+    await clock.advance(4_000)
+
+    // Assert
+    expect(await seen()).toEqual(['by-claude.ts'])
+  })
+
+  test('when the record of the end fails late, Last turn that shows says why and does not stay on the rows before', async ($, on) => {
+    // Arrange
+    const { repository, clock, ask, bash, end } = await session($, on)
+    await ask('turn-1')
+    await bash('by-claude.ts')
+    const panel = await mountPanel($, { columns: 120 })
+    await clock.advance(300)
+    repository.hold = clock.sleep(10_001).then(() => Promise.reject(new Error('killed')))
+
+    // Act: everything that is due runs, and nothing else asks for a reading
+    await end('turn-1')
+    await clock.advance(10_001)
+    await clock.advance(600)
+    await panel.redraw()
+    const texts = (await panel.findAll({ type: 'Text' })).map(({ text }) => text).join('\n')
+
+    // Assert
+    expect(texts).toContain('Took too long to record the files')
+    expect(texts).not.toContain('Refreshing…')
+  })
+
+  test('a command of a subagent that still runs when the next turn begins counts as written by that turn', async ($, on) => {
+    // Arrange: a long command, which writes at its end
+    const { repository, clock, ask, bash, end, seen } = await session($, on)
+    await ask('turn-1')
+    repository.commandMs = 60_000
+    const writing = bash('by-the-agent.ts', 'agent-1')
+    await clock.settle()
+    await end('turn-1')
+
+    // Act
+    await ask('turn-2')
+    await clock.advance(60_000)
+    await writing
+    await end('turn-2')
+
+    // Assert
+    expect(await seen()).toEqual(['by-the-agent.ts'])
   })
 
   test('while the turn runs Last turn shows what it has changed so far, also by a subagent, whose end does not end the turn', async ($, on) => {
@@ -305,6 +410,46 @@ describe('the record of a turn', () => {
     expect([...repository.records]).toEqual(['/records/2'])
   })
 
+  test('a command that ran while a tool took the session to another worktree does not begin the record anew at its end', async ($, on) => {
+    // Arrange: a subagent runs a long command in the first worktree
+    const { repository, clock, ask, bash, end, seen } = await session($, on)
+    await ask('turn-1')
+    await clock.settle()
+    repository.commandMs = 60_000
+    const long = bash('by-the-agent.ts', 'agent-1')
+    await clock.settle()
+    repository.commandMs = 0
+    await $.tool.call({ tool: 'EnterWorktree', name: 'other' } as never)
+    await bash('in-the-other.ts')
+
+    // Act
+    await clock.advance(60_000)
+    await long
+    await end('turn-1')
+
+    // Assert
+    expect(await seen()).toEqual(['by-the-agent.ts', 'in-the-other.ts'])
+  })
+
+  test('stopping a side chat does not wait for the record, and the turn keeps it', async ($, on) => {
+    // Arrange
+    const { repository, clock, ask, bash, end, seen } = await session($, on)
+    repository.files = ['before.ts']
+    repository.hold = clock.sleep(6_000)
+    await ask('turn-1')
+
+    // Act
+    await $.tool.call({ tool: 'TaskStop', task_id: 'agent-1' } as never)
+    const ranAtOnce = [...repository.log]
+    await clock.advance(6_000)
+    await bash('by-claude.ts')
+    await end('turn-1')
+
+    // Assert
+    expect(ranAtOnce).toEqual(['turn started', 'TaskStop ran'])
+    expect(await seen()).toEqual(['by-claude.ts'])
+  })
+
   test('before the first turn, and after a move to another repository between two turns, there is none', async ($, on) => {
     // Arrange
     const { repository, ask, bash, end, seen } = await session($, on)
@@ -352,6 +497,28 @@ describe('the record of a turn', () => {
 
     // Assert
     expect([[...repository.records], state.get('turn')]).toEqual([[], null])
+  })
+
+  test('records that are on their way at the end of the session leave no folder and do not come into the next conversation', async ($, on) => {
+    // Arrange: a turn that was interrupted during its record, and the next one
+    const { repository, clock, ask, end, state } = await session($, on)
+    repository.files = ['before.ts']
+    let release = () => {}
+    repository.hold = new Promise(resolve => (release = resolve))
+    await ask('turn-1')
+    await clock.settle()
+    void end('turn-1')
+    await ask('turn-2')
+    await clock.settle()
+
+    // Act
+    await $.session.end({ reason: 'clear', sessionId: 'session-a', resume: {} } as never)
+    const atTheEnd = [...repository.records]
+    release()
+    await clock.settle()
+
+    // Assert
+    expect([atTheEnd, [...repository.records], state.get('turn')]).toEqual([[], [], null])
   })
 
   test('claude -p, the desktop app and VS Code run no command', async ($, on) => {
@@ -435,6 +602,41 @@ describe('too much to record', () => {
       expect([repository.log, [...repository.records]]).toEqual([['turn started'], []])
     })
   }
+
+  test('a file over 4 MiB that Git ignores stays in the list when the files are recorded a second time in the turn', async ($, on) => {
+    // Arrange: a committed file that `.gitignore` names too. Git lists it until a record has taken it out of its index
+    const { repository, clock, ask, bash, end, seen } = await session($, on)
+    await ask('turn-1')
+    await clock.settle()
+    Object.assign(repository, { listed: ['bundle.ts'], onDisk: ['bundle.ts'], bytes: 5 * 1024 * 1024 })
+    await bash('by-claude.ts')
+    const first = await seen()
+
+    // Act
+    repository.listed = []
+    await bash('second.ts')
+    await end('turn-1')
+
+    // Assert
+    expect(first).toContain('bundle.ts')
+    expect(await seen()).toContain('bundle.ts')
+  })
+
+  test('a folder that is no repository any more is not left out any more', async ($, on) => {
+    // Arrange
+    const { repository, clock, ask, bash, end } = await session($, on)
+    Object.assign(repository, { listed: ['nested/'], repositories: new Set(['nested']) })
+    await ask('turn-1')
+    await clock.settle()
+
+    // Act: the turn deletes its `.git`
+    Object.assign(repository, { listed: ['nested/a.ts'], repositories: new Set(), plainFolders: new Set(['nested']) })
+    await bash('nested/a.ts')
+    await end('turn-1')
+
+    // Assert
+    expect(repository.leftOut.at(-1)).toEqual([])
+  })
 
   test('200 files over 4 MiB are left out, and the others are recorded', async ($, on) => {
     // Arrange

@@ -7,7 +7,8 @@ import { listBases } from '../hooks/changes/git/listBases'
 import { listCommits } from '../hooks/changes/git/listCommits'
 import { listFolder, listKnownFiles } from '../hooks/changes/git/listFiles'
 import { readDiff } from '../hooks/changes/git/readDiff'
-import { endTurn, holdForStart, startTurn } from '../hooks/changes/git/turnRecord'
+import { endTurn, holdForStart, noteWritten, startTurn } from '../hooks/changes/git/turnRecord'
+import { changeTurn } from '../hooks/changes/git/turnState'
 import { RECORDINGS } from './fixtures/gitRecordings'
 import type { Recording } from './fixtures/gitRecordings'
 import { recorded, recordedTurn, standIn } from './fixtures/standIn'
@@ -326,9 +327,12 @@ describe('Last turn', () => {
         return world.run(argv, cwd, env)
       },
     })
+    // The mod runs in one session, and here the turn of the test before is still known
+    await changeTurn($, () => null)
     await startTurn($, 'turn-1', false)
     await holdForStart($)
     world.act()
+    noteWritten()
     await endTurn($, 'turn-1')
     const steps: Diff[] = []
     for await (const diff of readDiff($, '/repo', { scope: 'last-turn', base: null, commit: null, shownLargeFiles: [], markedFile: null })) steps.push(diff)
