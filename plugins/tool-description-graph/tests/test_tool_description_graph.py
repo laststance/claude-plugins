@@ -7,6 +7,7 @@ agent-proxy take the place of the real ones, so nothing is sent.
 import datetime
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -60,6 +61,8 @@ def tool(name, description):
 
 
 class ToolDescriptionGraphTests(unittest.TestCase):
+    maxDiff = None
+
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -100,15 +103,50 @@ class ToolDescriptionGraphTests(unittest.TestCase):
         return self.received.read_bytes()
 
     def graph_log(self, messages, tools=(), system=None, **variables):
-        log = self.root / "one.request.txt"
         request = {"model": "m", "tools": [tool("Bash", "Runs a command — 実行"), *tools], "messages": messages}
         if system:
             request["system"] = system
-        log.write_text(json.dumps(request, ensure_ascii=False), encoding="utf-8")
+        return self.graph_body(json.dumps(request, ensure_ascii=False), **variables)
+
+    def graph_body(self, body, **variables):
+        """Graph a request given as the JSON that was sent; return the text of the JSON file."""
+        log = self.root / "one.request.txt"
+        log.write_text(body, encoding="utf-8")
         process = self.start("--from", str(log), LC_ALL="C", **variables)
         _, errors = process.communicate(timeout=30)
         self.assertEqual(process.returncode, 0, errors)
         return next((self.root / "out").glob("*.json")).read_text(encoding="utf-8")
+
+    def data_in_page(self):
+        """Return the data that the HTML file of the last graph holds."""
+        page = next((self.root / "out").glob("*.html")).read_text(encoding="utf-8")
+        return json.loads(re.search(r'<script type="application/json" id="data">(.*?)</script>', page, re.S)[1])
+
+    def joined_texts(self, data):
+        """Return {path: text} from the items of all sections, sorted by where they stood and joined."""
+        items = [item for section in data["sections"] for item in section["parts"] if "at" in item]
+        texts = {}
+        for item in sorted(items, key=lambda item: (item["at"]["path"], item["at"]["position"])):
+            before = texts.get(item["at"]["path"], "")
+            self.assertEqual(item["at"]["position"], len(before), item)
+            texts[item["at"]["path"]] = before + item["text"]
+        return texts
+
+    def assert_sizes_add_up(self, data, body):
+        """Assert that the items add up to their section and the sections to the bytes that were sent."""
+        for section in data["sections"]:
+            self.assertEqual(sum(item["bytes"] for item in section["parts"]), section["bytes"], section["name"])
+        self.assertEqual(sum(section["bytes"] for section in data["sections"]), len(body.encode()))
+        self.assertEqual(data["requestBytes"], len(body.encode()))
+
+    def items_of(self, saved):
+        """Return {section: [(kind, name, text)]} for the sections that have items, without the frame."""
+        sections = {}
+        for section in json.loads(saved)["sections"]:
+            items = [(item["kind"], item["name"], item.get("text")) for item in section["parts"] if item["kind"] != "frame"]
+            if items:
+                sections[section["name"]] = items
+        return sections
 
     def plugins_of(self, system_text, plugins, tools=()):
         """Graph a request with one system message; return {plugin name: {(kind, part name): text}}."""
@@ -132,15 +170,18 @@ class ToolDescriptionGraphTests(unittest.TestCase):
         # Assert
         self.assertEqual(json.loads(saved)["deferred"], ["CronList", "Monitor", "mcp__late__find"])
 
-    def test_a_message_that_quotes_a_tool_list_stays_out_of_the_saved_files(self):
+    def test_a_tool_list_quoted_in_a_message_shows_as_the_message_and_counts_no_tool(self):
         # Arrange
-        quote = "The following deferred tools are now available via ToolSearch.\nmy-private-note"
+        quote = "The following deferred tools are now available via ToolSearch.\nmy-note"
 
         # Act
         saved = self.graph_log([{"role": "user", "content": quote}])
 
         # Assert
-        self.assertNotIn("my-private-note", saved)
+        self.assertEqual(json.loads(saved)["deferred"], [])
+        self.assertEqual(self.items_of(saved)["Everything else"], [
+            ("text", "The following deferred tools are now available via ToolSearch.", quote),
+        ])
 
     def test_a_plugins_skills_agents_mcp_tools_and_server_instructions_count_toward_it(self):
         # Arrange
@@ -159,16 +200,16 @@ class ToolDescriptionGraphTests(unittest.TestCase):
 
         # Assert
         demo = json.loads(saved)["plugins"][0]
-        self.assertEqual((demo["name"], demo["version"], demo["bytes"]), ("demo", "1.2.0", 232))
+        self.assertEqual((demo["name"], demo["version"], demo["bytes"]), ("demo", "1.2.0", 236))
         self.assertEqual(
             [(part["kind"], part["name"], part["bytes"], part["text"]) for part in demo["parts"]],
             [
                 ("mcp tool", "mcp__plugin_demo_docs__find", 79, "Finds."),
-                ("skill", "search", 44, "Searches the docs."),
-                ("mcp server instructions", "plugin:demo:docs", 35, "Demo server."),
-                ("agent", "reader", 32, "Reads one page."),
-                ("mcp tool name", "mcp__plugin_demo_docs__read", 29, ""),
-                ("skill", "list", 13, ""),
+                ("skill", "search", 44, "- demo:search (search): Searches the docs.\n"),
+                ("mcp server instructions", "plugin:demo:docs", 37, "## plugin:demo:docs\nDemo server.\n\n"),
+                ("agent", "reader", 32, "- demo:reader: Reads one page.\n"),
+                ("mcp tool name", "mcp__plugin_demo_docs__read", 31, "mcp__plugin_demo_docs__read\n\n"),
+                ("skill", "list", 13, "- demo:list\n"),
             ],
         )
 
@@ -180,7 +221,7 @@ class ToolDescriptionGraphTests(unittest.TestCase):
         plugins = self.plugins_of(system, installed("pstack@pstack-claude"))
 
         # Assert
-        self.assertEqual(plugins, {"pstack": {("skill", "how"): "Explains code."}})
+        self.assertEqual(plugins, {"pstack": {("skill", "how"): "- pstack:how: Explains code."}})
 
     def test_an_enabled_plugin_with_nothing_is_listed_and_a_disabled_or_built_in_one_is_not(self):
         # Arrange
@@ -212,10 +253,11 @@ class ToolDescriptionGraphTests(unittest.TestCase):
         # Assert
         self.assertEqual(plugins, {
             "demo-docs": {
-                ("agent", "reader"): "Reads one page.\n\nSecond paragraph of the agent description. (Tools: All tools)"
+                ("agent", "reader"):
+                    "- demo-docs:reader: Reads one page.\n\nSecond paragraph of the agent description. (Tools: All tools)\n"
             },
-            "other": {("agent", "writer"): "Writes pages\nand keeps a log. (Tools: All tools)"},
-            "last": {("agent", "checker"): "Checks.\n\nThen reports. (Tools: All tools)"},
+            "other": {("agent", "writer"): "- other:writer: Writes pages\nand keeps a log. (Tools: All tools)\n"},
+            "last": {("agent", "checker"): "- last:checker: Checks.\n\nThen reports. (Tools: All tools)\n\n"},
         })
 
     def test_server_instructions_with_their_own_headings_are_counted_whole(self):
@@ -232,7 +274,7 @@ class ToolDescriptionGraphTests(unittest.TestCase):
         # Assert
         self.assertEqual(
             plugins["demo-docs"][("mcp server instructions", "plugin:demo-docs:docs_api")],
-            "Demo server.\n\n## Usage\n\nCall find first.\n\n## plugin_setup\n\nTen calls.",
+            "## plugin:demo-docs:docs_api\nDemo server.\n\n## Usage\n\nCall find first.\n\n## plugin_setup\n\nTen calls.\n\n",
         )
 
     def test_a_plugin_that_claude_does_not_list_is_found_through_its_mcp_server(self):
@@ -245,8 +287,8 @@ class ToolDescriptionGraphTests(unittest.TestCase):
         # Assert
         self.assertEqual(plugins, {"demo-docs": {
             ("mcp tool", "mcp__plugin_demo-docs_docs_api__find"): "Finds.",
-            ("skill", "lookup"): "Looks up.",
-            ("agent", "reader"): "Reads.",
+            ("skill", "lookup"): "- demo-docs:lookup: Looks up.",
+            ("agent", "reader"): "- demo-docs:reader: Reads.\n\n",
         }})
 
     def test_a_tool_a_plugin_registers_itself_and_its_instructions_count_toward_the_plugin(self):
@@ -263,8 +305,9 @@ class ToolDescriptionGraphTests(unittest.TestCase):
         # Assert
         self.assertEqual(plugins, {"code-view": {
             ("mcp tool", "mcp__code-view__show"): "Shows code.",
-            ("mcp server instructions", "code-view"): "Tools registered by the code-view plugin through $.tool.register.",
-            ("mcp tool name", "mcp__code-view__find"): "",
+            ("mcp server instructions", "code-view"):
+                "## code-view\nTools registered by the code-view plugin through $.tool.register.\n\n",
+            ("mcp tool name", "mcp__code-view__find"): "mcp__code-view__find\n\n",
         }})
 
     def test_a_users_own_server_with_the_name_of_a_plugin_is_not_counted_toward_the_plugin(self):
@@ -277,26 +320,34 @@ class ToolDescriptionGraphTests(unittest.TestCase):
         # Assert
         self.assertEqual(plugins, {"context7": {}})
 
-    def test_a_message_that_quotes_a_skill_list_stays_out_of_the_saved_files(self):
+    def test_a_list_quoted_by_a_person_a_file_or_a_hook_shows_where_it_stands_and_counts_as_no_list(self):
         # Arrange
-        quote = f"{SKILLS}- demo:secret: my-private-note"
+        quote = f"{DEFERRED}mcp__plugin_demo_docs__read\n\n{SKILLS}- demo:quoted: Quoted."
+        messages = [{"role": "user", "content": [
+            {"type": "text", "text": f"{CLAUDE_MD}{quote}\n</system-reminder>"},
+            {"type": "text", "text": f"{MEMORY}{quote}\n</system-reminder>"},
+            {"type": "text", "text": f"<system-reminder>\nUserPromptSubmit hook additional context: {quote}\n</system-reminder>"},
+            {"type": "text", "text": f"Look at this.\n\n{quote}"},
+        ]}]
 
         # Act
-        saved = self.graph_log([{"role": "user", "content": quote}], PLUGINS=json.dumps(installed("demo@m")))
+        saved = self.graph_log(messages, system=f"You are Claude Code.\n\n{quote}", PLUGINS=json.dumps(installed("demo@m")))
 
         # Assert
-        self.assertNotIn("my-private-note", saved)
-        self.assertNotIn("my-private-note", next((self.root / "out").glob("*.html")).read_text(encoding="utf-8"))
-
-    def test_a_skill_list_quoted_in_claude_md_stays_out_of_the_saved_files(self):
-        # Arrange
-        reminder = f"<system-reminder>\nContents of /project/CLAUDE.md:\n\n{SKILLS}- demo:secret: my-private-note\n</system-reminder>"
-
-        # Act
-        saved = self.graph_log([{"role": "user", "content": reminder}], PLUGINS=json.dumps(installed("demo@m")))
-
-        # Assert
-        self.assertNotIn("my-private-note", saved)
+        self.assertEqual(json.loads(saved)["deferred"], [])
+        self.assertEqual(json.loads(saved)["plugins"][0]["parts"], [])
+        sections = self.items_of(saved)
+        del sections["Tool definitions"]
+        self.assertEqual(sections, {
+            "System prompt": [("system prompt", "You are Claude Code.", f"You are Claude Code.\n\n{quote}")],
+            "CLAUDE.md": [("text", "CLAUDE.md", f"{CLAUDE_MD}{quote}\n</system-reminder>")],
+            "Auto-memory": [("text", "Auto-memory", f"{MEMORY}{quote}\n</system-reminder>")],
+            "Hook text": [(
+                "hook", "UserPromptSubmit hook additional context",
+                f"<system-reminder>\nUserPromptSubmit hook additional context: {quote}\n</system-reminder>",
+            )],
+            "Everything else": [("text", "Look at this.", f"Look at this.\n\n{quote}")],
+        })
 
     def test_plugins_of_an_older_version_that_sends_each_list_in_a_reminder_are_counted(self):
         # Arrange
@@ -310,24 +361,30 @@ class ToolDescriptionGraphTests(unittest.TestCase):
 
         # Assert
         parts = json.loads(saved)["plugins"][0]["parts"]
-        self.assertEqual([(part["kind"], part["text"]) for part in parts], [("skill", "Searches."), ("agent", "Reads.")])
+        self.assertEqual(
+            [(part["kind"], part["text"]) for part in parts],
+            [("skill", "- demo:search: Searches.\n"), ("agent", "- demo:reader: Reads.\n")],
+        )
 
-    def test_every_byte_of_the_request_counts_in_one_section(self):
+    def test_every_section_lists_its_items_with_the_text_that_was_sent(self):
         # Arrange: the texts in the order of Claude Code 2.1.358, and two more in a later message
         system_message = (
             "SessionStart:startup hook success: Use the wiki.\n\n# Rules\n\nBe short.\n\n"
             "SessionStart hook additional context: Ready.\n\n"
             f"{ENVIRONMENT}macOS\n\n"
-            f"{DEFERRED}CronList\nmcp__serena__read\n\n"
+            f"{DEFERRED}CronList\nmcp__serena__read: Reads a file\n\n"
             "The following MCP servers are configured but failed to connect: docs\n\n"
-            f"{AGENTS}- demo:reader: Reads one page.\n- Explore: Searches.\n- Plan: Plans the work.\n\n"
+            f"{AGENTS}- demo:reader: Reads one page.\n- Explore: Searches.\n- Plan: Plans the work.\n\nWhen you launch multiple agents, do it at once.\n\n"
             f"{SERVERS}## serena\nSymbol tools.\n\n## plugin:demo:docs\nDemo server.\n\n"
             f"{SKILLS}- demo:search: Searches the docs.\n- run: Launches the app.\n- html\n\n"
             "Today's date is 2027-01-01."
         )
         messages = [
             {"role": "user", "content": [
-                {"type": "text", "text": f"{CLAUDE_MD}Use pnpm.\n</system-reminder>"},
+                {"type": "text", "text": (
+                    f"{CLAUDE_MD}Contents of /home/me/.claude/CLAUDE.md (user's private global instructions for all projects):\n\nUse pnpm.\n\n"
+                    "Contents of /work (old)/CLAUDE.md (project instructions, checked into the codebase):\n\nRun the tests.\n</system-reminder>"
+                )},
                 {"type": "text", "text": f"{MEMORY}The user likes tea.\n</system-reminder>"},
                 {"type": "text", "text": "Reply with exactly: ok"},
             ]},
@@ -337,43 +394,129 @@ class ToolDescriptionGraphTests(unittest.TestCase):
                 {"type": "text", "text": f"<system-reminder>\n{DEFERRED}mcp__late__find\n</system-reminder>"},
             ]},
         ]
+        system = [
+            {"type": "text", "text": "You are Claude Code."},
+            {"type": "text", "text": "Help the user.\n\n# Tone\n\nBe brief.\n\n## Words\n\nFew.\n\n# Tools\n\nUse them."},
+        ]
 
         # Act
-        saved = self.graph_log(
-            messages, system=[{"type": "text", "text": "You are Claude Code."}], PLUGINS=json.dumps(installed("demo@m")),
-        )
+        saved = self.graph_log(messages, system=system, PLUGINS=json.dumps(installed("demo@m")))
 
         # Assert
         data = json.loads(saved)
-        self.assertEqual([(section["name"], section["bytes"]) for section in data["sections"]], [
-            ("Tool names, sent by name only", 227),
-            ("Hook text", 206),
-            ("CLAUDE.md", 117),
-            ("Auto-memory", 91),
-            ("Tool definitions", 77),
-            ("MCP server instructions", 61),
-            ("System prompt", 47),
-            ("Agents outside plugins", 47),
-            ("Skills from plugins", 35),
-            ("Skills outside plugins", 34),
-            ("Agents from plugins", 32),
-            ("Everything else", 706),
-        ])
-        self.assertEqual(data["requestBytes"], 1680)  # the sum of the twelve
-        self.assertEqual({section["name"]: section["parts"] for section in data["sections"] if section["parts"]}, {
+        self.assertEqual(self.items_of(saved), {
+            "CLAUDE.md": [
+                ("file", "/work (old)/CLAUDE.md", "Contents of /work (old)/CLAUDE.md (project instructions, checked into the codebase):\n\nRun the tests.\n</system-reminder>"),
+                ("file", "/home/me/.claude/CLAUDE.md", "Contents of /home/me/.claude/CLAUDE.md (user's private global instructions for all projects):\n\nUse pnpm.\n\n"),
+                ("opening text", "Opening text", "<system-reminder>\nCodebase and user instructions are shown below. Adhere to them.\n\n"),
+            ],
+            "Hook text": [
+                ("hook", "UserPromptSubmit hook additional context", "<system-reminder>\nUserPromptSubmit hook additional context: Hi.\n</system-reminder>"),
+                ("hook", "SessionStart:startup hook success", "SessionStart:startup hook success: Use the wiki.\n\n# Rules\n\nBe short.\n\n"),
+                ("hook", "SessionStart hook additional context", "SessionStart hook additional context: Ready.\n\n"),
+            ],
+            "Tool names, sent by name only": [
+                ("opening text", "Opening text", "<system-reminder>\nThe following deferred tools are now available via ToolSearch. Load them first:\n"),
+                ("opening text", "Opening text", "The following deferred tools are now available via ToolSearch. Load them first:\n"),
+                ("mcp tool name", "mcp__serena__read", "mcp__serena__read: Reads a file\n\n"),
+                ("mcp tool name", "mcp__late__find", "mcp__late__find\n"),
+                ("built-in tool name", "CronList", "CronList\n"),
+            ],
+            "System prompt": [
+                ("system prompt", "# Tone", "# Tone\n\nBe brief.\n\n## Words\n\nFew.\n\n"),
+                ("system prompt", "You are Claude Code.", "You are Claude Code."),
+                ("system prompt", "# Tools", "# Tools\n\nUse them."),
+                ("system prompt", "Help the user.", "Help the user.\n\n"),
+            ],
+            "Auto-memory": [
+                ("text", "Auto-memory", "<system-reminder>\nAuto-memory is shown below.\n\nThe user likes tea.\n</system-reminder>"),
+            ],
+            "Tool definitions": [("built-in tool", "Bash", "Runs a command — 実行")],
             "MCP server instructions": [
-                {"kind": "mcp server instructions", "name": "plugin:demo:docs", "bytes": 35, "text": "Demo server."},
-                {"kind": "mcp server instructions", "name": "serena", "bytes": 26, "text": "Symbol tools."},
+                ("mcp server instructions", "plugin:demo:docs", "## plugin:demo:docs\nDemo server.\n\n"),
+                ("mcp server instructions", "serena", "## serena\nSymbol tools.\n\n"),
             ],
             "Agents outside plugins": [
-                {"kind": "agent", "name": "Plan", "bytes": 25, "text": "Plans the work."},
-                {"kind": "agent", "name": "Explore", "bytes": 22, "text": "Searches."},
+                ("agent", "Plan", "- Plan: Plans the work.\n\n"),
+                ("agent", "Explore", "- Explore: Searches.\n"),
             ],
             "Skills outside plugins": [
-                {"kind": "skill", "name": "run", "bytes": 26, "text": "Launches the app."},
-                {"kind": "skill", "name": "html", "bytes": 8, "text": ""},
+                ("skill", "run", "- run: Launches the app.\n"),
+                ("skill", "html", "- html\n\n"),
+            ],
+            "Skills from plugins": [("skill", "demo:search", "- demo:search: Searches the docs.\n")],
+            "Agents from plugins": [("agent", "demo:reader", "- demo:reader: Reads one page.\n")],
+            "Everything else": [
+                ("text", "# MCP Server Instructions", "# MCP Server Instructions\n\nThe following MCP servers have provided instructions:\n\n"),
+                ("text", "# Environment", "# Environment\nYou have been invoked in the following environment: macOS\n\n"),
+                ("text", "The following MCP servers are configured but failed to connect: docs", "The following MCP servers are configured but failed to connect: docs\n\n"),
+                ("text", "The following skills are available for use with the Skill tool:", "The following skills are available for use with the Skill tool:\n\n"),
+                ("text", "When you launch multiple agents, do it at once.", "When you launch multiple agents, do it at once.\n\n"),
+                ("text", "Available agent types for the Agent tool:", "Available agent types for the Agent tool:\n"),
+                ("text", "Today's date is 2027-01-01.", "Today's date is 2027-01-01."),
+                ("text", "Reply with exactly: ok", "Reply with exactly: ok"),
+                ("text", "</system-reminder>", "</system-reminder>"),
             ],
         })
+        self.assertEqual([(section["name"], section["bytes"]) for section in data["sections"]], [
+            ("CLAUDE.md", 318),
+            ("Tool names, sent by name only", 243),
+            ("Hook text", 208),
+            ("System prompt", 101),
+            ("Auto-memory", 89),
+            ("Tool definitions", 75),
+            ("MCP server instructions", 65),
+            ("Agents outside plugins", 49),
+            ("Skills outside plugins", 36),
+            ("Skills from plugins", 35),
+            ("Agents from plugins", 32),
+            ("Everything else", 804),
+        ])
+        self.assertEqual(data["requestBytes"], 2055)  # the sum of the twelve
+
+    def test_no_character_of_a_difficult_text_gets_lost_and_every_byte_counts_once(self):
+        # Arrange
+        difficult = "\ttab \r\nCRLF\r\n\r\n\n\n\"quotes\" \\ back\\n 日本語 🧑‍💻 \u0000\u001b[0m\u007f\u2028 </script><b> … trailing  \n\n "
+        system_message = (
+            f"SessionStart hook additional context:  {difficult}\n"
+            f"{DEFERRED}  CronList\r\n\tMonitor: {difficult}\n\n{difficult}\n"
+            f"{AGENTS}\n- Explore: {difficult}\n- Plan: x (Tools: *)  \n\n{difficult}\n"
+            f"{SERVERS}## docs\n{difficult}\n## Not a server\n{difficult}\n"
+            f"{SKILLS}{difficult}\n- run: {difficult}\n- html\n\n\n{difficult}"
+        )
+        request = {
+            "model": "m",
+            "messages": [
+                {"role": "user", "content": [
+                    {"type": "text", "text": f"{CLAUDE_MD}{difficult}\nContents of /a/CLAUDE.md:\n{difficult}</system-reminder>\n"},
+                    {"type": "text", "text": difficult},
+                    {"type": "text", "text": ""},
+                    {"type": "text", "text": "…"},
+                    {"type": "text", "text": " \n\t"},
+                ]},
+                {"role": "system", "content": system_message},
+            ],
+            "system": [{"type": "text", "text": f"{difficult}\n# One\n{difficult}\n# Two"}],
+            "tools": [tool("Bash", difficult), tool("mcp__docs__find", "…")],
+        }
+        body = json.dumps(request, ensure_ascii=False, separators=(",", ":"))
+
+        # Act
+        data = json.loads(self.graph_body(body))
+
+        # Assert
+        self.assertEqual(self.joined_texts(data), {
+            "messages[0].content[0]": f"{CLAUDE_MD}{difficult}\nContents of /a/CLAUDE.md:\n{difficult}</system-reminder>\n",
+            "messages[0].content[1]": difficult,
+            "messages[0].content[3]": "…",
+            "messages[0].content[4]": " \n\t",
+            "messages[1].content": system_message,
+            "system[0]": f"{difficult}\n# One\n{difficult}\n# Two",
+        })
+        tools = next(section["parts"] for section in data["sections"] if section["name"] == "Tool definitions")
+        self.assertEqual({item["name"]: item["text"] for item in tools}, {"Bash": difficult, "mcp__docs__find": "…"})
+        self.assert_sizes_add_up(data, body)
+        self.assertEqual(self.data_in_page(), data)
 
     def test_without_a_plugin_list_all_skills_and_all_agents_are_one_section_each(self):
         # Arrange
@@ -388,10 +531,10 @@ class ToolDescriptionGraphTests(unittest.TestCase):
         # Assert
         sections = json.loads(saved)["sections"]
         self.assertEqual([(section["name"], section["bytes"]) for section in sections], [
-            ("Tool definitions", 77),
-            ("Skills", 61),
-            ("Agents", 54),
-            ("MCP server instructions", 35),
+            ("Tool definitions", 75),
+            ("Skills", 59),
+            ("Agents", 56),
+            ("MCP server instructions", 37),
             ("System prompt", 0),
             ("CLAUDE.md", 0),
             ("Auto-memory", 0),
@@ -400,38 +543,192 @@ class ToolDescriptionGraphTests(unittest.TestCase):
             ("Everything else", 264),
         ])
         self.assertEqual({section["name"]: [part["name"] for part in section["parts"]] for section in sections if section["parts"]}, {
+            "Tool definitions": ["Bash"],
             "Skills": ["demo:search", "run"],
             "Agents": ["demo:reader", "Explore"],
             "MCP server instructions": ["plugin:demo:docs"],
+            "Everything else": [
+                "# MCP Server Instructions", "Request settings and JSON frame",
+                "The following skills are available for use with the Skill tool:", "Available agent types for the Agent tool:",
+            ],
         })
 
-    def test_the_saved_files_hold_no_text_of_the_system_prompt_claude_md_memory_hooks_or_messages(self):
-        # Arrange: CLAUDE.md, a hook and a message quote a list too, because the lists are what the files do hold
-        quote = f"{SKILLS}- demo:secret: my-private-note"
+    def test_a_server_heading_or_a_skill_line_in_a_hooks_text_stays_in_the_hooks_text(self):
+        # Arrange
         system_message = (
-            "SessionStart:startup hook success: my-private-note\n\n## serena\n\nmy-private-note\n\n"
-            f"{ENVIRONMENT}macOS\n\n{SERVERS}## serena\nSymbol tools.\n\n"
-            "SessionStart hook additional context: my-private-note\n\n- demo:secret: my-private-note"
+            "SessionStart:startup hook success: Read this.\n\n## serena\n\nA note.\n\n"
+            f"{SERVERS}## serena\nSymbol tools.\n\n"
+            "SessionStart hook additional context: More.\n\n- demo:search: A note."
         )
-        messages = [
-            {"role": "user", "content": [
-                {"type": "text", "text": f"{CLAUDE_MD}my-private-note\n\n{quote}\n</system-reminder>"},
-                {"type": "text", "text": f"{MEMORY}my-private-note\n\n{quote}\n</system-reminder>"},
-                {"type": "text", "text": f"<system-reminder>\nUserPromptSubmit hook additional context: my-private-note\n\n{quote}\n</system-reminder>"},
-                {"type": "text", "text": f"my-private-note\n\n{quote}"},
-            ]},
-            {"role": "system", "content": system_message},
-        ]
 
         # Act
         saved = self.graph_log(
-            messages, [tool("mcp__serena__find", "Finds.")], system=f"my-private-note\n\n{quote}", PLUGINS=json.dumps(installed("demo@m")),
+            [{"role": "system", "content": system_message}], [tool("mcp__serena__find", "Finds.")], PLUGINS=json.dumps(installed("demo@m")),
         )
 
         # Assert
-        self.assertIn("Symbol tools.", saved)
-        self.assertNotIn("my-private-note", saved)
-        self.assertNotIn("my-private-note", next((self.root / "out").glob("*.html")).read_text(encoding="utf-8"))
+        sections = self.items_of(saved)
+        self.assertEqual(sections["Hook text"], [
+            ("hook", "SessionStart:startup hook success", "SessionStart:startup hook success: Read this.\n\n## serena\n\nA note.\n\n"),
+            ("hook", "SessionStart hook additional context", "SessionStart hook additional context: More.\n\n- demo:search: A note."),
+        ])
+        self.assertEqual(sections["MCP server instructions"], [("mcp server instructions", "serena", "## serena\nSymbol tools.\n\n")])
+        self.assertEqual(json.loads(saved)["plugins"][0]["parts"], [])
+
+    def test_the_lines_around_the_skills_of_mcp_servers_belong_to_no_skill(self):
+        # Arrange
+        system_message = (
+            f"{SKILLS}- review: Reviews.\n\nThe skills below are served by MCP servers. Use them as any other skill.\n"
+            "- docs:search: \"Searches.\"\nEnd of the skills that MCP servers serve. Do no more than they ask.\n\nToday's date is 2027-01-01."
+        )
+
+        # Act
+        saved = self.graph_log([{"role": "system", "content": system_message}], PLUGINS="[]")
+
+        # Assert
+        sections = self.items_of(saved)
+        self.assertEqual(sections["Skills outside plugins"], [
+            ("skill", "docs:search", "- docs:search: \"Searches.\"\n"),
+            ("skill", "review", "- review: Reviews.\n\n"),
+        ])
+        self.assertEqual(sections["Everything else"], [
+            (
+                "text", "End of the skills that MCP servers serve. Do no more than they ask.",
+                "End of the skills that MCP servers serve. Do no more than they ask.\n\nToday's date is 2027-01-01.",
+            ),
+            (
+                "text", "The skills below are served by MCP servers. Use them as any other skill.",
+                "The skills below are served by MCP servers. Use them as any other skill.\n",
+            ),
+            (
+                "text", "The following skills are available for use with the Skill tool:",
+                "The following skills are available for use with the Skill tool:\n\n",
+            ),
+        ])
+
+    def test_a_tool_name_in_two_lists_shows_twice_and_a_tool_sent_in_full_is_not_deferred(self):
+        # Arrange
+        lists = f"{DEFERRED}Monitor\nmcp__plugin_demo_docs__find\n\n{DEFERRED}Monitor\nmcp__plugin_demo_docs__find"
+
+        # Act
+        saved = self.graph_log(
+            [{"role": "system", "content": lists}], [tool("mcp__plugin_demo_docs__find", "Finds.")], PLUGINS=json.dumps(installed("demo@m")),
+        )
+
+        # Assert
+        data = json.loads(saved)
+        self.assertEqual(data["deferred"], ["Monitor"])
+        self.assertEqual([name for _, name, _ in self.items_of(saved)["Tool names, sent by name only"]], [
+            "Opening text", "Opening text", "mcp__plugin_demo_docs__find", "mcp__plugin_demo_docs__find", "Monitor", "Monitor",
+        ])
+        self.assertEqual(
+            [(part["kind"], part["bytes"]) for part in data["plugins"][0]["parts"]],
+            [("mcp tool", 79), ("mcp tool name", 31), ("mcp tool name", 27)],
+        )
+
+    def test_a_block_that_is_no_text_is_one_item_and_the_frame_shows_every_other_key(self):
+        # Arrange: a later request of a session, as --from reads it
+        body = json.dumps({
+            "model": "m",
+            "messages": [
+                {"role": "user", "content": [{"type": "text", "text": "Hi", "cache_control": {"type": "ephemeral"}}]},
+                {"role": "assistant", "content": [
+                    {"type": "thinking", "thinking": "Hm.", "signature": "c2ln"},
+                    {"type": "tool_use", "id": "1", "name": "Bash", "input": {"command": "ls"}},
+                ]},
+                {"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": "1", "content": [{"type": "text", "text": f"{SKILLS}- demo:quoted: Quoted."}]},
+                    {"type": "brand_new", "value": 1},
+                ]},
+            ],
+            "system": "You are Claude Code.",
+            "tools": [tool("Bash", "Runs.")],
+            "max_tokens": 64000,
+            "stream": True,
+        }, separators=(",", ":"))
+
+        # Act
+        data = json.loads(self.graph_body(body, PLUGINS=json.dumps(installed("demo@m"))))
+
+        # Assert
+        rest = {item["name"]: item for item in data["sections"][-1]["parts"]}
+        self.assertEqual(sorted(rest), [
+            "Hi", "Request settings and JSON frame", "brand_new in messages[2].content[1]", "thinking in messages[1].content[0]",
+            "tool_result in messages[2].content[0]", "tool_use in messages[1].content[1]",
+        ])
+        self.assertEqual(
+            rest["tool_use in messages[1].content[1]"]["json"],
+            '{\n  "type": "tool_use",\n  "id": "1",\n  "name": "Bash",\n  "input": {\n    "command": "ls"\n  }\n}',
+        )
+        self.assertIn("- demo:quoted: Quoted.", rest["tool_result in messages[2].content[0]"]["json"])
+        self.assertEqual(json.loads(rest["Request settings and JSON frame"]["json"]), {
+            "model": "m",
+            "messages": [
+                {"role": "user", "content": [{"type": "text", "text": "…", "cache_control": {"type": "ephemeral"}}]},
+                {"role": "assistant", "content": ["…", "…"]},
+                {"role": "user", "content": ["…", "…"]},
+            ],
+            "system": "…",
+            "tools": "…",
+            "max_tokens": 64000,
+            "stream": True,
+        })
+        self.assertEqual(data["plugins"][0]["parts"], [])
+        self.assert_sizes_add_up(data, body)
+
+    def test_every_key_of_a_tool_shows_also_without_a_description(self):
+        # Arrange
+        tools = [
+            {"name": "Bash", "description": "Runs.", "input_schema": {"type": "object"}, "strict": True},
+            {"name": "web_search", "type": "web_search_20250305"},
+            {"name": "Empty", "description": "", "input_schema": {}},
+        ]
+        body = json.dumps({"model": "m", "tools": tools, "messages": []}, separators=(",", ":"))
+
+        # Act
+        data = json.loads(self.graph_body(body))
+
+        # Assert
+        items = {item["name"]: (item.get("text"), json.loads(item["json"])) for item in data["sections"][0]["parts"]}
+        self.assertEqual(items, {
+            "Bash": ("Runs.", {"name": "Bash", "input_schema": {"type": "object"}, "strict": True}),
+            "web_search": (None, {"name": "web_search", "type": "web_search_20250305"}),
+            "Empty": (None, {"name": "Empty", "description": "", "input_schema": {}}),
+        })
+        self.assert_sizes_add_up(data, body)
+
+    def test_a_decimal_number_shows_as_it_was_sent(self):
+        # Arrange
+        body = '{"model":"m","tools":[{"name":"Bash","description":"Runs.","input_schema":{"minimum":0.00001,"maximum":1.50}}],"messages":[],"temperature":0.10}'
+
+        # Act
+        saved = self.graph_body(body)
+
+        # Assert
+        data = json.loads(saved)
+        self.assertEqual(
+            data["sections"][0]["parts"][0]["json"],
+            '{\n  "name": "Bash",\n  "input_schema": {\n    "minimum": 0.00001,\n    "maximum": 1.50\n  }\n}',
+        )
+        self.assertIn('"temperature": 0.10', data["sections"][-1]["parts"][0]["json"])
+        self.assertIn('"minimum": 0.00001', saved.split('"deferred"')[0])
+        self.assert_sizes_add_up(data, body)
+
+    def test_half_an_emoji_left_by_a_cut_text_does_not_stop_the_graph(self):
+        # Arrange
+        body = (
+            '{"model":"m","tools":[{"name":"Bash","description":"Runs.","input_schema":{}}],"messages":[{"role":"user","content":['
+            '{"type":"text","text":"Cut here: \\ud83d"},{"type":"tool_result","tool_use_id":"1","content":"\\udc4d and there"}]}]}'
+        )
+
+        # Act
+        data = json.loads(self.graph_body(body))
+
+        # Assert
+        rest = {item["name"]: item for item in data["sections"][-1]["parts"]}
+        self.assertEqual(rest["Cut here: \ud83d"]["text"], "Cut here: \ud83d")
+        self.assertIn('"content": "\\udc4d and there"', rest["tool_result in messages[0].content[1]"]["json"])
+        self.assert_sizes_add_up(data, body)
 
     def test_the_summary_gives_every_size_in_tokens(self):
         # Arrange
@@ -447,7 +744,7 @@ class ToolDescriptionGraphTests(unittest.TestCase):
         self.assertEqual(printed.split("graph: ")[0], (
             "whole request, about 56 tokens\n"
             "     14 tokens  Tool definitions\n"
-            "      9 tokens  Skills from plugins\n"
+            "      8 tokens  Skills from plugins\n"
             "      0 tokens  System prompt\n"
             "      0 tokens  CLAUDE.md\n"
             "      0 tokens  Auto-memory\n"
@@ -457,11 +754,11 @@ class ToolDescriptionGraphTests(unittest.TestCase):
             "      0 tokens  MCP server instructions\n"
             "      0 tokens  Skills outside plugins\n"
             "      0 tokens  Agents outside plugins\n"
-            "     33 tokens  Everything else\n"
+            "     34 tokens  Everything else\n"
             "1 tools in full, about 14 tokens; 0 by name only\n"
             "     14 tokens  Bash\n"
-            "1 plugins, about 9 tokens\n"
-            "      9 tokens  demo\n"
+            "1 plugins, about 8 tokens\n"
+            "      8 tokens  demo\n"
         ))
 
     def test_a_failing_plugin_list_still_gives_a_graph_without_plugins(self):

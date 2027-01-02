@@ -8,21 +8,19 @@
   :root {
     color-scheme: light;
     --page: #f9f9f9; --surface: #ffffff; --text: #191919; --text-2: #666666;
-    --line: #e7e7e7; --axis: #c2c2c2; --description: #257de0; --parameters: #f47230;
-    --skills: #00b894; --agents: #6a4ce2; --mcp: #ee7fac;
+    --line: #e7e7e7; --axis: #c2c2c2;
   }
   @media (prefers-color-scheme: dark) {
     :root {
       color-scheme: dark;
       --page: #0b0b0b; --surface: #191919; --text: #efefef; --text-2: #9c9c9c;
-      --line: #303030; --axis: #474747; --description: #338ced; --parameters: #e76624;
-      --skills: #00a888; --agents: #9887ef; --mcp: #e24d8b;
+      --line: #303030; --axis: #474747;
     }
   }
   * { box-sizing: border-box; }
   body { margin: 0; padding: 32px 20px 64px; background: var(--page); color: var(--text);
     font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
-  /* minmax: without it an open Table view makes the whole page wider than a phone. */
+  /* minmax: without it a long word makes the whole page wider than a phone. */
   main { max-width: 1080px; margin: 0 auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
   h1 { margin: 0; font-size: 24px; line-height: 1.25; }
   h2 { margin: 0 0 4px; font-size: 16px; }
@@ -31,58 +29,46 @@
   .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
   .card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; }
   .tile b { display: block; font-size: 28px; font-weight: 600; line-height: 1.25; }
-  .legend { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 6px 0 12px; color: var(--text-2); }
-  .legend i { display: inline-block; width: 12px; height: 12px; margin-right: 6px; border-radius: 3px; vertical-align: -1px; }
-  .row { display: grid; grid-template-columns: minmax(0, 300px) minmax(0, 1fr) 104px; gap: 14px; align-items: center;
-    min-height: 28px; padding: 0 6px; border-radius: 6px; }
-  .row:hover, .row:focus-visible { background: var(--page); }
-  .row:hover .bar, .row:focus-visible .bar { filter: brightness(1.12); }
-  .name { overflow-wrap: anywhere; }
-  .plot { border-left: 1px solid var(--axis); padding: 5px 0; }
-  .bar { display: flex; gap: 2px; height: 14px; }
-  .bar span { min-width: 1px; }
-  .bar span:last-child { border-radius: 0 4px 4px 0; }
-  .value { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-  summary { cursor: pointer; list-style: none; }
-  summary::-webkit-details-marker { display: none; }
-  .fold > summary { font-weight: 600; font-size: 16px; }
-  .fold > summary::before, .schema > summary::before { content: "▸ "; color: var(--text-2); }
-  .fold[open] > summary::before, .schema[open] > summary::before { content: "▾ "; }
   #sections { margin-top: 12px; }
-  /* Only some sections open, so these carry a mark. The empty text keeps it from screen readers. */
-  #sections summary .name::after { content: " ▸" / ""; color: var(--text-2); }
-  #sections [open] .name::after { content: " ▾" / ""; }
+  summary { display: grid; grid-template-columns: minmax(0, 300px) minmax(0, 1fr) 104px; gap: 14px; align-items: center;
+    min-height: 28px; padding: 0 6px; border-radius: 6px; cursor: pointer; list-style: none; }
+  summary::-webkit-details-marker { display: none; }
+  summary:hover { background: var(--page); }
+  summary:focus-visible { outline: 2px solid var(--text); outline-offset: -2px; }
+  /* The empty text keeps the mark from screen readers. */
+  .name::after { content: " ▸" / ""; color: var(--text-2); }
+  [open] .name::after { content: " ▾" / ""; }
+  .plot { border-left: 1px solid var(--axis); padding: 5px 0; }
+  .bar { height: 14px; border-radius: 0 4px 4px 0; background: var(--text-2); }
+  .value { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  /* The row of an open section stays in the window while its items scroll by. It needs a background of its own,
+     and no box around the table may have an `overflow`, which would end the sticking. */
+  [open] > summary { position: sticky; top: 0; z-index: 1; border-radius: 0; background: var(--surface);
+    box-shadow: 0 1px 0 var(--line); font-weight: 600; }
+  [open] > summary:hover { background: var(--page); }
   .detail { margin: 6px 6px 16px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--page); }
-  .text { white-space: pre-wrap; overflow-wrap: anywhere; }
-  .schema { margin-top: 12px; }
-  pre { margin: 8px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-monospace, Menlo, monospace; }
-  .scroll { overflow-x: auto; margin-top: 12px; }
-  table { width: 100%; border-collapse: collapse; }
-  th, td { padding: 5px 10px 5px 0; border-bottom: 1px solid var(--line); text-align: right; font-variant-numeric: tabular-nums; }
-  th { color: var(--text-2); font-weight: 500; }
-  th:nth-child(-n+2), td:nth-child(-n+2) { text-align: left; }
-  th button { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: inherit; cursor: pointer; }
-  th button:hover, th[aria-sort] button { color: var(--text); }
-  /* One width for every mark, so that a click does not move the columns. The empty text keeps marks from screen readers. */
-  th button::after { content: "↕" / ""; display: inline-block; width: 1.2em; text-align: right; opacity: .5; }
-  th[aria-sort] button::after { opacity: 1; }
-  th[aria-sort="descending"] button::after { content: "▼" / ""; }
-  th[aria-sort="ascending"] button::after { content: "▲" / ""; }
-  .parts td { vertical-align: top; }
-  .parts td:first-child { overflow-wrap: anywhere; }
-  .parts td:last-child { white-space: nowrap; }
-  #plugin-notes { margin-top: 10px; }
-  .names { margin-top: 12px; display: grid; gap: 10px; }
-  #tip { position: fixed; z-index: 1; display: none; max-width: 320px; padding: 8px 12px; pointer-events: none;
-    background: var(--surface); border: 1px solid var(--axis); border-radius: 8px; box-shadow: 0 4px 16px rgb(0 0 0 / .18); }
-  #tip div { display: flex; align-items: center; gap: 8px; }
-  #tip i { width: 12px; height: 3px; border-radius: 2px; }
+  /* fixed: with automatic widths a long text pushes the columns around. */
+  table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+  th, td { padding: 10px 10px 8px 0; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+  thead th { padding-top: 0; color: var(--text-2); font-weight: 500; }
+  thead th:nth-child(2) { width: 230px; }
+  thead th:nth-child(3) { width: 130px; }
+  th:nth-child(3), td:nth-child(3) { padding-right: 0; text-align: right; font-variant-numeric: tabular-nums; }
+  tbody { border-top: 1px solid var(--axis); }
+  tbody th { font-weight: 600; }
+  .sent { padding: 0 0 18px; }
+  .label { margin-bottom: 4px; color: var(--text-2); font-size: 12px; }
+  pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; font: 13px/1.6 ui-monospace, Menlo, monospace; }
+  pre + .label { margin-top: 12px; }
   @media (max-width: 640px) {
-    .row { grid-template-columns: minmax(0, 1fr) 104px; padding: 6px; }
-    .row .plot { grid-column: 1 / -1; grid-row: 2; }
-    /* The text of a part can be long, so it gets the whole width, with its kind and tokens below. */
-    .parts tr { display: grid; grid-template-columns: 1fr auto; }
-    .parts :is(th, td):first-child { grid-column: 1 / -1; border-bottom: 0; }
+    body { padding: 20px 12px 48px; }
+    .card { padding: 14px 12px; }
+    summary { grid-template-columns: minmax(0, 1fr) 104px; padding: 6px; }
+    .plot { grid-column: 1 / -1; grid-row: 2; }
+    /* Without its bar the row that sticks covers less of the text. */
+    [open] .plot { display: none; }
+    .detail { margin: 0 0 12px; padding: 10px 0 0; border: 0; background: none; }
+    thead th:nth-child(n + 2) { width: 96px; }
   }
 </style>
 </head>
@@ -95,44 +81,11 @@
   <section class="tiles" id="tiles"></section>
   <section class="card">
     <h2>Whole request</h2>
-    <p class="muted">Estimated tokens of everything this request sends. Nothing counts twice. Click a section marked ▸ to see its parts. "Everything else" is the prompt, the environment, list headings and request settings. CLAUDE.md, the system prompt, auto-memory and hook text show a size only, because the saved files leave their text out. If a hook quotes the opening line of one of Claude Code's lists, what follows counts as that list.</p>
+    <p>Click a section to read each item as it was sent.</p>
+    <p class="muted" id="note">Estimated tokens of everything this request sends. Nothing counts twice and nothing is left out. "Everything else" is the prompt, the environment, list headings and request settings. If a hook quotes the opening line of one of Claude Code's lists, what follows can count as that list.</p>
     <div id="sections"></div>
   </section>
-  <section class="card">
-    <h2>By source</h2>
-    <p class="muted">Estimated tokens of all tools from Claude Code itself (built-in) and from each MCP server</p>
-    <div class="legend"></div>
-    <div id="sources"></div>
-  </section>
-  <section class="card" id="plugin-card">
-    <h2>By plugin</h2>
-    <p class="muted">Estimated tokens each plugin adds to this request. Click a plugin to see its parts. Its MCP tools also count under By source.</p>
-    <div class="legend" id="plugin-legend"></div>
-    <div id="plugins"></div>
-    <div id="plugin-notes"></div>
-  </section>
-  <section class="card">
-    <h2>By tool</h2>
-    <p class="muted">Estimated tokens per tool. Click a tool to read what Claude Code sends.</p>
-    <div class="legend"></div>
-    <div id="tools"></div>
-  </section>
-  <details class="card fold" id="deferred">
-    <summary></summary>
-    <p class="muted">Tool search holds back the full descriptions of these tools until Claude asks for them.</p>
-    <div class="names"></div>
-  </details>
-  <details class="card fold">
-    <summary>Table view</summary>
-    <p class="muted">Click a column name to sort by it. Click it again for the other order.</p>
-    <div class="scroll"><table>
-      <thead><tr id="columns"></tr></thead>
-      <tbody id="table"></tbody>
-    </table></div>
-  </details>
-  <p class="muted" id="method"></p>
 </main>
-<div id="tip" role="status"></div>
 <script type="application/json" id="data">__DATA__</script>
 <script>
   const data = JSON.parse(document.getElementById("data").textContent);
@@ -140,26 +93,25 @@
   const number = (value) => Math.round(value).toLocaleString("en-US");
   const inTokens = (bytes) => number(bytes / data.bytesPerToken);
   const tokens = (bytes) => `${inTokens(bytes)} tokens`;
-  const PARTS = [
-    { key: "descriptionBytes", label: "Description", color: "var(--description)" },
-    { key: "parametersBytes", label: "Name and input_schema", color: "var(--parameters)" },
-  ];
-  const PLUGIN_PARTS = [
-    { key: "skillBytes", label: "Skills", color: "var(--skills)" },
-    { key: "agentBytes", label: "Agents", color: "var(--agents)" },
-    { key: "mcpBytes", label: "MCP tools and server instructions", color: "var(--mcp)" },
-  ];
-  const SECTION_PARTS = [{ key: "bytes", color: "var(--text-2)" }];
-  // Every kind of part in the data: the bar segment it counts toward and its name in the table.
+  // What the Kind column says for each `kind` in the data.
   const KINDS = {
-    "skill": { key: "skillBytes", label: "Skill" },
-    "agent": { key: "agentBytes", label: "Agent" },
-    "mcp tool": { key: "mcpBytes", label: "MCP tool" },
-    "mcp tool name": { key: "mcpBytes", label: "MCP tool, sent by name only" },
-    "mcp server instructions": { key: "mcpBytes", label: "MCP server instructions" },
+    "built-in tool": "Built-in tool",
+    "mcp tool": "MCP tool",
+    "built-in tool name": "Built-in tool, sent by name only",
+    "mcp tool name": "MCP tool, sent by name only",
+    "system prompt": "System prompt",
+    "file": "File",
+    "hook": "Hook",
+    "mcp server instructions": "MCP server instructions",
+    "skill": "Skill",
+    "agent": "Agent",
+    "opening text": "Opening text",
+    "text": "Text",
+    "block": "Block",
+    "frame": "Request settings",
   };
 
-  /** Create an element. Text goes in as text, never as HTML: tool descriptions are untrusted. */
+  /** Create an element. Text goes in as text, never as HTML: what a request holds is untrusted. */
   function element(tag, className, text) {
     const node = document.createElement(tag);
     if (className) node.className = className;
@@ -167,62 +119,64 @@
     return node;
   }
 
-  const tip = byId("tip");
-  /** Show the parts of a bar next to the pointer or, on keyboard focus, below the row. */
-  function showTip(item, parts, x, y) {
-    tip.replaceChildren(element("strong", "", tokens(item.bytes)), element("div", "muted", item.name));
-    // A bar of one part would only repeat the first line.
-    for (const part of parts.length > 1 ? parts : []) {
-      const line = element("div");
-      const key = element("i");
-      key.style.background = part.color;
-      line.append(key, element("strong", "", tokens(item[part.key])), element("span", "muted", part.label));
-      tip.append(line);
-    }
-    tip.style.display = "block";
-    tip.style.left = `${Math.min(x + 14, innerWidth - tip.offsetWidth - 8)}px`;
-    tip.style.top = `${Math.min(y + 14, innerHeight - tip.offsetHeight - 8)}px`;
-  }
-  const hideTip = () => { tip.style.display = "none"; };
-
-  /** Build one bar row. Every chart uses it; `parts` names the colors the bar is made of. */
-  function row(tag, item, largest, parts = PARTS) {
-    const node = element(tag, "row");
-    if (tag === "div") node.tabIndex = 0;
+  /** Build the row of a section: its name, a bar as long as its share of the largest section, and its tokens. */
+  function sectionRow(section, largest) {
     const plot = element("div", "plot");
     const bar = element("div", "bar");
-    bar.style.width = `${(item.bytes / largest) * 100}%`;
-    // An empty segment would still take 1px and a gap, and the rounded end with it.
-    for (const part of parts.filter((part) => item[part.key] > 0)) {
-      const segment = element("span");
-      segment.style.background = part.color;
-      segment.style.flex = `${item[part.key]} 0 0`;
-      bar.append(segment);
-    }
+    bar.style.width = `${(section.bytes / largest) * 100}%`;
     plot.append(bar);
-    node.append(element("span", "name", item.name), plot, element("span", "value", tokens(item.bytes)));
-    node.addEventListener("pointermove", (event) => showTip(item, parts, event.clientX, event.clientY));
-    node.addEventListener("pointerleave", hideTip);
-    node.addEventListener("focus", () => {
-      // A click also focuses the row; the pointer already placed the tooltip then.
-      if (!node.matches(":focus-visible")) return;
-      const box = node.getBoundingClientRect();
-      showTip(item, parts, box.left + box.width / 2, box.bottom - 10);
-    });
-    node.addEventListener("blur", hideTip);
-    return node;
+    const row = element("summary");
+    row.append(element("span", "name", section.name), plot, element("span", "value", tokens(section.bytes)));
+    return row;
   }
 
-  const sources = new Map();
-  for (const tool of data.tools) {
-    const total = sources.get(tool.source) ?? { name: tool.source, bytes: 0, descriptionBytes: 0, parametersBytes: 0 };
-    for (const key of ["bytes", "descriptionBytes", "parametersBytes"]) total[key] += tool[key];
-    sources.set(tool.source, total);
+  /** Build the table rows of one item: name, kind and tokens, then what was sent, whole and across the full width. */
+  function itemRows(item) {
+    const name = element("th", "", item.name);
+    name.scope = "row";
+    const head = element("tr");
+    head.append(name, element("td", "muted", KINDS[item.kind] ?? item.kind), element("td", "", tokens(item.bytes)));
+    const rows = element("tbody");
+    rows.append(head);
+    // Most tool names are sent with nothing beside them: a second row would only repeat the name.
+    if (!item.json && item.text.trim() === item.name) return rows;
+
+    const sent = element("td", "sent");
+    sent.colSpan = 3;
+    // Only a tool has both; its two parts need a label to be told apart.
+    const hasBoth = Boolean(item.text && item.json);
+    if (hasBoth) sent.append(element("div", "label", "description"));
+    if (item.text) sent.append(element("pre", "", item.text));
+    if (hasBoth) sent.append(element("div", "label", "Other keys"));
+    if (item.kind === "frame") sent.append(element("div", "label", "… stands for what other items show"));
+    if (item.json) sent.append(element("pre", "", item.json));
+    const line = element("tr");
+    line.append(sent);
+    rows.append(line);
+    return rows;
   }
-  const ranked = [...sources.values()].sort((a, b) => b.bytes - a.bytes);
-  const toolBytes = data.sections.find((section) => section.name === "Tool definitions").bytes;
+
+  /** Build the table of all items in a section. All of it is there from the start, so the browser's own search finds closed text too. */
+  function itemTable(section) {
+    if (section.parts.length === 0) return element("p", "muted", "Nothing in this request.");
+    const head = element("tr");
+    for (const title of ["Part", "Kind", "Tokens (estimate)"]) {
+      const column = element("th", "", title);
+      column.scope = "col";
+      head.append(column);
+    }
+    const table = element("table");
+    table.setAttribute("aria-label", section.name);
+    table.createTHead().append(head);
+    table.append(...section.parts.map(itemRows));
+    return table;
+  }
 
   byId("about").textContent = `${data.model} · ${data.fromLog ? "logged request" : "first request of a new session"} · ${data.capturedAt.replace("T", " ")}`;
+  // `plugins` is null when `claude plugin list` could not run. No section then names a plugin.
+  if (data.fromLog && data.plugins) byId("note").append(" Plugin names are those installed now, not when the log was written.");
+
+  const toolBytes = data.sections.find((section) => section.name === "Tool definitions").bytes;
   const request = data.inputTokens ? `${number(data.inputTokens)} input tokens` : `≈ ${tokens(data.requestBytes)}`;
   for (const [value, label] of [
     [`≈ ${inTokens(toolBytes)}`, "tokens of tool definitions"],
@@ -235,131 +189,25 @@
     byId("tiles").append(tile);
   }
 
-  for (const legend of document.querySelectorAll(".legend")) {
-    for (const part of legend.id === "plugin-legend" ? PLUGIN_PARTS : PARTS) {
-      const entry = element("span");
-      const swatch = element("i");
-      swatch.style.background = part.color;
-      entry.append(swatch, part.label);
-      legend.append(entry);
-    }
-  }
-
-  /** Build a bar row that opens to a table of its parts. Plugins use it, and the sections of the whole request that have parts. */
-  function rowWithParts(item, parts, largest, colors) {
-    const head = element("tr");
-    for (const title of ["Part", "Kind", "Tokens (estimate)"]) head.append(element("th", "", title));
-    const table = element("table", "parts");
-    table.append(head);
-    for (const part of parts) {
-      const name = element("td");
-      name.append(element("div", "", part.name), element("div", "muted text", part.text));
-      const line = element("tr");
-      line.append(name, element("td", "", KINDS[part.kind].label), element("td", "", tokens(part.bytes)));
-      table.append(line);
-    }
-    const fold = element("details");
-    const detail = element("div", "detail");
-    detail.append(table);
-    fold.append(row("summary", item, largest, colors), detail);
-    return fold;
-  }
-
   // "Everything else" stays last even when it is the largest.
   const largestSection = Math.max(...data.sections.map((section) => section.bytes));
   for (const section of data.sections) {
-    byId("sections").append(section.parts.length
-      ? rowWithParts(section, section.parts, largestSection, SECTION_PARTS)
-      : row("div", section, largestSection, SECTION_PARTS));
-  }
-
-  for (const source of ranked) byId("sources").append(row("div", source, ranked[0].bytes));
-
-  /** Draw one row per plugin with its parts in a table below, then what the rows leave out. */
-  function drawPlugins(plugins) {
-    const counted = plugins.filter((plugin) => plugin.bytes > 0);
-    for (const plugin of counted) {
-      const item = { name: plugin.name, bytes: plugin.bytes, skillBytes: 0, agentBytes: 0, mcpBytes: 0 };
-      for (const part of plugin.parts) item[KINDS[part.kind].key] += part.bytes;
-      // `counted` keeps the order of `plugins`, largest first.
-      byId("plugins").append(rowWithParts(item, plugin.parts, counted[0].bytes, PLUGIN_PARTS));
-    }
-
-    const empty = plugins.filter((plugin) => plugin.bytes === 0).map((plugin) => plugin.name);
-    const notes = [
-      empty.length ? `Enabled, with nothing to count: ${empty.join(", ")}.` : "",
-      "Text that a plugin's hook adds counts under Hook text, but toward no plugin: the request does not say which plugin it came from.",
-      data.fromLog ? "Plugin names are those installed now, not when the log was written." : "",
-    ];
-    for (const note of notes.filter(Boolean)) byId("plugin-notes").append(element("p", "muted", note));
-  }
-  // `plugins` is null when `claude plugin list` could not run.
-  if (data.plugins) drawPlugins(data.plugins);
-  byId("plugin-card").hidden = !data.plugins;
-
-  for (const tool of data.tools) {
     const fold = element("details");
+    const row = sectionRow(section, largestSection);
     const detail = element("div", "detail");
-    const schema = element("details", "schema");
-    schema.append(element("summary", "muted", "input_schema"), element("pre", "", JSON.stringify(tool.input_schema, null, 2)));
-    detail.append(element("div", "text", tool.description || "(no description)"), schema);
-    fold.append(row("summary", tool, data.tools[0].bytes), detail);
-    byId("tools").append(fold);
+    detail.append(itemTable(section));
+    fold.append(row, detail);
+    // Enter and Space arrive as a click too.
+    row.addEventListener("click", (event) => {
+      if (!fold.open) return;
+      // The browser would close the section and leave its row far above the window. Close it here and scroll the row back in one step.
+      event.preventDefault();
+      const top = row.getBoundingClientRect().top;
+      fold.open = false;
+      scrollBy(0, row.getBoundingClientRect().top - top);
+    });
+    byId("sections").append(fold);
   }
-
-  const COLUMNS = [
-    { key: "name", label: "Tool" },
-    { key: "source", label: "Source" },
-    { key: "descriptionBytes", label: "Description (tokens)", numeric: true },
-    { key: "parametersBytes", label: "Name and input_schema (tokens)", numeric: true },
-    { key: "bytes", label: "Total (tokens)", numeric: true },
-  ];
-  const lines = data.tools.map((tool) => {
-    const line = element("tr");
-    for (const { key, numeric } of COLUMNS) line.append(element("td", "", numeric ? inTokens(tool[key]) : tool[key]));
-    return { tool, line };
-  });
-
-  /** Sort the table view by one column and mark its header. Runs once at load, then on each click on a column name. */
-  function sortTable({ key, numeric }, header, order) {
-    const sign = order === "ascending" ? 1 : -1;
-    const compare = numeric ? (a, b) => a[key] - b[key] : (a, b) => a[key].localeCompare(b[key]);
-    // `lines` keeps the order of `data.tools`, so equal values stay largest tool first.
-    const sorted = lines.toSorted((a, b) => sign * compare(a.tool, b.tool));
-    byId("table").replaceChildren(...sorted.map(({ line }) => line));
-    for (const other of byId("columns").children) other.removeAttribute("aria-sort");
-    header.setAttribute("aria-sort", order);
-  }
-
-  for (const column of COLUMNS) {
-    const header = element("th");
-    const button = element("button", "", column.label);
-    button.type = "button";
-    // The first click shows the largest number or the first name; the next one turns the order around.
-    const [first, second] = column.numeric ? ["descending", "ascending"] : ["ascending", "descending"];
-    button.addEventListener("click", () => sortTable(column, header, header.getAttribute("aria-sort") === first ? second : first));
-    header.append(button);
-    byId("columns").append(header);
-    if (column.key === "bytes") sortTable(column, header, "descending");
-  }
-
-  const deferred = new Map();
-  for (const name of data.deferred) {
-    const source = /^mcp__(.+?)__/.exec(name)?.[1] ?? "built-in";
-    deferred.set(source, [...(deferred.get(source) ?? []), name]);
-  }
-  byId("deferred").querySelector("summary").textContent = `Sent by name only (${number(data.deferred.length)})`;
-  for (const [source, names] of [...deferred].sort((a, b) => b[1].length - a[1].length)) {
-    const group = element("div");
-    group.append(element("strong", "", `${source} (${names.length})`), element("div", "muted", names.join(", ")));
-    byId("deferred").querySelector(".names").append(group);
-  }
-  // Without tool search every tool is sent in full and there is nothing to list.
-  byId("deferred").hidden = data.deferred.length === 0;
-
-  byId("method").textContent = data.inputTokens
-    ? `Every token count but the input tokens of the request is an estimate: bytes ÷ ${data.bytesPerToken.toFixed(2)}, the bytes per billed input token of this request.`
-    : `Every token count is an estimate: bytes ÷ ${data.bytesPerToken.toFixed(2)}. The reply carried no usage to measure the real ratio.`;
 </script>
 </body>
 </html>
