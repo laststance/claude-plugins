@@ -1798,7 +1798,7 @@ export const RECORDINGS = {
       ],
       "/repo> git -c core.splitIndex=false -c core.hooksPath=/dev/null write-tree --missing-ok": [
         0,
-        "1451169a16a05466b56013a4b93074b7d9bd79bf\n",
+        "ecf0f3621abd04dde5a0f08df7fd7f76ed41c78f\n",
         ""
       ]
     },
@@ -1833,6 +1833,13 @@ export const RECORDINGS = {
           "isLink": false
         },
         {
+          "name": "plain.txt",
+          "kind": "file",
+          "size": 200,
+          "mtimeMs": 0,
+          "isLink": false
+        },
+        {
           "name": "small.txt",
           "kind": "file",
           "size": 200,
@@ -1847,7 +1854,7 @@ export const RECORDINGS = {
     "runs": {
       "/repo> git ls-files --modified --others --exclude-standard --deduplicate -z": [
         0,
-        "app.old.log\u0000dump.bin\u0000moved.txt\u0000app.log\u0000moved-before.txt\u0000small.txt\u0000",
+        "app.old.log\u0000constructor\u0000dump.bin\u0000moved.txt\u0000app.log\u0000moved-before.txt\u0000plain.txt\u0000small.txt\u0000",
         ""
       ],
       "/repo> git -c core.splitIndex=false -c core.hooksPath=/dev/null update-index --force-remove -- app.log": [
@@ -1862,7 +1869,7 @@ export const RECORDINGS = {
       ],
       "/repo> git -c core.splitIndex=false -c core.hooksPath=/dev/null write-tree --missing-ok": [
         0,
-        "7adaadf81721c276b35cb864197162f3f6c710ad\n",
+        "b7eec27e4c4395d32eb638eb2b543813806d7ba2\n",
         ""
       ],
       "/repo> git rev-parse --show-toplevel": [
@@ -1877,27 +1884,27 @@ export const RECORDINGS = {
       ],
       "/repo> git rev-parse --verify --quiet --short HEAD": [
         0,
-        "48b0cc0\n",
+        "a20e2d3\n",
         ""
       ],
-      "/repo> git -c core.quotePath=false -c diff.autoRefreshIndex=true diff --no-color --no-ext-diff --no-textconv --no-relative --src-prefix=a/ --dst-prefix=b/ --submodule=short -M --raw --numstat -z 1451169a16a05466b56013a4b93074b7d9bd79bf 7adaadf81721c276b35cb864197162f3f6c710ad --": [
+      "/repo> git -c core.quotePath=false -c diff.autoRefreshIndex=true diff --no-color --no-ext-diff --no-textconv --no-relative --src-prefix=a/ --dst-prefix=b/ --submodule=short -M --raw --numstat -z ecf0f3621abd04dde5a0f08df7fd7f76ed41c78f b7eec27e4c4395d32eb638eb2b543813806d7ba2 --": [
         0,
-        ":100644 100644 96cc558 96cc558 R100\u0000app.log\u0000app.old.log\u0000:100644 100644 89e4a41 89e4a41 R100\u0000small.txt\u0000dump.bin\u0000:100644 100644 0ded58f 0ded58f R100\u0000moved-before.txt\u0000moved.txt\u00000\t0\t\u0000app.log\u0000app.old.log\u00000\t0\t\u0000small.txt\u0000dump.bin\u00000\t0\t\u0000moved-before.txt\u0000moved.txt\u0000",
+        ":100644 100644 96cc558 96cc558 R100\u0000app.log\u0000app.old.log\u0000:100644 100644 f82efea f82efea R100\u0000plain.txt\u0000constructor\u0000:100644 100644 89e4a41 89e4a41 R100\u0000small.txt\u0000dump.bin\u0000:100644 100644 0ded58f 0ded58f R100\u0000moved-before.txt\u0000moved.txt\u00000\t0\t\u0000app.log\u0000app.old.log\u00000\t0\t\u0000plain.txt\u0000constructor\u00000\t0\t\u0000small.txt\u0000dump.bin\u00000\t0\t\u0000moved-before.txt\u0000moved.txt\u0000",
         ""
       ],
-      "/repo> git -c core.quotePath=false -c diff.autoRefreshIndex=true diff --no-color --no-ext-diff --no-textconv --no-relative --src-prefix=a/ --dst-prefix=b/ --submodule=short -M --no-renames --raw --numstat -z 1451169a16a05466b56013a4b93074b7d9bd79bf 7adaadf81721c276b35cb864197162f3f6c710ad --": [
+      "/repo> git -c core.quotePath=false -c diff.autoRefreshIndex=true diff --no-color --no-ext-diff --no-textconv --no-relative --src-prefix=a/ --dst-prefix=b/ --submodule=short -M --no-renames --raw --numstat -z ecf0f3621abd04dde5a0f08df7fd7f76ed41c78f b7eec27e4c4395d32eb638eb2b543813806d7ba2 --": [
         0,
-        ":100644 000000 96cc558 0000000 D\u0000app.log\u0000:000000 100644 0000000 96cc558 A\u0000app.old.log\u0000:000000 100644 0000000 89e4a41 A\u0000dump.bin\u0000:100644 000000 0ded58f 0000000 D\u0000moved-before.txt\u0000:000000 100644 0000000 0ded58f A\u0000moved.txt\u0000:100644 000000 89e4a41 0000000 D\u0000small.txt\u00000\t50\tapp.log\u000050\t0\tapp.old.log\u000050\t0\tdump.bin\u00000\t50\tmoved-before.txt\u000050\t0\tmoved.txt\u00000\t50\tsmall.txt\u0000",
+        ":100644 000000 96cc558 0000000 D\u0000app.log\u0000:000000 100644 0000000 96cc558 A\u0000app.old.log\u0000:000000 100644 0000000 f82efea A\u0000constructor\u0000:000000 100644 0000000 89e4a41 A\u0000dump.bin\u0000:100644 000000 0ded58f 0000000 D\u0000moved-before.txt\u0000:000000 100644 0000000 0ded58f A\u0000moved.txt\u0000:100644 000000 f82efea 0000000 D\u0000plain.txt\u0000:100644 000000 89e4a41 0000000 D\u0000small.txt\u00000\t50\tapp.log\u000050\t0\tapp.old.log\u000050\t0\tconstructor\u000050\t0\tdump.bin\u00000\t50\tmoved-before.txt\u000050\t0\tmoved.txt\u00000\t50\tplain.txt\u00000\t50\tsmall.txt\u0000",
         ""
       ],
-      "/repo> git -c core.quotePath=false -c diff.autoRefreshIndex=true diff --no-color --no-ext-diff --no-textconv --no-relative --src-prefix=a/ --dst-prefix=b/ --submodule=short -M --patch -U3 --inter-hunk-context=0 1451169a16a05466b56013a4b93074b7d9bd79bf 7adaadf81721c276b35cb864197162f3f6c710ad -- app.old.log": [
+      "/repo> git -c core.quotePath=false -c diff.autoRefreshIndex=true diff --no-color --no-ext-diff --no-textconv --no-relative --src-prefix=a/ --dst-prefix=b/ --submodule=short -M --patch -U3 --inter-hunk-context=0 ecf0f3621abd04dde5a0f08df7fd7f76ed41c78f b7eec27e4c4395d32eb638eb2b543813806d7ba2 -- app.old.log": [
         0,
         "diff --git a/app.old.log b/app.old.log\nnew file mode 100644\nindex 0000000..96cc558\n--- /dev/null\n+++ b/app.old.log\n@@ -0,0 +1,50 @@\n+1\n+2\n+3\n+4\n+5\n+6\n+7\n+8\n+9\n+10\n+11\n+12\n+13\n+14\n+15\n+16\n+17\n+18\n+19\n+20\n+21\n+22\n+23\n+24\n+25\n+26\n+27\n+28\n+29\n+30\n+31\n+32\n+33\n+34\n+35\n+36\n+37\n+38\n+39\n+40\n+41\n+42\n+43\n+44\n+45\n+46\n+47\n+48\n+49\n+50\n",
         ""
       ],
-      "/repo> git grep --no-color --no-recurse-submodules --count -z -I -e  7adaadf81721c276b35cb864197162f3f6c710ad -- app.old.log": [
+      "/repo> git grep --no-color --no-recurse-submodules --count -z -I -e  b7eec27e4c4395d32eb638eb2b543813806d7ba2 -- app.old.log": [
         0,
-        "7adaadf81721c276b35cb864197162f3f6c710ad:app.old.log\u000050\n",
+        "b7eec27e4c4395d32eb638eb2b543813806d7ba2:app.old.log\u000050\n",
         ""
       ],
       "/repo> rm -rf /record": [
@@ -1926,6 +1933,13 @@ export const RECORDINGS = {
           "name": "app.old.log",
           "kind": "file",
           "size": 141,
+          "mtimeMs": 0,
+          "isLink": false
+        },
+        {
+          "name": "constructor",
+          "kind": "file",
+          "size": 200,
           "mtimeMs": 0,
           "isLink": false
         },

@@ -40,7 +40,7 @@ Claude Code gives a panel at most 45% of the terminal's width. Drag its border t
 ## Changes
 
 - `Branch` compares your branch and your uncommitted edits with the base branch, `Unstaged` and `Staged` do what Git calls them. The base is the default branch of `origin`; click it to pick another.
-- `Commit` shows one commit: the newest one until you click it and pick another from the list. `Commit` in the first menu brings the newest one back.
+- `Commit` shows one commit: the newest one until you click it and pick another from the list. `Commit` picked once more in the first menu brings the newest one back.
 - `Last turn` shows what the newest turn of your main chat changed, with whatever tool, commits and subagents included. It knows that also when Changes was closed meanwhile.
 - New rows appear as Claude works, and the line you read stays where it is.
 - Click a bar of `unmodified lines` to open them. Click a line that ends in `…` to see all of it.

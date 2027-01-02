@@ -140,6 +140,30 @@ describe('a side chat after a restart of Claude Code', () => {
     })
   }
 
+  test('tells the text of a command that ended before Retry from that of one that ended after the answer', () => {
+    // Arrange: Retry moved the question behind the first of the two
+    const end = { kind: 'answered', at: 1000 }
+    const ended = { question: null, askedAt: 0, end }
+    const notice = { role: 'user', content: [said('<task-notification>\n<status>completed</status>\n</task-notification>')] }
+    const wrote = (text: string) => ({ role: 'assistant', content: [said(text)] })
+    const record = [
+      ...opening('first'),
+      wrote('API Error: 529 overloaded'),
+      notice,
+      wrote('One command has ended.'),
+      { role: 'user', content: [coordinator('Answer my last question.')] },
+      wrote('The answer.'),
+      notice,
+      wrote('Another one has ended.'),
+    ]
+
+    // Act
+    const turns = readTurns(record as never, [ended, { question: 'first', askedAt: 0, end }, ended] as never)
+
+    // Assert
+    expect(turns.map(({ answer: text }) => text)).toEqual(['One command has ended.', 'The answer.', 'Another one has ended.'])
+  })
+
   test('leaves the text about a command that ended before the question, when two more ended until Retry', async ($, on) => {
     // Arrange
     const notice: RecordedMessage = { role: 'user', content: [said('<task-notification>\n<status>completed</status>\n</task-notification>')] }
@@ -540,7 +564,10 @@ describe('a side chat whose agent was compacted, after /clear and /resume', () =
 
     const ofTheFirst = readTurns([SUMMARY, RETRY, assistant('One.')] as never, [{ question: 'first', askedAt: 0, end: answered }] as never)
 
+    const withTheSameAskedAgain = readTurns([SUMMARY, RETRY, assistant('Two.'), coordinated('second'), assistant('Two again.')] as never, [first, { question: 'second', askedAt: 0, end: answered }, { question: 'second', askedAt: 0, end: answered }] as never)
+
     // Assert
+    expect(withTheSameAskedAgain.map(({ answer: text }) => text)).toEqual(['One.', 'Two.', 'Two again.'])
     expect(ofTheFirst.map(({ answer: text }) => text)).toEqual(['One.'])
     expect(beforeOneThatNeverArrived.map(({ answer: text }) => text)).toEqual(['One.', 'The command has ended.', ''])
     expect(ofTheQuestion.map(({ answer: text }) => text)).toEqual(['One.', 'The command has ended.', 'Two.'])

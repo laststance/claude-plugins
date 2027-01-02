@@ -43,7 +43,10 @@ export function readTurns(messages: readonly ApiMessage[], kept: readonly KeptTu
   let sinceRetry: Written[] = []
   for (const [at, { role, block, text }] of blocks.entries()) {
     const timesToCome = (question: string) => blocks.slice(at + 1).filter(later => later.role === 'user' && !later.text.includes(NOTICE) && hasLines(later.text, question)).length
-    const begun = role === 'user' ? (findBegun(turns, index, text, timesToCome) ?? findRetried(turns, index, text, timesToCome)) : undefined
+    const isNotice = role === 'user' && text.includes(NOTICE)
+    // One of a turn that Retry moved the question behind. Its text is sorted in when Retry comes
+    const isMoved = isNotice && moved.length > sinceRetry.length + beforeRetry.length && isRetryNext(blocks.slice(at + 1))
+    const begun = role === 'user' && !isMoved ? (findBegun(turns, index, text, timesToCome) ?? findRetried(turns, index, text, timesToCome)) : undefined
     if (begun !== undefined) {
       index = begun
       moved = findMoved(turns, index)
@@ -64,7 +67,7 @@ export function readTurns(messages: readonly ApiMessage[], kept: readonly KeptTu
       for (const [back, turnBefore] of moved.toReversed().entries()) Object.assign(turnBefore, beforeRetry.at(-1 - back))
       // Retry asked for the same answer again, so what came before it is void
       Object.assign(turn, { answer: '', steps: [] })
-    } else if (begun === undefined && text.includes(NOTICE)) sinceRetry.push({ answer: '', steps: [] })
+    } else if (begun === undefined && isNotice) sinceRetry.push({ answer: '', steps: [] })
   }
   return turns
 }
@@ -99,8 +102,17 @@ function findBegun(turns: readonly ChatTurn[], index: number, text: string, time
   if (question === undefined || question === null) return undefined
   // After a compaction the record still has the end of what came before. When the same words come more often than they were asked
   // since, this is one of those from before
-  const timesAsked = turns.filter((turn, at) => at > found && turn.question !== null && isInRecord(turn) && hasLines(turn.question, question)).length
-  return turns.some(turn => turn.isCompacted) && timesToCome(question) > timesAsked ? undefined : found
+  return turns.some(turn => turn.isCompacted) && timesToCome(question) >= timesAsked(turns.slice(found), question) ? undefined : found
+}
+
+/** Counts the turns whose question the record has in these words. */
+const timesAsked = (turns: readonly ChatTurn[], question: string) =>
+  turns.filter(turn => turn.question !== null && isInRecord(turn) && hasLines(turn.question, question)).length
+
+/** Whether Retry comes before any other word of the person; the notices between them asked nothing. */
+function isRetryNext(later: readonly { role: string; text: string }[]): boolean {
+  const next = later.find(({ role, text }) => role === 'user' && text.trim() !== '' && !text.includes(NOTICE))
+  return next !== undefined && hasLines(next.text, RETRY_TEXT)
 }
 
 /** Whether the side agent's record can have the question of a turn: one that never reached the agent is not in it. */
@@ -126,7 +138,7 @@ function findRetried(turns: readonly ChatTurn[], index: number, text: string, ti
   const next = turns[nextAt]
   if (next === undefined) return undefined
   // A turn without a question can be tried again too: this one, or the next when this one is from before the compaction
-  const isRetried = next.question === null ? now?.isCompacted === true : timesToCome(next.question) === 0
+  const isRetried = next.question === null ? now?.isCompacted === true : timesToCome(next.question) < timesAsked(turns.slice(nextAt), next.question)
   return isRetried ? nextAt : undefined
 }
 

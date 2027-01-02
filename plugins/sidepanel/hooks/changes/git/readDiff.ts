@@ -49,7 +49,7 @@ export async function* readDiff(
   ])
   let named = filesIn(list)
   // A tree without a file that was left out says nothing of it, so Git is wrong to take it for the old or the new name of another
-  const isLeftOut = (path: string | null) => path !== null && (path in leftOut.start || path in leftOut.end)
+  const isLeftOut = (path: string | null) => path !== null && (Object.hasOwn(leftOut.start, path) || Object.hasOwn(leftOut.end, path))
   const wrong = named.filter(({ path, oldPath }) => oldPath !== null && (isLeftOut(path) || isLeftOut(oldPath)))
   if (wrong.length > 0) {
     const apart = new Set(wrong.flatMap(({ path, oldPath }) => [path, oldPath]))

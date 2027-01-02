@@ -18,16 +18,16 @@ export type MenuEntry = Choice | { kind: 'words'; text: string }
 
 /** Picks what Changes compares, and reads Git again. */
 async function pick($: EngineInterface, entry: Choice): Promise<void> {
-  await changeView($, view => ({ ...view, menu: null, ...choiceOf(entry) }))
+  await changeView($, view => ({ ...view, menu: null, ...choiceOf(entry, view) }))
   scheduleReading($)
 }
 
 /** What a picked entry changes in the view. */
-function choiceOf(entry: Choice): Partial<ChangesView> {
+function choiceOf(entry: Choice, view: ChangesView): Partial<ChangesView> {
   switch (entry.kind) {
     case 'scope':
-      // Commit begins at the newest one, which is the way back from one that was picked
-      return entry.scope === 'commit' ? { scope: 'commit', commit: null } : { scope: entry.scope }
+      // A second press on Commit is the way back from a picked one to the newest
+      return entry.scope === 'commit' && view.scope === 'commit' ? { commit: null } : { scope: entry.scope }
     case 'base':
       return { base: entry.base }
     case 'commit':

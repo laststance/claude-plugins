@@ -388,7 +388,7 @@ describe('Last turn', () => {
     const { diff } = await lastTurnOf('a turn that saved a file aside')
 
     // Assert: `app.log` was saved as `app.old.log` and grew, and `small.txt` took the place of the large `dump.bin`
-    expect(namesOf(diff)).toEqual(['M app.log +0 -0', 'A app.old.log +50 -0', 'M dump.bin +0 -0', 'R moved-before.txt → moved.txt +0 -0', 'D small.txt +0 -50'])
+    expect(namesOf(diff)).toEqual(['M app.log +0 -0', 'A app.old.log +50 -0', 'R plain.txt → constructor +0 -0', 'M dump.bin +0 -0', 'R moved-before.txt → moved.txt +0 -0', 'D small.txt +0 -50'])
     expect([underHeader(diff, 'app.log'), fileIn(diff, 'app.old.log').body.kind]).toEqual(['Too large to show', 'hunks'])
   })
 

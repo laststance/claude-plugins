@@ -82,7 +82,7 @@ When the tabs need more room than there is, the active tab, `+` and `⤢` always
 |---|---|---|
 | 0:02 | `Branch ⌄ +499 -226` | Same. Starts on Branch. The recording never opens this menu; the owner chose its entries on 2027-01-01: Branch, Unstaged, Staged. Since 0.1.2 also Commit and Last turn, which the Codex docs name |
 | 0:02, 1:45 | `main → origin/main ⌄`; narrow, only `origin/main ⌄` | Same. The menu lists the 50 branches with the newest commits, local and remote |
-| never | The commit, for the entry Commit | `1a2b3c4 Subject ⌄` in the place of the base, cut as the base is. The menu lists the 50 newest commits of the branch, newest first, with a check mark at the one that shows. Nothing picked shows the newest, also after a new one. `Commit` in the first menu goes back to that. A commit that could not be read has its short hash there, so the menu stays the way to another one |
+| never | The commit, for the entry Commit | `1a2b3c4 Subject ⌄` in the place of the base, cut as the base is. The menu lists the 50 newest commits of the branch, newest first, with a check mark at the one that shows. Nothing picked shows the newest, also after a new one. `Commit` picked once more in the first menu goes back to that. A commit that could not be read has its short hash there, so the menu stays the way to another one |
 | 1:47 | `Open PR` | Opens the pull request in the browser. Dim when there is none |
 | 0:14 | `Refresh` | Same. It reads the files again and never fetches |
 | 0:02 | `Refreshing…`, dim, while it reads again | Same |

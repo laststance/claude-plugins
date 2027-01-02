@@ -382,7 +382,7 @@ describe('the commit in the scope row', () => {
     ])
   })
 
-  test('a press on a commit shows that one, also the first of the list, and `Commit` in the first menu goes back to the newest', async ($, on) => {
+  test('a press on a commit shows that one, also the first of the list, and `Commit` picked once more goes back to the newest', async ($, on) => {
     // Arrange
     const world = changesWorld({ columns: 58, rows: 10 }, { scope: 'commit', commit: OLDER.hash })
     world.answerGit('log', listOf(NEWEST, OLDER))
@@ -396,12 +396,16 @@ describe('the commit in the scope row', () => {
     await ui.screen()
     await ui.press({ key: `pick ${NEWEST.name}` })
     const picked = world.view().commit
-    await ui.press({ key: 'scope menu' })
-    await ui.screen()
-    await ui.press({ key: 'pick Commit' })
+    const afterEach: (string | null)[] = []
+    for (const name of ['Staged', 'Commit', 'Commit']) {
+      await ui.press({ key: 'scope menu' })
+      await ui.screen()
+      await ui.press({ key: `pick ${name}` })
+      afterEach.push(world.view().commit)
+    }
 
-    // Assert
-    expect([picked, world.view().commit]).toEqual([NEWEST.hash, null])
+    // Assert: on the way back from another entry the picked one is still there
+    expect([picked, ...afterEach]).toEqual([NEWEST.hash, NEWEST.hash, NEWEST.hash, null])
   })
 
   test('a commit that could not be read keeps its menu, so that another one can be picked', async ($, on) => {

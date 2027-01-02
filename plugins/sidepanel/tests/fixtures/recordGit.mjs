@@ -528,6 +528,7 @@ await recordTurn(
     write('app.log', numbers(1, 50))
     write('moved-before.txt', numbers(101, 150))
     write('small.txt', numbers(201, 250))
+    write('plain.txt', numbers(301, 350))
     git('add', '.')
     git('commit', '-qm', 'base')
     write('dump.bin', 'y'.repeat(MORE_THAN_4_MIB))
@@ -537,6 +538,8 @@ await recordTurn(
     write('app.old.log', numbers(1, 50))
     write('app.log', 'x'.repeat(MORE_THAN_4_MIB))
     renameSync(join(top, 'moved-before.txt'), join(top, 'moved.txt'))
+    // Every object of JavaScript has something of this name
+    renameSync(join(top, 'plain.txt'), join(top, 'constructor'))
     // And this one as if it were new, since no tree holds what it was before
     renameSync(join(top, 'small.txt'), join(top, 'dump.bin'))
   },
