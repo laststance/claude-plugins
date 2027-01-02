@@ -30,7 +30,7 @@
   .card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; }
   .tile b { display: block; font-size: 28px; font-weight: 600; line-height: 1.25; }
   #sections { margin-top: 12px; }
-  /* Until the script has measured the row: a page that loads with the address of an item scrolls before that. */
+  /* The height of the open row, until the script has measured it: a page that loads with the address of an item scrolls before that. */
   details { --section-row: 28px; }
   summary { display: grid; grid-template-columns: minmax(0, 300px) minmax(0, 1fr) 104px; gap: 14px; align-items: center;
     min-height: 28px; padding: 0 6px; border-radius: 6px; cursor: pointer; list-style: none; }
@@ -42,6 +42,13 @@
   [open] .name::after { content: " ▾" / ""; }
   .plot { border-left: 1px solid var(--axis); padding: 5px 0; }
   .bar { height: 14px; border-radius: 0 4px 4px 0; background: var(--text-2); }
+  /* The item being read stands in place of the bar, so the row keeps its height. Text in `content` is no hit for the browser's own search. */
+  summary:has([data-item]) { grid-template-columns: fit-content(300px) minmax(0, 1fr) 104px; }
+  .plot[data-item] { display: flex; gap: 8px; padding: 0 0 0 10px; }
+  .plot[data-item] .bar { display: none; }
+  /* rtl cuts a name that is too long at its start: tools of one MCP server differ at the end. U+200E keeps the signs of the name in their order. */
+  .plot[data-item]::before { content: "\200e" attr(data-item) "\200e" / ""; direction: rtl; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .plot[data-item]::after { content: attr(data-tokens) / ""; color: var(--text-2); font-weight: 400; white-space: nowrap; }
   .value { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
   /* The row of an open section stays in the window while its items scroll by. It needs a background of its own,
      and no box around the table may have an `overflow`, which would end the sticking. */
@@ -56,38 +63,34 @@
   .links a span:first-child { overflow-wrap: anywhere; min-width: 0; text-decoration: underline; text-decoration-color: var(--axis); text-underline-offset: 3px; }
   .links a:hover span:first-child { text-decoration-color: currentColor; }
   .links .muted { white-space: nowrap; font-variant-numeric: tabular-nums; }
-  /* A link brings its item to the top of the window, and the row of the section stands there. */
-  tbody { scroll-margin-top: var(--section-row); }
-  /* fixed: with automatic widths a long text pushes the columns around. separate: a collapsed border does not move with a row that stays. */
-  table { width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 0; }
+  /* What the browser scrolls to stops below the row of the section, not behind it. */
+  .links a, tbody { scroll-margin-top: var(--section-row); }
+  /* fixed: with automatic widths a long text pushes the columns around. */
+  table { width: 100%; table-layout: fixed; border-collapse: collapse; }
   th, td { padding: 10px 10px 8px 0; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
   thead th { padding-top: 0; color: var(--text-2); font-weight: 500; }
   thead th:nth-child(2) { width: 230px; }
   thead th:nth-child(3) { width: 130px; }
   th:nth-child(3), td:nth-child(3) { padding-right: 0; text-align: right; font-variant-numeric: tabular-nums; }
-  tbody tr:first-child > * { border-top: 1px solid var(--axis); }
-  /* A table row that stays leaves at the end of the table, not of its item. This cuts it off there: a name of three lines would show below the next name of one line. */
-  tbody { clip-path: inset(0); }
-  /* The row of an item stays too, under the row of its section. With a name of many lines both take half of the window at most. */
-  tbody tr:not(:last-child) { position: sticky; top: min(var(--section-row), 50vh - var(--item-row)); background: var(--page); }
-  tbody tr:not(:last-child) > * { border-bottom: 1px solid var(--line); }
+  tbody { border-top: 1px solid var(--axis); }
   /* pre-wrap: a text of one line can stand here alone, and keeps its spaces. */
   tbody th { font-weight: 600; white-space: pre-wrap; }
-  .sent { padding: 8px 0 18px; }
+  .sent { padding: 0 0 18px; }
   .label { margin-bottom: 4px; color: var(--text-2); font-size: 12px; }
   pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; font: 13px/1.6 ui-monospace, Menlo, monospace; }
   pre + .label { margin-top: 12px; }
   @media (max-width: 640px) {
     body { padding: 20px 12px 48px; }
     .card { padding: 14px 12px; }
-    summary { grid-template-columns: minmax(0, 1fr) 104px; padding: 6px; }
+    summary, summary:has([data-item]) { grid-template-columns: minmax(0, 1fr) 104px; }
+    summary { padding: 6px; }
     .plot { grid-column: 1 / -1; grid-row: 2; }
+    /* Two lines: the longest names of a section wrap here. */
+    details { --section-row: 54px; }
     /* Without its bar the row that sticks covers less of the text. */
     [open] .plot { display: none; }
     .detail { margin: 0 0 12px; padding: 10px 0 0; border: 0; background: none; }
     thead th:nth-child(n + 2) { width: 96px; }
-    /* Two rows that stay would take too much of a small window. */
-    tbody tr:not(:last-child) { position: static; background: none; }
   }
 </style>
 </head>
@@ -138,12 +141,9 @@
     return node;
   }
 
-  // The styles need the height of each row that stays in the window, and a name wraps at some widths.
+  // The name of a section wraps at some widths, and then its row is higher.
   const heights = new ResizeObserver((entries) => {
-    for (const { target: row } of entries) {
-      const height = row.localName === "summary" ? "--section-row" : "--item-row";
-      row.parentElement.style.setProperty(height, `${row.getBoundingClientRect().height}px`);
-    }
+    for (const { target: row } of entries) row.parentElement.style.setProperty("--section-row", `${row.offsetHeight}px`);
   });
 
   /** Return the `id` of an item's rows, for its link. It holds its place and not its name: a name is untrusted, and two items can have the same. */
@@ -186,14 +186,12 @@
     const line = element("tr");
     line.append(sent);
     rows.append(line);
-    heights.observe(head);
     return rows;
   }
 
-  /** Build the links over the table of a section, one to each item. They start hidden: only a long table needs them. */
+  /** Build the links over the table of a section, one to each item. */
   function itemLinks(section) {
     const links = element("nav", "links");
-    links.hidden = true;
     links.setAttribute("aria-label", `Items of ${section.name}`);
     for (const item of section.parts) {
       const link = element("a");
@@ -224,6 +222,30 @@
     return table;
   }
 
+  /**
+   * Name the item being read in the row of its section, once the item's own row is behind it. Runs when the page scrolls or gets another
+   * size, and when a section opens or closes.
+   *
+   * The item's own row does not stay in the window: two rows that stay hide more than Page Down repeats, and lines would go unread.
+   */
+  function nameItems() {
+    for (const row of document.querySelectorAll("summary")) {
+      const { bottom } = row.getBoundingClientRect();
+      const item = document.elementFromPoint(innerWidth / 2, bottom + 1)?.closest("tbody");
+      const { dataset } = row.querySelector(".plot");
+      // Below the row of a closed section stands another section.
+      if (row.parentElement.contains(item) && item.rows[0].getBoundingClientRect().bottom <= bottom) {
+        const [name, , size] = item.rows[0].cells;
+        Object.assign(dataset, { item: name.textContent, tokens: size.textContent });
+      } else {
+        delete dataset.item;
+        delete dataset.tokens;
+      }
+    }
+  }
+  addEventListener("scroll", nameItems, { passive: true });
+  addEventListener("resize", nameItems);
+
   byId("about").textContent = `${data.model} · ${data.fromLog ? "logged request" : "first request of a new session"} · ${data.capturedAt.replace("T", " ")}`;
   // `plugins` is null when `claude plugin list` could not run. No section then names a plugin.
   if (data.fromLog && data.plugins) byId("note").append(" Plugin names are those installed now, not when the log was written.");
@@ -248,21 +270,33 @@
     const row = sectionRow(section, largestSection);
     const detail = element("div", "detail");
     const items = itemTable(section);
-    if (section.parts.length > 1) {
-      const links = itemLinks(section);
-      detail.append(links);
-      // The table gets its size when the section opens, by a click or by the browser's own search. The links are there before the browser draws it.
-      new ResizeObserver(() => { links.hidden = items.offsetHeight <= innerHeight; }).observe(items);
-    }
+    const links = itemLinks(section);
+    if (section.parts.length > 1) detail.append(links);
     detail.append(items);
     fold.append(row, detail);
     heights.observe(row);
+    /**
+     * Show the links when they help: the table does not fit the window, and they take a quarter of its height at most. Names that
+     * stand alone on a narrow screen make a list as long as the table. In a closed section the links stay shown: when the browser
+     * opens it to scroll to an item, none may come in above that item afterwards.
+     */
+    const showLinks = () => {
+      links.hidden = false;
+      if (fold.open) links.hidden = row.offsetHeight + items.offsetHeight <= innerHeight || links.offsetHeight * 4 > items.offsetHeight;
+    };
+    fold.addEventListener("toggle", showLinks);
+    fold.addEventListener("toggle", nameItems);
+    addEventListener("resize", showLinks);
     // Enter and Space arrive as a click too.
     row.addEventListener("click", (event) => {
-      if (!fold.open) return;
-      // The browser would close the section and leave its row far above the window. Close it here and scroll the row back in one step.
-      // A closed page too short to scroll that far shows the row lower.
       event.preventDefault();
+      if (!fold.open) {
+        fold.open = true;
+        showLinks(); // `toggle` comes after the browser has drawn the section
+        return;
+      }
+      // The browser would leave the row of the closed section far above the window. Scroll it back in one step.
+      // A closed page too short to scroll that far shows the row lower.
       const top = row.getBoundingClientRect().top;
       fold.open = false;
       scrollBy(0, row.getBoundingClientRect().top - top);

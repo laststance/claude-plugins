@@ -60,7 +60,7 @@ You can also ask in your own words, such as "which MCP server or plugin fills my
 
 In the graph, the row of an open section stays at the top of the window while you read. Click it to close the section.
 
-When a section has more than one item and does not fit the window, it starts with a link to each item. Click one to go to that item. In a window wider than 640 px, the row with the item's name, kind and tokens stays at the top too.
+When a section does not fit the window, it starts with a link to each of its items. Click one to go to that item. The links stay out where they would be nearly as long as the items themselves, as in a list of names on a phone. In a window wider than 640 px, the row of the section also names the item you are reading, with its tokens.
 
 The graph (HTML) and its data (JSON) land in `~/.claude/tool-description-graph/`, or under `$CLAUDE_CONFIG_DIR` when you set it. Each run gets its own two files, named for the time it started.
 

@@ -50,7 +50,7 @@ Give every size in tokens, and write the word each time: "7,289 tokens", not "7,
 
 **Everything else** is the prompt, the environment, list headings and request settings.
 
-In the graph, a click on a section shows every item in it with its name, its tokens and its text as it was sent. A long section starts with a link to each item. In the JSON file the items are the `parts` of each entry in `sections`.
+In the graph, a click on a section shows every item in it with its name, its tokens and its text as it was sent. A long section starts with a link to each item, and its row names the item being read. In the JSON file the items are the `parts` of each entry in `sections`.
 
 Text that a plugin's hook adds counts under **Hook text**, but toward no plugin, because the request does not say which plugin it came from. When the script says `claude plugin list` failed, tell the user that the graph shows all skills as one section and all agents as another.
 
