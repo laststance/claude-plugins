@@ -28,6 +28,8 @@ export type ChatEvent =
   /** `×` on a queued question; `index` is where it stood when it was drawn. */
   | { kind: 'unqueue'; index: number; question: string }
   | { kind: 'retry'; at: number }
+  /** `×` on the tab: what runs is about to be stopped, and its end must send no question that waits. */
+  | { kind: 'closing' }
   /** Another conversation takes the place of this one, or the plugin is turned off: nobody hears the end of an answer. */
   | { kind: 'session ended'; answer: string; at: number }
 
@@ -109,9 +111,10 @@ export function moveChat(chat: Chat, event: ChatEvent): Moved {
       const turns = [...chat.turns.filter(turn => turn !== failed), newTurn(question, event.at, failed.end.isAsked)]
       return send({ ...chat, turns }, failed.end.isAsked ? RETRY_TEXT : (question ?? RETRY_TEXT))
     }
+    case 'closing':
+      return chat.queue.length === 0 ? stay : { chat: emptyQueue(chat), call: null }
     case 'session ended': {
-      const draft = takeBack(chat.queue, chat.draft)
-      const emptied = { ...chat, queue: [], draft, field: draft }
+      const emptied = emptyQueue(chat)
       if (last?.end.kind !== 'running') return { chat: emptied, call: null }
       return endTurn(emptied, { ...last, answer: event.answer }, { kind: 'stopped', at: event.at })
     }
@@ -130,6 +133,12 @@ export function turnToRetry({ turns }: Pick<Chat, 'turns'>): number {
   if (last === undefined || last.end.kind === 'running') return -1
   const at = last.end.kind === 'failed' ? turns.length - 1 : turns.findLastIndex(turn => turn.question !== null)
   return turns[at]?.end.kind === 'failed' ? at : -1
+}
+
+/** Puts the questions that wait back into the field, over what was typed since. */
+function emptyQueue(chat: Chat): Chat {
+  const draft = takeBack(chat.queue, chat.draft)
+  return { ...chat, queue: [], draft, field: draft }
 }
 
 /** A turn that has just begun. */
