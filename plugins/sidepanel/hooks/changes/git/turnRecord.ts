@@ -4,7 +4,7 @@ import type { FilesRecord, Turn } from '../../../types'
 import { findTop } from './findTop'
 import { PLACES_ARGUMENTS } from './gitArguments'
 import { reasonOf } from './reasonOf'
-import { recordFiles } from './recordFiles'
+import { recordFiles, TOOK_TOO_LONG } from './recordFiles'
 import type { RecordPlace } from './recordFiles'
 import { runGit } from './runGit'
 import { changeTurn, getTurn } from './turnState'
@@ -23,6 +23,9 @@ type Start = {
 }
 
 let starting: Start | null = null
+
+/** Whether the last record came too late. No tool waits then until one is in time, so a large repository costs 5 seconds once. */
+let wasLate = false
 
 /** The last piece of work on a record. They run one after the other, since each goes on with the index of the one before. */
 let last: Promise<unknown> = Promise.resolve()
@@ -56,6 +59,7 @@ export async function startTurn($: EngineInterface, id: string, isContinued: boo
   starting = start
   start.done = inOrder(() => recordStart($, id, isContinued, start)).catch(() => undefined)
   await start.done
+  if (!start.isLate) wasLate = false
   if (starting === start) starting = null
 }
 
@@ -83,7 +87,7 @@ async function recordFirst($: EngineInterface, id: string, top: string, start: S
   try {
     place = await makePlace($, top)
     const files = await recordFiles($, place)
-    if (start.isLate) throw new Error('Took longer than 5 seconds')
+    if (start.isLate) throw new Error(TOOK_TOO_LONG)
     return { kind: 'recorded', id, ...place, start: files, end: null }
   } catch (error) {
     if (place !== null) await removeFolder($, place.folder)
@@ -105,7 +109,8 @@ async function makePlace($: EngineInterface, top: string): Promise<RecordPlace> 
 }
 
 /**
- * Has a tool call that may write wait until the turn's first record is there, 5 seconds at most; then the turn has none.
+ * Has a tool call that may write wait until the turn's first record is there, 5 seconds at most, and not at all when the record
+ * before came too late. A call that goes on without it leaves the turn without a record.
  *
  * @param $ - The engine interface.
  */
@@ -114,9 +119,9 @@ export async function holdForStart($: EngineInterface): Promise<void> {
   const start = starting
   if (start === null || start.isLate) return
   let timer: Timer | undefined
-  const isInTime = await Promise.race([start.done.then(() => true), new Promise<boolean>(resolve => (timer = $.clock.after(MAX_WAIT_MS, () => resolve(false))))])
+  const isInTime = await Promise.race([start.done.then(() => true), new Promise<boolean>(resolve => (timer = $.clock.after(wasLate ? 0 : MAX_WAIT_MS, () => resolve(false))))])
   timer?.cancel()
-  if (!isInTime) start.isLate = true
+  if (!isInTime) start.isLate = wasLate = true
 }
 
 /**

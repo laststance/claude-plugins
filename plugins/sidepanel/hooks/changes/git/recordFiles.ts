@@ -15,6 +15,9 @@ const MAX_COPIED_BYTES = 256 * 1024 * 1024
 /** How many files and repositories are left out by name; each is an argument of one command. */
 const MAX_LEFT_OUT = 200
 
+/** Why a turn has no record, in the panel. */
+export const TOOK_TOO_LONG = 'Took too long to record the files'
+
 /** Where the records of one turn are. The temporary folder has the index they go on with, and the objects Git writes. */
 export type RecordPlace = {
   /** The top folder of the repository. */
@@ -61,7 +64,7 @@ export async function recordFiles($: EngineInterface, place: RecordPlace, earlie
         timeoutMs: Math.max(1, await leftMs()),
       })
     } catch (error) {
-      if ((await leftMs()) <= 0) throw new Error('Took longer than 10 seconds')
+      if ((await leftMs()) <= 0) throw new Error(TOOK_TOO_LONG)
       throw error
     }
   }

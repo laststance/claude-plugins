@@ -167,8 +167,38 @@ describe('the record of a turn', () => {
     // Assert: the second one did not wait again
     expect(justBefore).toBe(false)
     expect(repository.log.filter(entry => entry === 'Bash ran')).toEqual(['Bash ran', 'Bash ran'])
-    expect(await seen()).toEqual(['Could not read the changes: Took longer than 5 seconds'])
+    expect(await seen()).toEqual(['Could not read the changes: Took too long to record the files'])
     expect([...repository.records]).toEqual([])
+  })
+
+  test('after a record that came too late no tool waits, or each turn in a large repository would lose 5 seconds, until one is in time', async ($, on) => {
+    // Arrange
+    const { repository, clock, ask, bash, end, seen } = await session($, on)
+    repository.files = ['before.ts']
+    /** Runs a turn whose record takes this long, and gives the files of Last turn after it. */
+    const turn = async (id: string, recordMs: number, waitMs: number) => {
+      repository.hold = recordMs === 0 ? null : clock.sleep(recordMs)
+      await ask(id)
+      if (recordMs === 0) await clock.settle()
+      const writing = bash(`${id}.ts`)
+      await clock.advance(waitMs)
+      const isDone = repository.log.filter(entry => entry === 'Bash ran').length
+      await clock.advance(recordMs)
+      await writing
+      await end(id)
+      return [isDone, ...(await seen())]
+    }
+
+    // Act
+    const turns = [await turn('first', 20_000, 5_000), await turn('second', 20_000, 0), await turn('third', 0, 0), await turn('fourth', 3_000, 2_999)]
+
+    // Assert: the number is how many commands had run by then
+    expect(turns).toEqual([
+      [1, 'Could not read the changes: Took too long to record the files'],
+      [2, 'Could not read the changes: Took too long to record the files'],
+      [3, 'third.ts'],
+      [3, 'fourth.ts'],
+    ])
   })
 
   test('what a command changed while Changes was closed shows when it is opened, and what the person changed since does not', async ($, on) => {
