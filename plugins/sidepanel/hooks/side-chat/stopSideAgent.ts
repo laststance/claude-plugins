@@ -53,15 +53,15 @@ export function isForStoppedQuestion(agentId: string, text: string): boolean {
   return delivery?.isStopped === true && text.includes(delivery.question)
 }
 
-/** The stop of each side agent that is under way, by the agent's id. */
-const stops = new Map<string, Promise<Stopped>>()
+/** The stops of each side agent that are under way, by the agent's id. */
+const stops = new Map<string, Promise<unknown>>()
 
 /**
- * Gives the stop of a side agent that is under way. Its next question waits for it, or the stop would take a subagent of that one for
+ * Gives the stops of a side agent that are under way: a second one can begin on the next question before the first is done. Its next question waits for it, or the stop would take a subagent of that one for
  * one of the question before; and a notice that comes meanwhile wakes nobody.
  *
  * @param agentId - The side agent.
- * @returns Settles when the side agent and all below it are stopped, or work on; `undefined` while no stop is under way.
+ * @returns Resolves when the side agent and all below it are stopped, or work on; `undefined` while no stop is under way.
  */
 export const stopUnderWay = (agentId: string): Promise<unknown> | undefined => stops.get(agentId)
 
@@ -85,13 +85,12 @@ type Stopped = {
  */
 export async function stopSideAgent($: EngineInterface, agentId: string): Promise<Stopped> {
   const stop = stopWithAllBelow($, agentId)
-  stops.set(agentId, stop)
-  try {
-    return await stop
-  } finally {
-    // Stop can have been pressed again meanwhile, on the next question
-    if (stops.get(agentId) === stop) stops.delete(agentId)
-  }
+  const all = Promise.allSettled([stops.get(agentId), stop])
+  stops.set(agentId, all)
+  void all.then(() => {
+    if (stops.get(agentId) === all) stops.delete(agentId)
+  })
+  return await stop
 }
 
 /** Does what {@link stopSideAgent} says. */

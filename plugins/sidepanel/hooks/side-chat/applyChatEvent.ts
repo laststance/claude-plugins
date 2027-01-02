@@ -61,9 +61,8 @@ async function carryOut($: EngineInterface, tabId: string, call: ChatCall): Prom
 /** Sends a later question. When stop was pressed meanwhile, its answer is stopped now: only now does Claude Code find it. */
 async function sendQuestion($: EngineInterface, tabId: string, { agentId, text }: Extract<ChatCall, { kind: 'send' }>): Promise<void> {
   const send = () => $.session.send({ to: { agentId }, text }).catch(error => ({ isDelivered: false as const, reason: String(error) }))
-  // The answer before can have ended while its subagents are still being stopped
-  const stop = stopUnderWay(agentId)
-  const arrived = stop === undefined ? send() : stop.then(send, send)
+  // The answer before can have ended while its subagents are still being stopped. What is stopped too until then does not go out
+  const arrived = stopUnderWay(agentId)?.then(() => (delivery.isStopped ? { isDelivered: false as const, reason: 'Stopped' } : send())) ?? send()
   const delivery = noteDelivery(agentId, text, arrived)
   const sent = await arrived
   if (!isLastDelivery(agentId, delivery)) return

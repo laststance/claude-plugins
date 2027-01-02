@@ -700,6 +700,32 @@ describe('a subagent at work below a side agent', () => {
     expect([engine.sent, engine.stopped]).toEqual([['agent-1: second'], ['agent-1', 'agent-child', 'agent-1']])
   })
 
+  test('that takes long to stop holds the third question back, and the second, which was stopped meanwhile, does not go out at all', async ($, on) => {
+    // Arrange
+    const engine = chatWorld($, on)
+    const panel = await openChat($)
+    await ask(panel, 'first')
+    await ask(panel, 'second')
+    await ask(panel, 'third')
+    engine.agents = [{ id: 'agent-1', status: 'running' }, { id: 'agent-child', parentId: 'agent-1', status: 'running' }]
+    engine.stopMs = 20
+
+    // Act: the side agent stops in 20 milliseconds, its subagent in 1500
+    await panel.press({ key: 'stop' })
+    engine.stopMs = 1500
+    await endTurn($, 'aborted')
+    await engine.clock.advance(20)
+    engine.ended = ['agent-1']
+    await panel.press({ key: 'stop' })
+    await engine.clock.advance(1000)
+    const sentDuringTheStop = [...engine.sent]
+    await engine.clock.advance(500)
+
+    // Assert
+    expect([sentDuringTheStop, engine.sent]).toEqual([[], ['agent-1: third']])
+    expect((await chatOf(panel)).filter(text => ['first', 'second', 'third', 'Stopped'].includes(text))).toEqual(['first', 'Stopped', 'second', 'Stopped', 'third'])
+  })
+
   for (const [name, late] of [
     ['another subagent has started it', { id: 'agent-late', parentId: 'agent-child', status: 'running' }],
     ['the side agent has started it', { id: 'agent-late', parentId: 'agent-1', status: 'running' }],
