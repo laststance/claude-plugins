@@ -505,14 +505,14 @@ describe('× on a chat whose stop Claude Code refuses', () => {
     expect([engine.chats(), engine.panel().tabs]).toEqual([{}, []])
   })
 
-  test('keeps the tab also when only a subagent is at work, whose row is hidden', async ($, on) => {
+  for (const status of ['waiting', 'completed'] as const) test(`keeps the tab also when only a subagent is at work, whose row is hidden, and its side agent is ${status}`, async ($, on) => {
     // Arrange
     const engine = chatWorld($, on)
     const panel = await openChat($)
     await ask(panel, 'Look around')
     await answer($, 'Two agents look around.')
     engine.agents = [
-      { id: 'agent-1', status: 'waiting' },
+      { id: 'agent-1', status },
       { id: 'agent-child', parentId: 'agent-1', status: 'running' },
     ]
     engine.stopRefusal = 'blocked by a rule'

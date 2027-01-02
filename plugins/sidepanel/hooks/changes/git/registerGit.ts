@@ -40,7 +40,8 @@ export function registerGit(on: On): void {
   on('tool.call', async ($, e, next) => {
     if (READ_ONLY_TOOLS.has(e.tool)) return next(e)
     await holdForStart($)
-    const root = await $.session.root()
+    const findRoot = async () => await $.session.root().catch(() => null)
+    const root = await findRoot()
     try {
       return await next(e)
     } finally {
@@ -48,7 +49,7 @@ export function registerGit(on: On): void {
       noteWritten()
       scheduleReading($)
       // Any other call can have run while one of these two moved the session
-      if (WORKTREE_TOOLS.has(e.tool) && (await $.session.root()) !== root) void readAfter($, restartTurn($))
+      if (WORKTREE_TOOLS.has(e.tool) && (await findRoot()) !== root) void readAfter($, restartTurn($))
     }
   })
 
@@ -70,7 +71,8 @@ export function registerGit(on: On): void {
 
 /** Reads Last turn again once a record is there, or could not be had: a new turn empties it, and the end of one can come late. */
 async function readAfter($: EngineInterface, recorded: Promise<void>): Promise<void> {
-  await recorded
+  // Without a record there is a reason to show, and a failure of anything else shows there too
+  await recorded.catch(() => undefined)
   // All reads of one dispatch give the state of one moment, and another entry can have been picked since
   void $.clock.after(0, async () => {
     if ((await getView($)).scope === 'last-turn') scheduleReading($)

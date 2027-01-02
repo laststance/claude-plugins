@@ -72,7 +72,10 @@ async function sendQuestion($: EngineInterface, tabId: string, { agentId, text }
 /** Shows the answer that Claude Code did not stop, although its chat has said `Stopped` before it. */
 async function showAnswerAgain($: EngineInterface, agentId: string): Promise<void> {
   const tabId = tabOf(await getChats($), agentId)
-  if (tabId !== undefined) await applyChatEvent($, tabId, { kind: 'turn began', at: await $.clock.now() })
+  if (tabId === undefined) return
+  await applyChatEvent($, tabId, { kind: 'turn began', at: await $.clock.now() })
+  // Its request can be on its way already, and the text of that one only goes where an answer is expected
+  await setLive($, tabId, { text: '', isThinking: true })
 }
 
 /** Forks the main chat for the first question. */

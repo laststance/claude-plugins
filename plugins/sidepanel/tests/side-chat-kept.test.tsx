@@ -447,6 +447,44 @@ describe('a side chat whose agent was compacted, after /clear and /resume', () =
     expect(await chatOf(panel)).toEqual(['first', 'Worked for 0s', 'One.', 'Copy', 'second', 'Worked for 0s', 'I look first.\n\nIt is two.', 'Copy', 'The command has ended.', 'Copy'])
   })
 
+  test('shows what an answer had when Claude Code was left during it, after a compaction in its middle', async ($, on) => {
+    // Arrange
+    const engine = chatWorld($, on)
+    const panel = await openChat($)
+    await ask(panel, 'first')
+    await beginTurn($)
+    await stream($, ['I look first.'])
+    await compact($)
+    await stream($, ['Then I read.'])
+
+    // Act
+    await $.session.end({ reason: 'prompt_input_exit', sessionId: 'session-a', resume: {} } as never)
+    const { chats } = engine.store.get('session:session-a') as { chats: Record<string, { turns: unknown }> }
+
+    // Assert
+    expect(chats['tab-1']?.turns).toMatchObject([{ question: 'first', answer: 'I look first.\n\nThen I read.' }])
+  })
+
+  test('gives each answer to its own question when the same words were asked before the compaction and after it', async ($, on) => {
+    // Arrange: the record still has the end of what came before the compaction
+    const engine = chatWorld($, on)
+    const panel = await openChat($)
+    await askAndAnswer($, panel, 'go on', 'One.')
+    await compact($)
+    await askAndAnswer($, panel, 'go on', 'Two.')
+    await askAndAnswer($, panel, 'go on', 'Three.')
+    const exchange = (text: string): RecordedMessage[] => [
+      { role: 'user', content: [coordinator('go on')] },
+      { role: 'assistant', content: [said(text)] },
+    ]
+
+    // Act
+    await clearAndResume(engine, panel, [SUMMARY, ...exchange('One.'), ...exchange('Two.'), ...exchange('Three.')])
+
+    // Assert
+    expect(await chatOf(panel)).toEqual(['One.', 'Two.', 'Three.'].flatMap(text => ['go on', 'Worked for 0s', text, 'Copy']))
+  })
+
   test('still shows them after a second /clear and /resume', async ($, on) => {
     // Arrange
     const engine = chatWorld($, on)
@@ -496,7 +534,11 @@ describe('a side chat whose agent was compacted, after /clear and /resume', () =
     const ofTheText = readTurns([SUMMARY, NOTICE, RETRY, assistant('The command has ended.'), coordinated('second'), assistant('Two.')] as never, [first, ended, { question: 'second', askedAt: 0, end: answered }] as never)
     const whileAnotherIsAsked = readTurns([...opening('first'), RETRY, assistant('One.')] as never, [{ question: 'first', askedAt: 0, end: answered }, { question: 'second', askedAt: 0, end: { kind: 'running', isStopping: false, isAsked: false } }] as never)
 
+    const undelivered = { question: 'never sent', askedAt: 0, end: { kind: 'failed', at: 0, reason: 'No agent by that name.', isAsked: false } }
+    const beforeOneThatNeverArrived = readTurns([SUMMARY, NOTICE, RETRY, assistant('The command has ended.')] as never, [first, ended, undelivered] as never)
+
     // Assert
+    expect(beforeOneThatNeverArrived.map(({ answer: text }) => text)).toEqual(['One.', 'The command has ended.', ''])
     expect(ofTheQuestion.map(({ answer: text }) => text)).toEqual(['One.', 'The command has ended.', 'Two.'])
     expect(ofTheText.map(({ answer: text }) => text)).toEqual(['One.', 'The command has ended.', 'Two.'])
     expect(whileAnotherIsAsked.map(({ answer: text }) => text)).toEqual(['One.', ''])

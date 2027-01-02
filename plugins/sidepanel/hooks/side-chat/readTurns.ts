@@ -42,8 +42,8 @@ export function readTurns(messages: readonly ApiMessage[], kept: readonly KeptTu
   let beforeRetry: Written[] = []
   let sinceRetry: Written[] = []
   for (const [at, { role, block, text }] of blocks.entries()) {
-    const isToCome = (question: string) => blocks.slice(at + 1).some(later => later.role === 'user' && hasLines(later.text, question))
-    const begun = role === 'user' ? (findBegun(turns, index, text) ?? findRetried(turns, index, text, isToCome)) : undefined
+    const timesToCome = (question: string) => blocks.slice(at + 1).filter(later => later.role === 'user' && hasLines(later.text, question)).length
+    const begun = role === 'user' ? (findBegun(turns, index, text, timesToCome) ?? findRetried(turns, index, text, timesToCome)) : undefined
     if (begun !== undefined) {
       index = begun
       moved = findMoved(turns, index)
@@ -87,16 +87,24 @@ function findMoved(turns: readonly ChatTurn[], index: number): ChatTurn[] {
  * @param turns - All turns.
  * @param index - The turn the texts before belong to; -1 before the first.
  * @param text - The text.
+ * @param timesToCome - How often a question stands further on in the record.
  * @returns The turn's index, or `undefined` when the text begins none.
  */
-function findBegun(turns: readonly ChatTurn[], index: number, text: string): number | undefined {
+function findBegun(turns: readonly ChatTurn[], index: number, text: string, timesToCome: (question: string) => number): number | undefined {
   // A notice can also come while an answer runs; only when a turn of its own follows did it begin one
   if (text.includes(NOTICE)) return turns[index + 1]?.question === null ? index + 1 : undefined
-  // A question that never reached the agent is not in the record, so the next one may stand further on, in the same words too
-  const isInRecord = ({ end }: ChatTurn) => end.kind !== 'failed' || end.isAsked
+  // The next one may stand further on, in the same words too, when this one never reached the agent
   const found = turns.findIndex((turn, at) => at > index && turn.question !== null && isInRecord(turn) && hasLines(text, turn.question))
-  return found === -1 ? undefined : found
+  const question = turns[found]?.question
+  if (question === undefined || question === null) return undefined
+  // After a compaction the record still has the end of what came before. When the same words come more often than they were asked
+  // since, this is one of those from before
+  const timesAsked = turns.filter((turn, at) => at > found && turn.question !== null && isInRecord(turn) && hasLines(turn.question, question)).length
+  return turns.some(turn => turn.isCompacted) && timesToCome(question) > timesAsked ? undefined : found
 }
+
+/** Whether the side agent's record can have the question of a turn: one that never reached the agent is not in it. */
+const isInRecord = ({ end }: ChatTurn) => end.kind !== 'failed' || end.isAsked
 
 /**
  * Finds the turn that Retry begins in a record whose compaction took the question out: nothing else tells where its answer begins.
@@ -104,19 +112,20 @@ function findBegun(turns: readonly ChatTurn[], index: number, text: string): num
  * @param turns - All turns.
  * @param index - The turn the texts before belong to; -1 before the first.
  * @param text - A text of the user role.
- * @param isToCome - Whether a question stands further on in the record.
+ * @param timesToCome - How often a question stands further on in the record.
  * @returns The turn's index, or `undefined` for any other text, and for a Retry of the turn at `index`.
  */
-function findRetried(turns: readonly ChatTurn[], index: number, text: string, isToCome: (question: string) => boolean): number | undefined {
+function findRetried(turns: readonly ChatTurn[], index: number, text: string, timesToCome: (question: string) => number): number | undefined {
   if (!hasLines(text, RETRY_TEXT) || !turns.some(turn => turn.isCompacted)) return undefined
   const now = turns[index]
   // Its question stands in the record, so Retry asks for its answer
   if (now !== undefined && !now.isCompacted && now.question !== null) return undefined
-  const next = turns[index + 1]
+  const nextAt = turns.findIndex((turn, at) => at > index && isInRecord(turn))
+  const next = turns[nextAt]
   if (next === undefined) return undefined
   // A turn without a question can be tried again too: this one, or the next when this one is from before the compaction
-  const isRetried = next.question === null ? now?.isCompacted === true : !isToCome(next.question)
-  return isRetried ? index + 1 : undefined
+  const isRetried = next.question === null ? now?.isCompacted === true : timesToCome(next.question) === 0
+  return isRetried ? nextAt : undefined
 }
 
 /** Whether a text holds some lines whole, as Claude Code puts a question between lines of its own. */

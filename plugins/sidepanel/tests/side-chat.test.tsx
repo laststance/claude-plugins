@@ -735,6 +735,24 @@ describe('a question that needs more than a second to reach the agent, when stop
     expect((await chatOf(panel)).slice(-5)).toEqual(['second', 'Worked for 1s', 'Stopped', 'Two.', 'Copy'])
   })
 
+  test('shows its answer whole when the refusal comes while the answer arrives', async ($, on) => {
+    // Arrange
+    const { engine, panel } = await stopOnItsWay($, on)
+    engine.stopRefusal = 'blocked by a rule'
+    await beginTurn($, SECOND)
+
+    // Act
+    let isFirst = true
+    await stream($, ['Two ', 'and more.'], SECOND, async () => {
+      if (isFirst) await engine.clock.advance(2_000)
+      isFirst = false
+    })
+    await endTurn($, 'answer', SECOND)
+
+    // Assert
+    expect((await chatOf(panel)).slice(-5)).toEqual(['second', 'Worked for 1s', 'Stopped', 'Two and more.', 'Copy'])
+  })
+
   test('brings no chat back whose tab was closed meanwhile, also when Claude Code refuses to stop it', async ($, on) => {
     // Arrange
     const { engine, panel } = await stopOnItsWay($, on)

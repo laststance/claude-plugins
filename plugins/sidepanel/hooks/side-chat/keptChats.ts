@@ -1,6 +1,6 @@
 import type { EngineInterface } from 'claude-code'
 
-import type { Chat, ChatTurn } from '../../types'
+import type { Chat, ChatTurn, LiveAnswer } from '../../types'
 import { bytesOf } from '../utils/bytesOf'
 import { EMPTY_CHAT, changeChats, getChats, setLive, takeSideTasksAlong } from './chatState'
 import { KEPT_ANSWER_BYTES } from './constants'
@@ -13,10 +13,13 @@ import { takeBack } from './takeBack'
  * Takes out of the chats what has to outlive the session: the questions, how each ended, and the text in the field. The answers
  * stay with the side agent, which Claude Code keeps, but for those from before a compaction.
  *
- * @param chats - The side chats by tab id.
+ * @param running - The side chats by tab id.
+ * @param live - The answers that arrive now, by tab id. One that began before a compaction is kept as far as it has come.
  * @returns JSON data for the store; {@link restoreChats} reads it.
  */
-export function chatsToKeep(chats: Record<string, Chat>): Record<string, KeptChat> {
+export function chatsToKeep(running: Record<string, Chat>, live: Record<string, LiveAnswer>): Record<string, KeptChat> {
+  const withLive = (tabId: string, turn: ChatTurn) => (turn.isCompacted && turn.end.kind === 'running' ? { ...turn, answer: live[tabId]?.text ?? '' } : turn)
+  const chats = Object.fromEntries(Object.entries(running).map(([tabId, chat]) => [tabId, { ...chat, turns: chat.turns.map(turn => withLive(tabId, turn)) }]))
   const fitting = findFitting(Object.values(chats).flatMap(({ turns }) => turns))
   const kept = ({ agentId, turns, queue, draft }: Chat): KeptChat => ({
     agentId,

@@ -1,4 +1,4 @@
-import type { AgentStatus, EngineInterface } from 'claude-code'
+import type { AgentInfo, AgentStatus, EngineInterface } from 'claude-code'
 
 import { visibleText } from '../utils/visibleText'
 import { DELIVERY_MS } from './constants'
@@ -53,7 +53,16 @@ export function isForStoppedQuestion(agentId: string, text: string): boolean {
 }
 
 /** How an agent stands that spends tokens now, or will once something it waits for has ended. */
-export const AT_WORK: readonly AgentStatus[] = ['pending', 'running', 'waiting']
+const AT_WORK: readonly AgentStatus[] = ['pending', 'running', 'waiting']
+
+/**
+ * Tells whether an agent below another one is at work, at any depth: one that has ended can have left another running.
+ *
+ * @param agents - From `$.agent.list()`.
+ * @param agentId - The other one.
+ */
+export const hasWorkBelow = (agents: readonly AgentInfo[], agentId: string): boolean =>
+  agents.some(({ id, parentId, status }) => parentId === agentId && (AT_WORK.includes(status) || hasWorkBelow(agents, id)))
 
 /**
  * Stops a side agent; stop, `×`, another session and turning the plugin off run it, and a question that arrives after its stop. The
@@ -70,7 +79,7 @@ export async function stopSideAgent($: EngineInterface, agentId: string): Promis
   if (stopped.deny === undefined && stopped.isError !== true) return 'stopped'
   // The answer is the same for an agent that has just ended and for a rule of the person that lets nobody stop it
   const agents = await $.agent.list()
-  if (!agents.some(({ id, status }) => id === agentId && AT_WORK.includes(status))) return 'nothing'
+  if (!agents.some(({ id, status }) => id === agentId && AT_WORK.includes(status)) && !hasWorkBelow(agents, agentId)) return 'nothing'
   // The chat goes on, and with it the question on its way
   if (delivery !== undefined) delivery.isStopped = false
   $.ui.toast(`Could not stop the answer: ${visibleText(stopped.deny ?? stopped.text ?? 'Claude Code refused')}`)

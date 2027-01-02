@@ -1,9 +1,9 @@
-import type { AgentInfo, EngineInterface, SessionEndReason } from 'claude-code'
+import type { EngineInterface, SessionEndReason } from 'claude-code'
 
 import type { Chat } from '../../types'
 import { applyChatEvent } from './applyChatEvent'
 import { changeChats, getChats, getLive, getSideTasks, holdSideTasks, isAnswering, setLive } from './chatState'
-import { AT_WORK, stopSideAgent } from './stopSideAgent'
+import { hasWorkBelow, stopSideAgent } from './stopSideAgent'
 
 /**
  * Closes one side chat for good: what runs in it stops, and then the chat is forgotten. The `×` of its tab runs it.
@@ -58,10 +58,6 @@ async function stopAgents($: EngineInterface, chats: readonly Chat[]): Promise<b
   const stops = await Promise.all(atWork.map(agentId => stopSideAgent($, agentId)))
   return !stops.includes('refused')
 }
-
-/** Whether an agent below this one is at work, at any depth: one that has ended can have left another running. */
-const hasWorkBelow = (agents: readonly AgentInfo[], agentId: string): boolean =>
-  agents.some(({ id, parentId, status }) => parentId === agentId && (AT_WORK.includes(status) || hasWorkBelow(agents, id)))
 
 /**
  * Stops the side agents that wait for a command they left running, also those of closed chats, and the command with them. Its
