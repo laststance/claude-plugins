@@ -105,6 +105,35 @@ const writeCompiledClaude = (name, { rows, refuses = [] }) => {
   return program
 }
 
+/**
+ * Tells whether a process has ended.
+ *
+ * Why it exists: a process that has ended keeps its id until its parent collects it, and `process.kill(pid, 0)` still finds
+ * it. When the parent has ended too, the system's first process has to collect it, and in a container that can be a program
+ * that never does. The test of a check stopped with Ctrl-C calls it for the stand-in, whose parent is the tmux the check ends.
+ *
+ * @param pid - The process's id.
+ * @returns true when no process has this id, or when Linux shows it in state `Z`: ended, not collected
+ * @example
+ * hasEnded(process.pid) // => false
+ */
+const hasEnded = pid => {
+  try {
+    process.kill(pid, 0)
+  } catch (error) {
+    return error.code === 'ESRCH'
+  }
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8')
+
+    // the state stands after the program's name, which is in parentheses and can hold some itself
+    return stat.slice(stat.lastIndexOf(')') + 2).startsWith('Z')
+  } catch {
+    // macOS has no /proc, and on Linux the process can be collected between the two questions: then the next call tells
+    return false
+  }
+}
+
 /** The fields Claude Code 2.1.358 draws a row from with Verbose output on. */
 const ROWS_OF_2_1_358 = ['stderr', 'bashEditDiff', 'viewedImagePaths', 'persistedOutputPath']
 
@@ -967,12 +996,18 @@ test('a check stopped with Ctrl-C while Claude Code draws leaves no folder, no t
   const code = await ended
   const left = fs.readdirSync(sockets, { recursive: true })
   fs.rmSync(sockets, { recursive: true, force: true })
+  // the system ends a killed process a moment after the signal; one that the check left running stays for 60 s
+  let hasClaudeEnded = hasEnded(claudePid)
+  for (let waits = 0; waits < 100 && !hasClaudeEnded; waits++) {
+    await new Promise(resolve => setTimeout(resolve, 50))
+    hasClaudeEnded = hasEnded(claudePid)
+  }
 
   // Assert
   assert.equal(code, 130)
   assert.deepEqual(fs.readdirSync(temp), ['pid'])
   assert.equal(left.length, 1)
-  assert.throws(() => process.kill(claudePid, 0), /ESRCH/)
+  assert.equal(hasClaudeEnded, true, 'the stand-in for Claude Code still runs')
 })
 
 test('a program that is not Claude Code is not run, and the check says it is inconclusive', { skip: !HAS_TMUX }, () => {
