@@ -236,6 +236,7 @@ The recording shows none of these. Agreed in `/plan-design-review` on 2027-01-01
 |---|---|
 | The answer fails, or the side agent does not start | What has arrived stays; under it `Failed: <reason>  [ Retry ]`, which asks for the answer again |
 | You press stop | What has arrived stays; under it `Stopped`. When Claude Code refuses, a toast says `Could not stop the answer: <reason>` and the answer goes on |
+| You press stop while the question is still on its way to the side agent | `Stopped`, after a second at most. When the question arrives later, its answer is stopped too and adds nothing to the chat, unless you have sent another question since |
 | You send a question while an answer runs | The question stands in the chat, marked `Queued  ×`. It goes out when the answer ends or you press stop. After `Failed` it waits for `Retry`, also when something the side agent had left running brings a text of its own meanwhile. `×` takes it back into the field |
 | You leave Claude Code, type `/clear` or `/resume`, or turn the plugin off while a question waits | It goes back into the field, over what you typed since. It never goes out by itself later |
 | The chat is longer than 80,000 characters | The newest part; above it `Show earlier`, which puts the part before it in its place |
@@ -375,7 +376,7 @@ Build one mod, `plugins/sidepanel/`, that draws one pane.
 4. Later questions go by `$.session.send({ to: { agentId } })`.
 5. An `agent.report` hook answers `{ consumed }` for side agents, so no result enters the main chat. The mod notes the id of everything a side chat starts, at any depth: subagents, commands, monitors, workflows and skills that run as an agent. Reports of their subagents pass, since those go to the side agent.
 6. An `AgentRow` hook passes `isHidden: true` for side agents and for agents below them.
-7. Stop calls `TaskStop`. The chat can go on afterwards. `×` does the same before it closes the tab, also when the answer has ended and only a subagent still works: its row is hidden. Claude Code stops everything below an agent with it. A command alone runs on, as `1 shell` under the prompt.
+7. Stop calls `TaskStop`. The chat can go on afterwards. Until a question has arrived Claude Code finds nothing to stop, so a stop waits up to a second for it, and one that arrives later is stopped then. `×` does the same before it closes the tab, also when the answer has ended and only a subagent still works: its row is hidden. Claude Code stops everything below an agent with it. A command alone runs on, as `1 shell` under the prompt.
 8. A `classic.Stop` hook takes side agents, and the commands they left running, out of `background_tasks`, so the main chat's Stop hooks do not think it waits for work. A `TurnDuration` hook does the same for the line that closes a turn, which would say `Waiting for 1 background agent to finish`.
 9. A `prompt.attachment` hook for the type `task_status` answers `{ text: null }` for side agents. Without it a `/compact` during an answer tells the main chat that `Side chat` is running and how to write to it.
 10. The side agent follows the main chat's model and permission mode from question to question. The line under the field shows the main chat's: the model and effort of the last `turn.step`, the mode from Claude Code's own value `mode`; the text of `PromptHint` named the mode before.
@@ -471,6 +472,7 @@ All on 2027-01-01 with Claude Code 2.1.358 and a throwaway mod in tmux 3.8b. A l
 | Split view from `Code` runs | numbers and rows line up |
 | Fork from the panel's field | the answer streamed into the pane; tools, model and message history equal to the main chat's; system prompt equal but for one header line |
 | Later question, also after Stop and after `--continue` | answered by the same agent; the old chat could be read back |
+| A question held back for 3 seconds and stopped meanwhile (2027-01-02) | `TaskStop` finds the agent in the millisecond in which `$.session.send` resolves, and no request goes out |
 | Side chat before the first main turn | works |
 | Main chat after two side chat answers | its next request held none of their text |
 | Both at once | both answered |
@@ -570,6 +572,7 @@ Files: `hooks/side-chat/`. Tests in `tests/side-chat.test.tsx`:
 - a report of a side agent never reaches the main chat: also after a reload, after a restart, when it failed and when it was stopped
 - a report of any other agent, `/subtask` among them, passes unchanged; so does a subagent's report to its side agent
 - each row of `How a turn can end`, with what happens to a queued question
+- a question that arrives after its stop: its answer is stopped and adds nothing to the chat; one that was sent since goes on
 - Retry after an error does not send the question twice; Retry after no start sends it
 - a turn without a question adds its text under the last answer
 - `×`, `/clear`, `/resume` and turning the plugin off stop a running answer

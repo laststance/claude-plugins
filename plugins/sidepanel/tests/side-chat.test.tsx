@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 
 import { typeCommand } from './panelWorld'
+import type { Engine, On } from './panelWorld'
 import { answer, ask, beginTurn, chatOf, chatWorld, endTurn, fieldOf, nameFailure, openChat, stream, typeText } from './side-chat-world'
 import type { Mounted } from './side-chat-world'
 
@@ -642,6 +643,112 @@ describe('how a turn ends, with a question that waits', () => {
 
     // Assert
     expect(await chatOf(panel)).toEqual(['first', 'Worked for 0s', 'As far as I', 'Copy', 'second', 'Worked for 0s', 'The second answer.', 'Copy'])
+  })
+})
+
+describe('a question that needs more than a second to reach the agent, when stop was pressed', () => {
+  /** The turn of a side agent for the second question. */
+  const SECOND = { turnId: 't2', text: 'The coordinator sent a message while you were working:\nsecond\n\nAddress this before completing your current task.' }
+
+  /** Asks a second question, which arrives after 3 seconds, and presses stop. A second later the chat says `Stopped`. */
+  const stopOnItsWay = async ($: Engine, on: On) => {
+    const engine = chatWorld($, on)
+    const panel = await openChat($)
+    await ask(panel, 'first')
+    await answer($, 'One.')
+    engine.sendMs = 3_000
+    await ask(panel, 'second')
+    // Until the question is there, Claude Code finds nothing to stop
+    engine.isStoppable = false
+    const pressed = panel.press({ key: 'stop' })
+    await engine.clock.advance(1_000)
+    await pressed
+    engine.isStoppable = true
+    engine.stopped = []
+    engine.agents = [{ id: 'agent-1', status: 'running' }]
+    return { engine, panel }
+  }
+
+  // Claude Code raises the two in either order
+  for (const first of ['the turn begins', 'the question is known to be there'] as const) {
+    test(`does not start after Stopped: its answer is stopped as soon as the question is there and adds nothing to the chat, when ${first} first`, async ($, on) => {
+      // Arrange
+      const { engine, panel } = await stopOnItsWay($, on)
+
+      // Act
+      if (first !== 'the turn begins') await engine.clock.advance(2_000)
+      await beginTurn($, SECOND)
+      await stream($, ['As far as I'], SECOND)
+      if (first === 'the turn begins') await engine.clock.advance(2_000)
+      await endTurn($, 'aborted', SECOND)
+
+      // Assert
+      expect(engine.stopped).toEqual(['agent-1'])
+      expect(await chatOf(panel)).toEqual(['first', 'Worked for 0s', 'One.', 'Copy', 'second', 'Worked for 1s', 'Stopped'])
+      expect(engine.panel().tabs.map(({ isBusy }) => isBusy)).toEqual([false])
+    })
+  }
+
+  test('does not stop the answer to a question that was sent since', async ($, on) => {
+    // Arrange
+    const { engine, panel } = await stopOnItsWay($, on)
+    engine.sendMs = 0
+    await ask(panel, 'third')
+    await beginTurn($, { turnId: 't3' })
+
+    // Act
+    await engine.clock.advance(2_000)
+    await answer($, 'Three.', { turnId: 't3' })
+
+    // Assert
+    expect(engine.stopped).toEqual([])
+    expect((await chatOf(panel)).slice(-4)).toEqual(['third', 'Worked for 2s', 'Three.', 'Copy'])
+  })
+
+  test('and does not arrive at all: a question that was sent since has not failed', async ($, on) => {
+    // Arrange
+    const { engine, panel } = await stopOnItsWay($, on)
+    engine.sendMs = 0
+    await ask(panel, 'third')
+    await beginTurn($, { turnId: 't3' })
+
+    // Act
+    engine.sendRefusal = 'No agent by that name.'
+    await engine.clock.advance(2_000)
+
+    // Assert
+    expect((await chatOf(panel)).slice(-3)).toEqual(['third', 'Working for 2s', 'Thinking'])
+  })
+
+  test('shows its answer when Claude Code refuses to stop it, so that it does not run on unseen', async ($, on) => {
+    // Arrange
+    const { engine, panel } = await stopOnItsWay($, on)
+    engine.stopRefusal = 'blocked by a rule'
+
+    // Act
+    await beginTurn($, SECOND)
+    await engine.clock.advance(2_000)
+    await answer($, 'Two.', SECOND)
+
+    // Assert
+    expect(engine.toasts).toEqual(['Could not stop the answer: blocked by a rule'])
+    expect((await chatOf(panel)).slice(-5)).toEqual(['second', 'Worked for 1s', 'Stopped', 'Two.', 'Copy'])
+  })
+
+  test('brings no chat back whose tab was closed meanwhile, also when Claude Code refuses to stop it', async ($, on) => {
+    // Arrange
+    const { engine, panel } = await stopOnItsWay($, on)
+    engine.agents = []
+    await panel.press({ key: 'close-tab-1' })
+    engine.agents = [{ id: 'agent-1', status: 'running' }]
+    engine.stopRefusal = 'blocked by a rule'
+
+    // Act
+    await engine.clock.advance(2_000)
+
+    // Assert
+    expect(engine.toasts).toEqual(['Could not stop the answer: blocked by a rule'])
+    expect(engine.chats()).toEqual({})
   })
 })
 

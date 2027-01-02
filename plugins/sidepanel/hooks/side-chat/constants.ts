@@ -1,7 +1,7 @@
 /** What Claude Code calls a side agent where it lists agents. */
 export const AGENT_DESCRIPTION = 'Side chat'
 
-/** How long a stop waits for a question on its way, which takes some 10 milliseconds; longer than this it is stuck. */
+/** How long a stop waits for a question on its way, which takes some 10 milliseconds; a later one is stopped when it arrives. */
 export const DELIVERY_MS = 1000
 
 /** What Retry sends when the question is in the side agent's conversation already. */

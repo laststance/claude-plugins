@@ -10,6 +10,7 @@ import { promptFor } from './promptFor'
 import { fieldsOf } from './readKeptChats'
 import { noteScroll } from './readingPlace'
 import { relayStep } from './relayStep'
+import { isForStoppedQuestion } from './stopSideAgent'
 import { summarizeTool } from './summarizeTool'
 import { callWithoutFileChanges, registerWithoutFileChanges } from './withoutFileChanges'
 
@@ -41,6 +42,8 @@ export function registerSideChat(on: On): void {
       return next(e)
     }
     await addSideTasks($, [agentId])
+    // The chat has said `Stopped` under this question, and the turn ends as soon as it can be stopped
+    if (isForStoppedQuestion(agentId, e.text)) return next(e)
     await applyChatEvent($, tabId, { kind: 'started', agentId })
     await applyChatEvent($, tabId, { kind: 'turn began', at: await $.clock.now() })
     return next(e)
