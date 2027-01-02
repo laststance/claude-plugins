@@ -23,10 +23,16 @@ export type ChatWorld = World & {
   sendMs: number
   /** The agents as Claude Code lists them; one that was stopped is taken out. */
   agents: Pick<AgentInfo, 'id' | 'name' | 'parentId' | 'status'>[]
+  /** The agents that have ended: `TaskStop` finds nothing to stop then, and says so. */
+  ended: string[]
+  /** The agents whose `TaskStop` ends with an error, while the others stop. */
+  unstoppable: string[]
   /** Why `TaskStop` leaves a running agent alone; `null` when it does not. */
   stopRefusal: string | null
-  /** The agents the mod stopped; Claude Code stops what is below one with it. */
+  /** The agents the mod stopped. Claude Code can let what is below one run on. */
   stopped: string[]
+  /** What auto mode has to say about the next reports; `null` when it has nothing. */
+  reportWarning: string | null
   /** How long a stop takes, in milliseconds of the test's clock. */
   stopMs: number
   /** Whether a stop finds an agent that runs. */
@@ -82,10 +88,13 @@ export function chatWorld($: Engine, on: On, kept: Record<string, unknown> = {})
     spawnMs: 0,
     sent: [],
     sendRefusal: null,
+    ended: [],
+    unstoppable: [],
     stopRefusal: null,
     sendMs: 0,
     agents: [],
     stopped: [],
+    reportWarning: null,
     stopMs: 0,
     isStoppable: true,
     title: 'Short title',
@@ -140,6 +149,8 @@ export function chatWorld($: Engine, on: On, kept: Record<string, unknown> = {})
   })
   on('agent.list' as never, (() => ({ value: made.agents })) as never)
   on('tool.call', { tool: 'TaskStop' } as never, (async (_: unknown, e: { task_id: string }) => {
+    if (made.ended.includes(e.task_id)) return { result: '', text: `Task ${e.task_id} is not running (status: failed)`, isError: true }
+    if (made.unstoppable.includes(e.task_id)) return { result: '', text: `Task ${e.task_id} cannot be stopped`, isError: true }
     if (made.stopRefusal !== null) return { deny: made.stopRefusal }
     made.stopped.push(e.task_id)
     made.agents = made.agents.filter(({ id }) => id !== e.task_id)
@@ -173,7 +184,8 @@ export function chatWorld($: Engine, on: On, kept: Record<string, unknown> = {})
     return { turnId: e.turnId, index: e.index, answer: response.pieces.join(''), toolUses: [], stopReason: 'end_turn', usage: null }
   })
   on('turn.complete', (_, e) => ({ text: e.answer }))
-  on('agent.report', (_, e) => ({ text: e.text }))
+  on('agent.report', (_, e) => (made.reportWarning === null ? { text: e.text } : { text: e.text, review: 'flagged', warning: made.reportWarning }))
+  on('prompt.submit', (_, e) => ({ text: e.text }))
   on('classic.StopFailure', () => ({}))
   on('session.compact', (_, e) => (e.instructions === 'refuse' ? { skip: 'a hook refused it' } : { messages: [{ role: 'user', text: 'the summary', toolUses: [] }] }))
   on('prompt.attachment', (_, e) => ({ text: e.text }))
@@ -280,6 +292,14 @@ export async function answer($: Engine, text: string, turn: Turn = {}) {
 export const nameFailure = ($: Engine, reason: string, agentId = 'agent-1') =>
   $.classic.StopFailure({ agent_id: agentId, agent_type: 'fork', error: 'unknown', last_assistant_message: reason } as never)
 
+/** Claude Code is about to give the main chat the notice that something has ended; after a restart one notice can name several. */
+export const submitNotice = ($: Engine, taskIds: string[], status = 'completed') =>
+  $.prompt.submit({
+    text: `<task-notification>\n${taskIds.map(id => `<task-id>${id}</task-id>\n`).join('')}<status>${status}</status>\n</task-notification>`,
+    wait: false,
+    origin: { kind: 'task-notification' },
+  } as never)
+
 /** Claude Code is about to give the report of an agent to whoever started it. */
-export const report = ($: Engine, agentId: string, more: { status?: 'completed' | 'failed' | 'stopped'; parentAgentId?: string; subagentType?: string } = {}) =>
+export const report = ($: Engine, agentId: string, more: { status?: 'completed' | 'failed' | 'stopped'; parentAgentId?: string; copiedTo?: string[]; subagentType?: string; text?: string } = {}) =>
   $.agent.report({ agentId, subagentType: 'fork', provider: { plugin: 'engine', tier: 'core' }, status: 'completed', text: 'the report', ...more } as never)

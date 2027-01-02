@@ -10,7 +10,7 @@ import type { ChatCall, ChatEvent, Moved } from './moveChat'
 import { nameChat } from './nameChat'
 import { promptFor } from './promptFor'
 import { scrollPanel } from './scrollPanel'
-import { isLastDelivery, noteDelivery, stopSideAgent } from './stopSideAgent'
+import { isLastDelivery, noteDelivery, stopSideAgent, stopUnderWay } from './stopSideAgent'
 
 /**
  * Applies an event to a side chat and does what it asks for: start the side agent, send it a question, stop it, name the tab
@@ -49,9 +49,9 @@ async function carryOut($: EngineInterface, tabId: string, call: ChatCall): Prom
     case 'send':
       return await sendQuestion($, tabId, call)
     case 'stop': {
-      const stopped = await stopSideAgent($, call.agentId)
-      if (stopped === 'stopped') return
-      if (stopped === 'refused') return await applyChatEvent($, tabId, { kind: 'stop refused' })
+      const { sideAgent } = await stopSideAgent($, call.agentId)
+      if (sideAgent === 'stopped') return
+      if (sideAgent === 'refused') return await applyChatEvent($, tabId, { kind: 'stop refused' })
       const answer = (await getLive($))[tabId]?.text ?? ''
       return await applyChatEvent($, tabId, { kind: 'nothing to stop', answer, at: await $.clock.now() })
     }
@@ -60,13 +60,15 @@ async function carryOut($: EngineInterface, tabId: string, call: ChatCall): Prom
 
 /** Sends a later question. When stop was pressed meanwhile, its answer is stopped now: only now does Claude Code find it. */
 async function sendQuestion($: EngineInterface, tabId: string, { agentId, text }: Extract<ChatCall, { kind: 'send' }>): Promise<void> {
-  const arrived = $.session.send({ to: { agentId }, text }).catch(error => ({ isDelivered: false as const, reason: String(error) }))
+  const send = () => $.session.send({ to: { agentId }, text }).catch(error => ({ isDelivered: false as const, reason: String(error) }))
+  // The answer before can have ended while its subagents are still being stopped. What is stopped too until then does not go out
+  const arrived = stopUnderWay(agentId)?.then(() => (delivery.isStopped ? { isDelivered: false as const, reason: 'Stopped' } : send())) ?? send()
   const delivery = noteDelivery(agentId, text, arrived)
   const sent = await arrived
   if (!isLastDelivery(agentId, delivery)) return
   if (!sent.isDelivered) return await applyChatEvent($, tabId, { kind: 'not started', reason: sent.reason, at: await $.clock.now() })
   // All reads of one dispatch give the state of one moment, so a chat that was closed meanwhile is seen from a new one
-  if (delivery.isStopped && (await stopSideAgent($, agentId)) === 'refused') void $.clock.after(0, () => showAnswerAgain($, agentId))
+  if (delivery.isStopped && (await stopSideAgent($, agentId)).sideAgent === 'refused') void $.clock.after(0, () => showAnswerAgain($, agentId))
 }
 
 /** Shows the answer that Claude Code did not stop, although its chat has said `Stopped` before it. */

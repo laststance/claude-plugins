@@ -170,15 +170,107 @@ describe('the files of each entry of the menu', () => {
     const commands = recordings.flatMap(([, recording]) => Object.keys(recording.runs).map(run => run.replace(/^.*?> /, '')))
 
     // Act
-    const kinds = new Set(commands.map(command => command.replace(/^git (-c \S+ )*/, '').split(' ')[0]))
+    const kinds = new Set(commands.filter(command => command.startsWith('git ')).map(command => command.replace(/^git (-c \S+ )*/, '').split(' ')[0]))
+    const others = new Set(commands.filter(command => !command.startsWith('git ')))
 
     // Assert
     expect([...kinds].sort()).toEqual(['cat-file', 'diff', 'for-each-ref', 'grep', 'hash-object', 'log', 'ls-files', 'merge-base', 'rev-parse', 'show', 'symbolic-ref'])
+    expect([...others].sort()).toEqual(['cp -p .git/index /record/index', 'mktemp -d', 'rm -rf /record'])
     // With a second name this one would move a branch
     expect(commands.filter(command => command.startsWith('git symbolic-ref')).every(command => command === 'git symbolic-ref --quiet --short HEAD')).toBe(true)
     // With `-w` this one would write
     expect(commands.filter(command => command.startsWith('git hash-object')).every(command => command === 'git hash-object -t tree /dev/null')).toBe(true)
   })
+})
+
+describe('Changes reads from a copy of the index, which Git writes and locks while it compares with the disk', () => {
+  /** Notes what runs beside Git, and which index each `git diff` has. */
+  function watched(world: World) {
+    const seen: string[] = []
+    const run: World['run'] = (argv, cwd, env) => {
+      if (argv[0] !== 'git') seen.push(argv.join(' '))
+      if (argv.includes('diff')) seen.push(`git diff on ${env.GIT_INDEX_FILE ?? 'the index of the repository'}`)
+      return world.run(argv, cwd, env)
+    }
+    return { world: { ...world, run }, seen }
+  }
+
+  /** Has a program end with an error after all. */
+  const failing = (world: World, program: string, error: Ran): World => ({
+    ...world,
+    run: async (...asked) => ({ ...(await world.run(...asked)), ...(asked[0].includes(program) ? error : {}) }),
+  })
+
+  for (const scope of ['branch', 'unstaged'] as const) {
+    test(`a git commit during a reading of ${scope} finds no lock, and the copy is deleted after the reading`, async () => {
+      // Arrange
+      const { world, seen } = watched(recorded('many kinds'))
+
+      // Act
+      const diff = await diffOf(world, scope)
+
+      // Assert
+      expect(seen).toEqual(['mktemp -d', 'cp -p .git/index /record/index', 'git diff on /record/index', 'git diff on /record/index', 'rm -rf /record'])
+      // Who opens the lines around a hunk later must not look for the copy
+      expect(diff.sides?.env).toEqual({})
+    })
+  }
+
+  test('a file that is staged during the reading is not left out: what Git tracks and what it does not come from the same copy', async () => {
+    // Arrange
+    const world = recorded('many kinds')
+    const indexes = new Set<string>()
+    const run: World['run'] = (argv, cwd, env) => {
+      if (argv.includes('diff') || argv.includes('ls-files') || argv.includes('grep')) indexes.add(env.GIT_INDEX_FILE ?? 'the index of the repository')
+      return world.run(argv, cwd, env)
+    }
+
+    // Act
+    await diffOf({ ...world, run }, 'branch')
+
+    // Assert
+    expect([...indexes]).toEqual(['/record/index'])
+  })
+
+  test('the copy is deleted when another entry was picked before the reading has ended', async () => {
+    // Arrange
+    const { world, seen } = watched(recorded('many kinds'))
+    const { $ } = standIn(world)
+
+    // Act
+    for await (const _ of readDiff($, '/repo', { scope: 'unstaged', base: null, commit: null, shownLargeFiles: [], markedFile: null })) break
+
+    // Assert
+    expect(seen).toEqual(['mktemp -d', 'cp -p .git/index /record/index', 'git diff on /record/index', 'rm -rf /record'])
+  })
+
+  test('the copy is deleted when Git fails', async () => {
+    // Arrange
+    const { world, seen } = watched(failing(recorded('many kinds'), 'diff', { exitCode: 128, stderr: 'fatal: bad object' }))
+
+    // Act
+    const failure = await diffOf(world, 'unstaged').catch(String)
+
+    // Assert
+    expect([failure, seen.at(-1)]).toEqual(['Error: fatal: bad object', 'rm -rf /record'])
+  })
+
+  for (const [name, program] of [
+    ['there is no folder for the copy', 'mktemp'],
+    ['the copy fails', 'cp'],
+  ] as const) {
+    test(`the changes show all the same when ${name}`, async () => {
+      // Arrange
+      const { world, seen } = watched(failing(recorded('many kinds'), program, { exitCode: 1, stderr: `${program}: No space left on device` }))
+
+      // Act
+      const diff = await diffOf(world, 'unstaged')
+
+      // Assert
+      expect(diff).toEqual(await diffOf(recorded('many kinds'), 'unstaged'))
+      expect(seen).toContain('git diff on the index of the repository')
+    })
+  }
 })
 
 describe('Commit', () => {
@@ -332,8 +424,9 @@ describe('the oldest commit of a shallow clone', () => {
 
 describe('Last turn', () => {
   /** Runs a turn that calls a tool which may write, and reads what it changed. */
-  async function lastTurnOf(name: Parameters<typeof recordedTurn>[0]) {
-    const world = recordedTurn(name)
+  async function lastTurnOf(name: Parameters<typeof recordedTurn>[0], change: (world: World) => World = world => world) {
+    const turn = recordedTurn(name)
+    const world = change(turn)
     const commands: { command: string; env: Readonly<Record<string, string>> }[] = []
     const { $ } = standIn({
       ...world,
@@ -346,7 +439,7 @@ describe('Last turn', () => {
     await changeTurn($, () => null)
     await startTurn($, 'turn-1', null)
     await holdForStart($, 'toolu_1')
-    world.act()
+    turn.act()
     noteWritten()
     await endTurn($, 'turn-1')
     const steps: Diff[] = []
@@ -413,6 +506,21 @@ describe('Last turn', () => {
 
     // Assert
     expect([diff.files, diff.sides === null]).toEqual([[], false])
+  })
+
+  test('says so when the index could not be copied, and does not pass over a tracked file that .gitignore names', async () => {
+    // Arrange
+    const withoutCopy = (world: World): World => ({
+      ...world,
+      run: async (...asked) => ({ ...(await world.run(...asked)), ...(asked[0][0] === 'cp' ? { exitCode: 1, stderr: 'cp: Permission denied' } : {}) }),
+      stat: path => (path === '/repo/.git/index' ? { size: 1, mtimeMs: 0 } : (world.stat?.(path) ?? { size: 0, mtimeMs: 0 })),
+    })
+
+    // Act
+    const failure = await lastTurnOf('a turn that changed nothing', withoutCopy).catch(String)
+
+    // Assert
+    expect(failure).toBe('Error: Could not copy the index of Git')
   })
 
   test('before the first commit it shows what the turn added', async () => {

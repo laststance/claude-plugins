@@ -71,6 +71,7 @@ Add a line here in the same pull request that bumps a version in `plugin.json`.
 
 ## sidepanel
 
+- **0.1.3** (2027-01-02): Branch and Unstaged no longer write or lock the Git index while they read, so a `git commit` of that moment does not fail. When a side chat's answer fails while a subagent or a workflow still works, its report goes to the side chat and no longer to the main chat. `■` also stops the subagents, and `×` closes a failed chat whose subagent still works, which 0.1.2 refused (#115)
 - **0.1.2** (2027-01-02): The Branch menu of Changes has two more entries: **Commit** shows the diff of one commit, and **Last turn** shows what Claude's newest turn changed, with whatever tool. Changes reads nothing while another plugin's pane covers the panel, the error of a failed refresh stays under an open menu, and a side chat keeps its answers over a compaction, stops a question that arrives late, and stays open when Claude Code refuses to stop it (#113)
 - **0.1.1** (2027-01-01): A side chat can no longer change your files, in any permission mode. Skills still work and can save an HTML page outside your projects, and a command that could write can do so in temporary folders only (#99)
 - **0.1.0** (2027-01-01): Add the sidepanel mod: the Git diff and side chats in a panel beside the chat, run by mouse (#98)

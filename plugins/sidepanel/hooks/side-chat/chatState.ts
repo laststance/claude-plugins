@@ -26,6 +26,9 @@ const liveAtom = atom({ plugin: 'sidepanel', key: 'live' } as const, {} as Recor
 /** The ids of everything side chats started. */
 const sideTasksAtom = atom({ plugin: 'sidepanel', key: 'sideTasks' } as const, [] as string[])
 
+/** Who started each of them, by its id; a side agent has nobody here. */
+const startersAtom = atom({ plugin: 'sidepanel', key: 'starters' } as const, {} as Record<string, string>)
+
 /** What the last request ran on. */
 const runsOnAtom = atom({ plugin: 'sidepanel', key: 'runsOn' } as const, null as RunsOn | null)
 
@@ -138,9 +141,20 @@ export async function getSideTasks($: EngineInterface): Promise<readonly string[
  *
  * @param $ - The engine interface of anything but a drawing.
  * @param ids - The ids; known ones are left out.
+ * @param starter - The agent that started them; none for a side agent.
  */
-export async function addSideTasks($: EngineInterface, ids: readonly string[]): Promise<void> {
+export async function addSideTasks($: EngineInterface, ids: readonly string[], starter?: string): Promise<void> {
   await update($, sideTasksAtom, tasks => [...new Set([...tasks, ...ids])])
+  if (starter !== undefined) await update($, startersAtom, starters => ({ ...starters, ...Object.fromEntries(ids.map(id => [id, starter])) }))
+}
+
+/**
+ * Reads who started what in the side chats, by the ids of {@link getSideTasks}.
+ *
+ * @param $ - The engine interface.
+ */
+export async function getStarters($: EngineInterface): Promise<Readonly<Record<string, string>>> {
+  return await read($, startersAtom)
 }
 
 /**

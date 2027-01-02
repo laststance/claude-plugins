@@ -1,5 +1,6 @@
 import type { EngineInterface } from 'claude-code'
 
+import type { Sides } from '../types'
 import type { UntrackedFile } from './changedFiles'
 import { countLines } from './countLines'
 import { UNTRACKED_ARGUMENTS } from './gitArguments'
@@ -15,11 +16,12 @@ const MAX_UNTRACKED = 500
  *
  * @param $ - The engine interface.
  * @param top - The top folder of the repository.
+ * @param env - What Git needs in its environment for this reading, as in {@link Sides}.
  * @returns The first 500, and how many more there are; with `isCut` there are still more, past the 4 MiB that Git's list was cut
  * at. A file that is gone by now is left out.
  */
-export async function listUntracked($: EngineInterface, top: string): Promise<{ files: UntrackedFile[]; more: number; isCut: boolean }> {
-  const { stdout, isCut } = await runGit($, top, UNTRACKED_ARGUMENTS)
+export async function listUntracked($: EngineInterface, top: string, env: Sides['env']): Promise<{ files: UntrackedFile[]; more: number; isCut: boolean }> {
+  const { stdout, isCut } = await runGit($, top, UNTRACKED_ARGUMENTS, { env })
   const names = stdout.split('\0').slice(0, -1)
   const listed = names.slice(0, MAX_UNTRACKED)
 
@@ -45,6 +47,7 @@ export async function listUntracked($: EngineInterface, top: string): Promise<{ 
     top,
     'untracked',
     countable.map(file => file.path),
+    env,
   )
   return { files: files.map(file => ({ ...file, lineCount: counts.get(file.path) ?? null })), more: names.length - listed.length, isCut }
 }

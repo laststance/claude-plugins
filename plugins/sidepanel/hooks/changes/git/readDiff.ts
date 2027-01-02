@@ -1,12 +1,13 @@
 import type { EngineInterface } from 'claude-code'
 
-import type { ChangesView } from '../../../types'
-import type { Diff } from '../types'
+import type { ChangesView, LeftOut } from '../../../types'
+import type { Diff, Sides } from '../types'
 import { addLeftOut } from './addLeftOut'
 import { changedFiles } from './changedFiles'
 import { findSides } from './findSides'
-import { BRANCH_ARGUMENTS, HEAD_ARGUMENTS, listArguments, UNMERGED_ARGUMENTS } from './gitArguments'
+import { BRANCH_ARGUMENTS, HEAD_ARGUMENTS, INDEX_ARGUMENTS, listArguments, UNMERGED_ARGUMENTS } from './gitArguments'
 import { listUntracked } from './listUntracked'
+import { copyIndex, makeFolder, removeFolder } from './ownIndex'
 import { parseList } from './parseList'
 import type { ListedFile } from './parseList'
 import { readBodies } from './readBodies'
@@ -35,17 +36,47 @@ export async function* readDiff(
   const [branchName, head] = await Promise.all([runGit($, top, BRANCH_ARGUMENTS, { answers }), runGit($, top, HEAD_ARGUMENTS, { answers })])
   const branch = (branchName.stdout || head.stdout).trim()
   const { leftOut, ...comparison } = await findSides($, top, view, { branch, hasCommit: head.exitCode === 0 })
-  const { scope, sides } = comparison
+  const { sides } = comparison
+  const empty: Diff = { ...comparison, branch, files: [], moreUntracked: 0, isUntrackedCut: false }
   if (sides === null) {
-    yield { ...comparison, branch, files: [], moreUntracked: 0, isUntrackedCut: false }
+    yield empty
     return
   }
+  // Only what is compared with the disk goes by times
+  const folder = sides.newSide === 'disk' ? await makeFolder($).catch(() => null) : null
+  if (folder === null) return yield* readFiles($, top, view, empty, sides, leftOut)
+  try {
+    const { stdout: index } = await runGit($, top, INDEX_ARGUMENTS)
+    // `git diff` writes the new times of files that were only touched into the index, and locks it for that, also with
+    // `GIT_OPTIONAL_LOCKS=0`: a `git commit` of that moment would fail. Without a copy it goes by the repository's own all the same
+    const isCopied = await copyIndex($, top, index.replace(/\n$/, ''), folder)
+    yield* readFiles($, top, view, empty, isCopied ? { ...sides, env: { GIT_INDEX_FILE: `${folder}/index` } } : sides, leftOut)
+  } finally {
+    await removeFolder($, folder)
+  }
+}
 
+/**
+ * Reads the files of a diff for {@link readDiff}.
+ *
+ * @param empty - The diff without them.
+ * @param sides - What is compared, with what Git needs in its environment for this reading alone.
+ * @param leftOut - From {@link findSides}.
+ * @returns The diff after each step, as {@link readDiff} gives it.
+ */
+async function* readFiles(
+  $: EngineInterface,
+  top: string,
+  view: Pick<ChangesView, 'shownLargeFiles' | 'markedFile'>,
+  empty: Diff,
+  sides: Sides,
+  leftOut: { start: LeftOut; end: LeftOut },
+): AsyncGenerator<Diff> {
   const [list, unmerged, untracked] = await Promise.all([
     runGit($, top, listArguments(sides.compared), { env: sides.env }),
     // Against a commit Git lists a file in conflict as modified
-    scope === 'branch' ? listUnmerged($, top) : new Set<string>(),
-    sides.newSide === 'disk' ? listUntracked($, top) : { files: [], more: 0, isCut: false },
+    empty.scope === 'branch' ? listUnmerged($, top, sides.env) : new Set<string>(),
+    sides.newSide === 'disk' ? listUntracked($, top, sides.env) : { files: [], more: 0, isCut: false },
   ])
   let named = filesIn(list)
   // A tree without a file that was left out says nothing of it, so Git is wrong to take it for the old or the new name of another
@@ -59,8 +90,7 @@ export async function* readDiff(
   const listed = addLeftOut(named, leftOut.start, leftOut.end).map(file => (unmerged.has(file.path) ? { ...file, state: 'U' as const } : file))
 
   let diff: Diff = {
-    ...comparison,
-    branch,
+    ...empty,
     files: changedFiles(listed, untracked.files, view.shownLargeFiles),
     moreUntracked: untracked.more,
     isUntrackedCut: untracked.isCut,
@@ -92,8 +122,8 @@ function filesIn(list: GitAnswer): ListedFile[] {
 }
 
 /** Lists the files in conflict. */
-async function listUnmerged($: EngineInterface, top: string): Promise<Set<string>> {
-  const { stdout } = await runGit($, top, UNMERGED_ARGUMENTS)
+async function listUnmerged($: EngineInterface, top: string, env: Sides['env']): Promise<Set<string>> {
+  const { stdout } = await runGit($, top, UNMERGED_ARGUMENTS, { env })
   // `100644 <blob> 2<tab>name`, once for each side
   return new Set(
     stdout

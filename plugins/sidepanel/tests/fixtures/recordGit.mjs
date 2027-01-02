@@ -6,11 +6,11 @@
  *
  *   node plugins/sidepanel/tests/fixtures/recordGit.mjs
  *
- * It ends with an error when the record of a turn changed a name or a content in `.git`.
+ * It ends with an error when a reading or the record of a turn changed a name or a content in `.git`.
  */
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { registerHooks } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -85,7 +85,7 @@ async function record(name, build, read) {
     state: new Map(),
     clock: { now: async () => 0, after: () => ({ cancel: () => {} }) },
     process: {
-      run: async (argv, { cwd = top, env } = {}) => {
+      run: async (argv, { cwd = join(top, folder), env } = {}) => {
         const { status, stdout, stderr } = spawnSync(argv[0], argv.slice(1), { cwd, env: { ...ENVIRONMENT, ...env }, encoding: 'utf8', maxBuffer: 2 ** 26 })
         if (argv[0] === 'mktemp') recordFolder = stdout.trim()
         recording.runs[neutral(`${cwd}> ${argv.join(' ')}`)] = [status, neutral(stdout), neutral(stderr)]
@@ -113,14 +113,24 @@ async function record(name, build, read) {
     },
   })
 
-  const tools = { top, git, tryGit, write }
+  /** Runs a part of the mod, which may write to folders of its own only. */
+  const unchanged = async work => {
+    const before = hashOf(join(top, '.git'))
+    await work()
+    if (hashOf(join(top, '.git')) !== before) throw new Error(`${name}: .git is not as it was`)
+  }
+  const tools = { top, git, tryGit, write, unchanged }
   build(tools)
   await read(engineAt, tools, keepUnder)
   rmSync(top, { recursive: true, force: true })
 }
 
-/** Gives one hash for all names and contents in a folder. */
+/** Records what only reads; the record of a turn is {@link recordTurn}. */
+const recordReading = (name, build, read) => record(name, build, (engineAt, { unchanged }) => unchanged(() => read(engineAt)))
+
+/** Gives one hash for all names and contents in a folder, and the same for each one that is not there. */
 function hashOf(folder) {
+  if (!existsSync(folder)) return ''
   const hash = createHash('sha256')
   const files = readdirSync(folder, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile())
   for (const path of files.map(entry => join(entry.parentPath, entry.name)).sort()) hash.update(`${path}\0`).update(readFileSync(path))
@@ -134,12 +144,7 @@ function hashOf(folder) {
 async function recordTurn(name, build, act) {
   await record(name, build, async (engineAt, tools, keepUnder) => {
     const engine = engineAt('')
-    /** Runs a part of the record, which may write to its own folder only. */
-    const unchanged = async work => {
-      const before = hashOf(join(tools.top, '.git'))
-      await work()
-      if (hashOf(join(tools.top, '.git')) !== before) throw new Error(`${name}: the record changed .git`)
-    }
+    const { unchanged } = tools
     await unchanged(async () => {
       await startTurn(engine, 'turn-1', null)
       await holdForStart(engine, 'toolu_1')
@@ -232,7 +237,7 @@ function manyKinds({ top, git, write }) {
   write('say "hi"\tnow\\.txt', 'hi\n')
 }
 
-await record('many kinds', manyKinds, async engineAt => {
+await recordReading('many kinds', manyKinds, async engineAt => {
   await diffs(engineAt(''), ['branch', 'unstaged', 'staged', 'commit'])
   await diffs(engineAt('src'), ['unstaged'])
   await runGit(engineAt(''), await findTop(engineAt('')), fileArguments('index', 'staged.ts'))
@@ -243,7 +248,7 @@ await record('many kinds', manyKinds, async engineAt => {
   await listFolder(engineAt(''), 'src')
 })
 
-await record(
+await recordReading(
   'many kinds, own settings',
   tools => {
     manyKinds(tools)
@@ -251,6 +256,7 @@ await record(
     const settings = {
       'color.ui': 'always',
       'core.quotePath': 'true',
+      'core.splitIndex': 'true',
       'diff.autoRefreshIndex': 'false',
       'diff.context': '0',
       'diff.external': 'echo',
@@ -271,6 +277,9 @@ await record(
     }
     for (const [key, value] of Object.entries(settings)) tools.git('config', key, value)
     tools.write('.git/info/attributes', '*.ts diff=size\n')
+    // It would leave a file in the repository
+    tools.write('.git/hooks/post-index-change', '#!/bin/sh\ntouch "$(git rev-parse --git-common-dir)/was-run"\n')
+    chmodSync(join(tools.top, '.git/hooks/post-index-change'), 0o755)
     // The same content with a new date
     tools.write('committed.ts', 'committed\n')
   },
@@ -280,7 +289,7 @@ await record(
   },
 )
 
-await record(
+await recordReading(
   'commits',
   tools => {
     const { top, git, write } = tools
@@ -311,7 +320,7 @@ await record(
   },
 )
 
-for (const hasParent of [false, true]) await record(
+for (const hasParent of [false, true]) await recordReading(
   hasParent ? 'a shallow clone, with the parent fetched on its own' : 'a shallow clone',
   ({ top, git, write }) => {
     // The clone is the repository, and what it was made of stands in a folder that Git passes over
@@ -333,7 +342,7 @@ for (const hasParent of [false, true]) await record(
   async engineAt => await diffs(engineAt(''), ['commit']).catch(() => {}),
 )
 
-await record(
+await recordReading(
   'conflict',
   ({ git, tryGit, write }) => {
     git('init', '-q', '-b', 'main')
@@ -355,7 +364,7 @@ await record(
   async engineAt => diffs(engineAt(''), ['branch', 'unstaged', 'staged']),
 )
 
-await record(
+await recordReading(
   'no commit yet',
   ({ git, write }) => {
     git('init', '-q', '-b', 'main')
@@ -369,7 +378,7 @@ await record(
   },
 )
 
-await record(
+await recordReading(
   'bases',
   ({ git, write }) => {
     git('init', '-q', '-b', 'main')
@@ -389,7 +398,7 @@ await record(
   },
 )
 
-await record(
+await recordReading(
   'only main',
   ({ git, write }) => {
     git('init', '-q', '-b', 'main')
@@ -401,7 +410,7 @@ await record(
   async engineAt => diffs(engineAt(''), ['branch']),
 )
 
-await record(
+await recordReading(
   'detached',
   ({ git, write }) => {
     git('init', '-q', '-b', 'main')
@@ -417,7 +426,7 @@ await record(
   async engineAt => diffs(engineAt(''), ['branch']),
 )
 
-await record(
+await recordReading(
   'two histories',
   ({ git, write }) => {
     git('init', '-q', '-b', 'main')
@@ -431,7 +440,7 @@ await record(
   async engineAt => diffs(engineAt(''), ['branch']),
 )
 
-await record(
+await recordReading(
   'taken out of the index',
   ({ git, write }) => {
     git('init', '-q', '-b', 'main')
@@ -444,7 +453,7 @@ await record(
   async engineAt => diffs(engineAt(''), ['branch']),
 )
 
-await record(
+await recordReading(
   'a page that moved and a new one like it',
   ({ git, write }) => {
     const page = `export default function Page() {\n${numbers(1, 40).replace(/^(?=\d)/gm, '  line ')}}\n`
@@ -463,7 +472,7 @@ await record(
   async engineAt => diffs(engineAt(''), ['staged']),
 )
 
-await record(
+await recordReading(
   'a submodule with edits nobody committed',
   ({ git, write }) => {
     git('init', '-q', '-b', 'main')
@@ -478,7 +487,7 @@ await record(
   async engineAt => diffs(engineAt(''), ['unstaged']),
 )
 
-await record(
+await recordReading(
   'a name like a place in the index',
   ({ git, write }) => {
     git('init', '-q', '-b', 'main')
@@ -494,7 +503,7 @@ await record(
   },
 )
 
-await record(
+await recordReading(
   'no repository',
   ({ write }) => write('a.ts', 'a\n'),
   async engineAt => findTop(engineAt('')),

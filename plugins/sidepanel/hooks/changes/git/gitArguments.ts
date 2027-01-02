@@ -10,13 +10,20 @@ const MAX_COMMITS = 50
 const LOG = ['log', '--no-show-signature', '--no-color', '--encoding=UTF-8']
 
 /**
+ * What each command needs that may write an index of the mod's own. With the first, or Git would write a part of it into a repository
+ * that splits its own; with the second, or it would run the person's `post-index-change` hook for an index that is none of theirs.
+ */
+const OWN_INDEX = ['-c', 'core.splitIndex=false', '-c', 'core.hooksPath=/dev/null']
+
+/**
  * What a person's own settings could change in a diff: colours, prefixes, context, other programs. Each is set here, so a
  * diff reads the same in every repository.
  */
 const DIFF = [
+  ...OWN_INDEX,
   '-c',
   'core.quotePath=false',
-  // Off, it lists files that were only touched
+  // Off, it lists files that were only touched; on, it writes their times into the index, which is a copy
   '-c',
   'diff.autoRefreshIndex=true',
   'diff',
@@ -58,20 +65,17 @@ export const BRANCHES_ARGUMENTS = [
   'refs/remotes',
 ]
 
-/**
- * What each command that writes a record needs. With the first, or it would write a part of the index into a repository that splits
- * its own; with the second, or Git would run the person's `post-index-change` hook for an index that is none of theirs.
- */
-const RECORD = ['-c', 'core.splitIndex=false', '-c', 'core.hooksPath=/dev/null']
+/** Where a repository has its index, from the folder the command runs in. */
+export const INDEX_ARGUMENTS = ['rev-parse', '--git-path', 'index']
 
-/** Where a repository has its index and its objects, each on a line of its own; in a worktree the two stand apart. */
+/** Where a repository has its index and its objects, each on a line of its own; in a worktree the two stand apart. Needs Git 2.31. */
 export const PLACES_ARGUMENTS = ['rev-parse', '--path-format=absolute', '--git-path', 'index', '--git-path', 'objects']
 
 /** What differs from the index: changed, deleted and untracked files. A repository inside this one is one entry that ends in `/`. */
 export const UNRECORDED_ARGUMENTS = ['ls-files', '--modified', '--others', '--exclude-standard', '--deduplicate', '-z']
 
 /** Makes a tree of the index and prints its hash. In a partial clone some of its files are not there. */
-export const WRITE_TREE_ARGUMENTS = [...RECORD, 'write-tree', '--missing-ok']
+export const WRITE_TREE_ARGUMENTS = [...OWN_INDEX, 'write-tree', '--missing-ok']
 
 /** The newest commits of `HEAD`, each as its full hash, a blank, and its name; an empty answer before the first commit. */
 export const COMMITS_ARGUMENTS = [...LOG, '--ignore-missing', `--max-count=${MAX_COMMITS}`, '--format=%H %h %s', 'HEAD', '--']
@@ -136,7 +140,7 @@ export function mergeBaseArguments(ref: string): string[] {
  * @returns Git's arguments.
  */
 export function leaveOutArguments(paths: readonly string[]): string[] {
-  return [...RECORD, 'update-index', '--force-remove', '--', ...paths]
+  return [...OWN_INDEX, 'update-index', '--force-remove', '--', ...paths]
 }
 
 /**
@@ -147,7 +151,7 @@ export function leaveOutArguments(paths: readonly string[]): string[] {
  */
 export function addAllArguments(leftOut: readonly string[]): string[] {
   return [
-    ...RECORD,
+    ...OWN_INDEX,
     // It would refuse files with two kinds of line ends
     '-c',
     'core.safecrlf=false',
