@@ -383,6 +383,15 @@ describe('Last turn', () => {
     ])
   })
 
+  test('a file that grew over 4 MiB after it was saved under another name counts as changed, and the other one as new', async () => {
+    // Act
+    const { diff } = await lastTurnOf('a turn that saved a file aside')
+
+    // Assert: with no renames in the list a file that was renamed stands there twice
+    expect(namesOf(diff)).toEqual(['M app.log +0 -0', 'A app.old.log +50 -0', 'D moved-before.txt +0 -50', 'A moved.txt +50 -0'])
+    expect([underHeader(diff, 'app.log'), fileIn(diff, 'app.old.log').body.kind]).toEqual(['Too large to show', 'hunks'])
+  })
+
   test('a turn that changed nothing has no files', async () => {
     // Act
     const { diff } = await lastTurnOf('a turn that changed nothing')

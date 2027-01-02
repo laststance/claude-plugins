@@ -8,8 +8,10 @@ import { findSides } from './findSides'
 import { BRANCH_ARGUMENTS, HEAD_ARGUMENTS, listArguments, UNMERGED_ARGUMENTS } from './gitArguments'
 import { listUntracked } from './listUntracked'
 import { parseList } from './parseList'
+import type { ListedFile } from './parseList'
 import { readBodies } from './readBodies'
 import { runGit } from './runGit'
+import type { GitAnswer } from './runGit'
 
 /** How many files one command reads the patches of. */
 const BATCH_FILES = 200
@@ -45,9 +47,12 @@ export async function* readDiff(
     scope === 'branch' ? listUnmerged($, top) : new Set<string>(),
     sides.newSide === 'disk' ? listUntracked($, top) : { files: [], more: 0, isCut: false },
   ])
-  // The counts come after all the names, so a list that was cut has none
-  if (list.isCut) throw new Error('Too many changed files')
-  const listed = addLeftOut(parseList(list.stdout), leftOut.start, leftOut.end).map(file => (unmerged.has(file.path) ? { ...file, state: 'U' as const } : file))
+  let named = filesIn(list)
+  // A file that one of the two trees does not hold is not gone, so Git is wrong to take another one for its new name
+  if (named.some(({ oldPath }) => oldPath !== null && (oldPath in leftOut.start || oldPath in leftOut.end))) {
+    named = filesIn(await runGit($, top, listArguments(sides.compared, false), { env: sides.env }))
+  }
+  const listed = addLeftOut(named, leftOut.start, leftOut.end).map(file => (unmerged.has(file.path) ? { ...file, state: 'U' as const } : file))
 
   let diff: Diff = {
     ...comparison,
@@ -74,6 +79,12 @@ export async function* readDiff(
     }
     yield diff
   }
+}
+
+/** Reads Git's list. The counts come after all the names, so one that was cut has none. */
+function filesIn(list: GitAnswer): ListedFile[] {
+  if (list.isCut) throw new Error('Too many changed files')
+  return parseList(list.stdout)
 }
 
 /** Lists the files in conflict. */

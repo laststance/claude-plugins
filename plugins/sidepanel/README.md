@@ -27,7 +27,7 @@ The panel needs [fullscreen rendering](https://code.claude.com/docs/en/fullscree
 /tui fullscreen
 ```
 
-Tested with Claude Code 2.1.358 on macOS.
+Tested with Claude Code 2.1.358 on macOS. `Last turn` needs Git 2.34 or later.
 
 ## Open it
 
@@ -40,7 +40,7 @@ Claude Code gives a panel at most 45% of the terminal's width. Drag its border t
 ## Changes
 
 - `Branch` compares your branch and your uncommitted edits with the base branch, `Unstaged` and `Staged` do what Git calls them. The base is the default branch of `origin`; click it to pick another.
-- `Commit` shows one commit, the newest one until you click it and pick another from the list.
+- `Commit` shows one commit: the newest one until you click it and pick another from the list. The first of the list brings the newest one back.
 - `Last turn` shows what the newest turn of your main chat changed, with whatever tool, commits and subagents included. It knows that also when Changes was closed meanwhile.
 - New rows appear as Claude works, and the line you read stays where it is.
 - Click a bar of `unmodified lines` to open them. Click a line that ends in `…` to see all of it.
@@ -95,7 +95,7 @@ The desktop app, VS Code and `claude -p` stay as they are: the mod registers and
 ## Limits
 
 - Claude Code does not wrap the text in the field of a side chat: a long line moves sideways while you type.
-- `Last turn` has no record with more than 10,000 changed and untracked files, with more than 256 MiB of them, or with more than 200 that are over 4 MiB each. The panel says so. An edit deep inside another Git repository in your project does not show.
+- `Last turn` has no record with more than 10,000 changed and untracked files, with more than 256 MiB of them, or with more than 200 that are over 4 MiB each. The panel says so. An edit deep inside another Git repository in your project does not show. When a command that Claude left in the background ends, your own edits since the turn count too.
 - Unmodified lines do not open in files that Git changes on their way to the disk, as with Git LFS. The panel says so.
 - After `/compact` during an answer the main chat shows a line `Task "" still running in background`. Claude does not get it, only you see it.
 - While a side chat answers, the row under the prompt says `/tasks to see subagents`.

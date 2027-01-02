@@ -39,7 +39,7 @@ const { listCommits } = await import(`${GIT}/listCommits.ts`)
 const { listFolder, listKnownFiles } = await import(`${GIT}/listFiles.ts`)
 const { fileArguments } = await import(`${GIT}/gitArguments.ts`)
 const { runGit } = await import(`${GIT}/runGit.ts`)
-const { endTurn, forgetTurn, holdForStart, startTurn } = await import(`${GIT}/turnRecord.ts`)
+const { endTurn, forgetTurn, holdForStart, noteWritten, startTurn } = await import(`${GIT}/turnRecord.ts`)
 
 // Neither the person's settings nor the time may reach a recording
 const ENVIRONMENT = {
@@ -145,6 +145,7 @@ async function recordTurn(name, build, act) {
       await holdForStart(engine)
     })
     act(tools)
+    noteWritten()
     keepUnder(`${name}, ended`)
     await unchanged(async () => {
       await endTurn(engine, 'turn-1')
@@ -517,6 +518,23 @@ await recordTurn(
     write('grown.txt', 'x'.repeat(MORE_THAN_4_MIB))
     write('large.bin', 'y'.repeat(MORE_THAN_4_MIB + 1))
     git('init', '-q', 'new folder/cloned')
+  },
+)
+
+await recordTurn(
+  'a turn that saved a file aside',
+  ({ git, write }) => {
+    git('init', '-q', '-b', 'main')
+    write('app.log', numbers(1, 50))
+    write('moved-before.txt', numbers(101, 150))
+    git('add', '.')
+    git('commit', '-qm', 'base')
+  },
+  ({ top, write }) => {
+    // To Git it looks as if `app.log` had been renamed, since no tree holds what it is now
+    write('app.old.log', numbers(1, 50))
+    write('app.log', 'x'.repeat(MORE_THAN_4_MIB))
+    renameSync(join(top, 'moved-before.txt'), join(top, 'moved.txt'))
   },
 )
 

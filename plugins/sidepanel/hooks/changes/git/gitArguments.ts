@@ -152,10 +152,11 @@ export function addAllArguments(leftOut: readonly string[]): string[] {
  * Asks for the changed files with their counts. Nothing about context lines here: `-U3` would add every patch to the list.
  *
  * @param compared - As in `Sides`.
+ * @param hasRenames - Whether a renamed file is one file, with both its names; else it is a deleted and a new one.
  * @returns Git's arguments.
  */
-export function listArguments(compared: readonly string[]): string[] {
-  return [...DIFF, '--raw', '--numstat', '-z', ...compared, '--']
+export function listArguments(compared: readonly string[], hasRenames = true): string[] {
+  return [...DIFF, ...(hasRenames ? [] : ['--no-renames']), '--raw', '--numstat', '-z', ...compared, '--']
 }
 
 /**
