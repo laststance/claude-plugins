@@ -666,18 +666,23 @@ class GraphPageTests(unittest.TestCase):
         # Assert
         self.assertEqual(links, [0, 2, 0, 2])
 
-    def test_links_as_long_as_the_list_itself_do_not_show(self):
-        # Arrange: items that are a name and nothing else. At 1280 px many links stand in one line, at 375 px one or two
-        names = "The following deferred tools are now available via ToolSearch. Load them first:\n" + "\n".join(f"mcp__tracker__issue{number}" for number in range(100, 200))
-        for width, count in ((1280, 101), (375, 0)):
-            with self.subTest(width=width):
-                self.open_graph([{"role": "system", "content": names}], width=width)
+    def test_the_row_of_a_section_names_the_right_item_after_the_window_changed_its_width(self):
+        # Arrange: a browser that does not keep the place of the text, as Safari before version 27
+        wide = {"name": "Edit", "description": "Replaces one text with another. " * 200, "input_schema": {}}
+        self.open_graph([{"role": "user", "content": "Hi"}], [wide, long_tool("Grep", "Search")])
+        self.browser.run("document.documentElement.style.overflowAnchor = 'none'")
+        self.click_section("Tool definitions")
+        self.click_link("Grep")
+        self.scroll(100)
+        self.assertEqual(self.named_item(), ["Grep", "410 tokens"])
 
-                # Act
-                self.click_section("Tool names, sent by name only")
+        # Act: the text of Edit takes more lines now, and nothing scrolls
+        self.browser.send("Emulation.setDeviceMetricsOverride", width=660, height=800, deviceScaleFactor=1, mobile=False)
+        self.browser.wait_for_drawing()
 
-                # Assert
-                self.assertEqual(len(self.shown_links()), count)
+        # Assert
+        self.assertIn("Replaces one text", self.text_at(400)[0])
+        self.assertEqual(self.named_item(), ["Edit", "1,613 tokens"])
 
     def test_a_link_with_the_focus_is_never_behind_the_row_of_its_section(self):
         # Arrange: links that fill more than the window, and the last one has the focus

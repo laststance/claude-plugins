@@ -244,7 +244,6 @@
     }
   }
   addEventListener("scroll", nameItems, { passive: true });
-  addEventListener("resize", nameItems);
 
   byId("about").textContent = `${data.model} · ${data.fromLog ? "logged request" : "first request of a new session"} · ${data.capturedAt.replace("T", " ")}`;
   // `plugins` is null when `claude plugin list` could not run. No section then names a plugin.
@@ -276,16 +275,15 @@
     fold.append(row, detail);
     heights.observe(row);
     /**
-     * Show the links when they help: the table does not fit the window, and they take a quarter of its height at most. Names that
-     * stand alone on a narrow screen make a list as long as the table. In a closed section the links stay shown: when the browser
-     * opens it to scroll to an item, none may come in above that item afterwards.
+     * Show the links when the table does not fit the window. In a closed section they stay shown: when the browser opens it to scroll to
+     * an item, none may come in above that item afterwards.
      */
     const showLinks = () => {
       links.hidden = false;
-      if (fold.open) links.hidden = row.offsetHeight + items.offsetHeight <= innerHeight || links.offsetHeight * 4 > items.offsetHeight;
+      if (fold.open) links.hidden = row.offsetHeight + items.offsetHeight <= innerHeight;
+      nameItems(); // another item can stand below the row now
     };
     fold.addEventListener("toggle", showLinks);
-    fold.addEventListener("toggle", nameItems);
     addEventListener("resize", showLinks);
     // Enter and Space arrive as a click too.
     row.addEventListener("click", (event) => {
