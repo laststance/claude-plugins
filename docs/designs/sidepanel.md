@@ -351,7 +351,7 @@ Build one mod, `plugins/sidepanel/`, that draws one pane.
 
 **Under another plugin's pane** nobody sees the panel, so nothing is read there and `gh` is not asked: `$.ui.panes()` says `isShown: false`. What was due is read once when the panel comes back. Claude Code does not draw a pane that is covered, and draws one that comes back only when something in it has changed. So the mod raises `revision` once, and the drawing that follows starts the reading.
 
-**Reading on while files change.** After each read the top visible line stays at its height on the screen: the mod finds it again by file, side and text, and sets the offset from there. Opened unmodified lines stay open, closed folders stay closed. While a menu or the tree is open over the diff, new rows wait until it closes. When the line itself is gone, the nearest line above it takes its place; when the whole file is gone from the diff, the next file does.
+**Reading on while files change.** After each read the top visible line stays at its height on the screen: the mod finds it again by file, side and text, and sets the offset from there. Opened unmodified lines stay open, closed folders stay closed. While a menu or the tree is open over the diff, new rows wait until it closes. `Refreshing…` and the error of a refresh that fails meanwhile show at once, and stay when the rows that waited show. When the line itself is gone, the nearest line above it takes its place; when the whole file is gone from the diff, the next file does.
 
 **One write.** The rows are not in `$.state`, since a diff can be megabytes long. The view there names its reading by a number, and the row it begins at changes in the same write. So a write that Claude Code refuses changes nothing on the screen.
 

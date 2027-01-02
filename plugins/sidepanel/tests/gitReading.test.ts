@@ -202,6 +202,30 @@ describe('what Changes shows while it reads', () => {
     expect(shown()).toBe('staged: staged.ts hunks')
   })
 
+  test('a refresh that failed while a menu lay over the diff still says why when the rows that waited under the menu show', async ($, on) => {
+    // Arrange: the first edit gives a second line, which waits under the menu, and Git fails at the second edit
+    const { clock, panel, repository } = await openPanel($, on)
+    const edit = async () => {
+      await $.tool.call({ tool: 'Bash', command: 'make' } as never)
+      await clock.advance(300)
+    }
+    await panel.press({ key: 'scope menu' })
+    repository.added = 2
+    await edit()
+    repository.error = 'fatal: index file corrupt'
+    await edit()
+
+    // Act
+    await panel.press({ key: 'scope menu' })
+    await clock.advance(100)
+    await panel.redraw()
+
+    // Assert
+    const texts = (await panel.findAll({ type: 'Text' })).map(({ text }) => text)
+    expect(texts).toContain('+2')
+    expect(texts).toContain('Could not refresh: fatal: index file corrupt')
+  })
+
   test('without Git on the computer the words name it', async () => {
     // Arrange
     const run = () => {

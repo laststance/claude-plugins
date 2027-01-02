@@ -19,7 +19,7 @@ const NOTICE_MS = 5000
 let newest = 0
 
 /** A reading that came while a menu or the tree lay over the diff, with its number; it shows when they are gone. */
-let held: { status: DiffStatus; number: number } | null = null
+let held: { status: Extract<DiffStatus, { kind: 'ready' }>; number: number } | null = null
 
 /**
  * Shows a new reading of Git. Every reading ends here: the rows change, and the line the person reads stays where it is.
@@ -32,6 +32,8 @@ export async function adoptDiff($: EngineInterface, next: DiffStatus, waited?: n
   const shown = getReading(await getView($)).status
   // Only the words `Refreshing…` or an error change
   if (shown.kind === 'ready' && next.kind === 'ready' && shown.diff === next.diff) {
+    // They hold for the reading that waits too, which takes the place of this one later
+    if (held !== null) held = { ...held, status: { ...next, diff: held.status.diff } }
     await changeShown($, () => ({ status: next }))
     return
   }
