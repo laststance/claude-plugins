@@ -980,7 +980,7 @@ test('with a compiled Claude Code that draws the rows this mod knows the script 
 test('a check stopped with Ctrl-C while Claude Code draws leaves no folder, no tmux socket and no Claude Code behind', { skip: !HAS_TMUX }, async () => {
   // Arrange: a Claude Code that never draws the session's end, so the check waits; it writes its process id where the test finds it.
   // It goes on when tmux closes its terminal, as one that still writes to its folder does, so only a kill of its own ends it
-  const bundle = write('compiled-stopped/versions/2.1.358', "#!/usr/bin/env node\n// toolUseResult\nrequire('node:fs').writeFileSync(process.env.TMPDIR + '/pid', process.pid + '\\n')\nprocess.on('SIGHUP', () => {})\nsetTimeout(() => {}, 60_000)")
+  const bundle = write('compiled-stopped/versions/2.1.358', "#!/usr/bin/env node\n// toolUseResult\nprocess.on('SIGHUP', () => {})\nrequire('node:fs').writeFileSync(process.env.TMPDIR + '/pid', process.pid + '\\n')\nsetTimeout(() => {}, 60_000)")
   fs.chmodSync(bundle, 0o755)
   write('compiled-stopped/projects/s.jsonl', resultRow(['stdout', 'stderr']))
   const temp = path.join(WORKDIR, 'compiled-stopped/temp')
