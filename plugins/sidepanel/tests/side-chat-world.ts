@@ -25,6 +25,8 @@ export type ChatWorld = World & {
   agents: Pick<AgentInfo, 'id' | 'name' | 'parentId' | 'status'>[]
   /** The agents that have ended: `TaskStop` finds nothing to stop then, and says so. */
   ended: string[]
+  /** The agents whose `TaskStop` ends with an error, while the others stop. */
+  unstoppable: string[]
   /** Why `TaskStop` leaves a running agent alone; `null` when it does not. */
   stopRefusal: string | null
   /** The agents the mod stopped. Claude Code can let what is below one run on. */
@@ -87,6 +89,7 @@ export function chatWorld($: Engine, on: On, kept: Record<string, unknown> = {})
     sent: [],
     sendRefusal: null,
     ended: [],
+    unstoppable: [],
     stopRefusal: null,
     sendMs: 0,
     agents: [],
@@ -147,6 +150,7 @@ export function chatWorld($: Engine, on: On, kept: Record<string, unknown> = {})
   on('agent.list' as never, (() => ({ value: made.agents })) as never)
   on('tool.call', { tool: 'TaskStop' } as never, (async (_: unknown, e: { task_id: string }) => {
     if (made.ended.includes(e.task_id)) return { result: '', text: `Task ${e.task_id} is not running (status: failed)`, isError: true }
+    if (made.unstoppable.includes(e.task_id)) return { result: '', text: `Task ${e.task_id} cannot be stopped`, isError: true }
     if (made.stopRefusal !== null) return { deny: made.stopRefusal }
     made.stopped.push(e.task_id)
     made.agents = made.agents.filter(({ id }) => id !== e.task_id)
@@ -288,6 +292,14 @@ export async function answer($: Engine, text: string, turn: Turn = {}) {
 export const nameFailure = ($: Engine, reason: string, agentId = 'agent-1') =>
   $.classic.StopFailure({ agent_id: agentId, agent_type: 'fork', error: 'unknown', last_assistant_message: reason } as never)
 
+/** Claude Code is about to give the main chat the notice that something has ended; after a restart one notice can name several. */
+export const submitNotice = ($: Engine, taskIds: string[], status = 'completed') =>
+  $.prompt.submit({
+    text: `<task-notification>\n${taskIds.map(id => `<task-id>${id}</task-id>\n`).join('')}<status>${status}</status>\n</task-notification>`,
+    wait: false,
+    origin: { kind: 'task-notification' },
+  } as never)
+
 /** Claude Code is about to give the report of an agent to whoever started it. */
-export const report = ($: Engine, agentId: string, more: { status?: 'completed' | 'failed' | 'stopped'; parentAgentId?: string; subagentType?: string; text?: string } = {}) =>
+export const report = ($: Engine, agentId: string, more: { status?: 'completed' | 'failed' | 'stopped'; parentAgentId?: string; copiedTo?: string[]; subagentType?: string; text?: string } = {}) =>
   $.agent.report({ agentId, subagentType: 'fork', provider: { plugin: 'engine', tier: 'core' }, status: 'completed', text: 'the report', ...more } as never)

@@ -37,17 +37,17 @@ export const RECORDINGS = {
         "7db4952690f0e6f77f63fe597109949fd5884327\n",
         ""
       ],
-      "/repo> git rev-parse --path-format=absolute --git-path index --git-path objects": [
-        0,
-        "/repo/.git/index\n/repo/.git/objects\n",
-        ""
-      ],
       "/repo> mktemp -d": [
         0,
         "/record\n",
         ""
       ],
-      "/repo> cp -p /repo/.git/index /record/index": [
+      "/repo> git rev-parse --git-path index": [
+        0,
+        ".git/index\n",
+        ""
+      ],
+      "/repo> cp -p .git/index /record/index": [
         0,
         "",
         ""
@@ -145,11 +145,6 @@ export const RECORDINGS = {
       "/repo/src> mktemp -d": [
         0,
         "/record\n",
-        ""
-      ],
-      "/repo/src> cp -p /repo/.git/index /record/index": [
-        0,
-        "",
         ""
       ],
       "/repo/src> rm -rf /record": [
@@ -438,17 +433,17 @@ export const RECORDINGS = {
         "7db4952690f0e6f77f63fe597109949fd5884327\n",
         ""
       ],
-      "/repo> git rev-parse --path-format=absolute --git-path index --git-path objects": [
-        0,
-        "/repo/.git/index\n/repo/.git/objects\n",
-        ""
-      ],
       "/repo/src> mktemp -d": [
         0,
         "/record\n",
         ""
       ],
-      "/repo/src> cp -p /repo/.git/index /record/index": [
+      "/repo> git rev-parse --git-path index": [
+        0,
+        ".git/index\n",
+        ""
+      ],
+      "/repo> cp -p .git/index /record/index": [
         0,
         "",
         ""
@@ -988,17 +983,17 @@ export const RECORDINGS = {
         "2726c3dd91944acd39ac7f6c6702f5773e5dee27\n",
         ""
       ],
-      "/repo> git rev-parse --path-format=absolute --git-path index --git-path objects": [
-        0,
-        "/repo/.git/index\n/repo/.git/objects\n",
-        ""
-      ],
       "/repo> mktemp -d": [
         0,
         "/record\n",
         ""
       ],
-      "/repo> cp -p /repo/.git/index /record/index": [
+      "/repo> git rev-parse --git-path index": [
+        0,
+        ".git/index\n",
+        ""
+      ],
+      "/repo> cp -p .git/index /record/index": [
         0,
         "",
         ""
@@ -1074,17 +1069,17 @@ export const RECORDINGS = {
         "",
         ""
       ],
-      "/repo> git rev-parse --path-format=absolute --git-path index --git-path objects": [
-        0,
-        "/repo/.git/index\n/repo/.git/objects\n",
-        ""
-      ],
       "/repo> mktemp -d": [
         0,
         "/record\n",
         ""
       ],
-      "/repo> cp -p /repo/.git/index /record/index": [
+      "/repo> git rev-parse --git-path index": [
+        0,
+        ".git/index\n",
+        ""
+      ],
+      "/repo> cp -p .git/index /record/index": [
         0,
         "",
         ""
@@ -1191,17 +1186,17 @@ export const RECORDINGS = {
         "627bb14685c2c3ca51ccc4adcaa079b2344ea13a\n",
         ""
       ],
-      "/repo> git rev-parse --path-format=absolute --git-path index --git-path objects": [
-        0,
-        "/repo/.git/index\n/repo/.git/objects\n",
-        ""
-      ],
       "/repo> mktemp -d": [
         0,
         "/record\n",
         ""
       ],
-      "/repo> cp -p /repo/.git/index /record/index": [
+      "/repo> git rev-parse --git-path index": [
+        0,
+        ".git/index\n",
+        ""
+      ],
+      "/repo> cp -p .git/index /record/index": [
         0,
         "",
         ""
@@ -1282,17 +1277,17 @@ export const RECORDINGS = {
         "",
         ""
       ],
-      "/repo> git rev-parse --path-format=absolute --git-path index --git-path objects": [
-        0,
-        "/repo/.git/index\n/repo/.git/objects\n",
-        ""
-      ],
       "/repo> mktemp -d": [
         0,
         "/record\n",
         ""
       ],
-      "/repo> cp -p /repo/.git/index /record/index": [
+      "/repo> git rev-parse --git-path index": [
+        0,
+        ".git/index\n",
+        ""
+      ],
+      "/repo> cp -p .git/index /record/index": [
         0,
         "",
         ""
@@ -1353,17 +1348,17 @@ export const RECORDINGS = {
         "627bb14685c2c3ca51ccc4adcaa079b2344ea13a\n",
         ""
       ],
-      "/repo> git rev-parse --path-format=absolute --git-path index --git-path objects": [
-        0,
-        "/repo/.git/index\n/repo/.git/objects\n",
-        ""
-      ],
       "/repo> mktemp -d": [
         0,
         "/record\n",
         ""
       ],
-      "/repo> cp -p /repo/.git/index /record/index": [
+      "/repo> git rev-parse --git-path index": [
+        0,
+        ".git/index\n",
+        ""
+      ],
+      "/repo> cp -p .git/index /record/index": [
         0,
         "",
         ""
@@ -1429,17 +1424,17 @@ export const RECORDINGS = {
         "",
         ""
       ],
-      "/repo> git rev-parse --path-format=absolute --git-path index --git-path objects": [
-        0,
-        "/repo/.git/index\n/repo/.git/objects\n",
-        ""
-      ],
       "/repo> mktemp -d": [
         0,
         "/record\n",
         ""
       ],
-      "/repo> cp -p /repo/.git/index /record/index": [
+      "/repo> git rev-parse --git-path index": [
+        0,
+        ".git/index\n",
+        ""
+      ],
+      "/repo> cp -p .git/index /record/index": [
         0,
         "",
         ""
@@ -1500,17 +1495,17 @@ export const RECORDINGS = {
         "627bb14685c2c3ca51ccc4adcaa079b2344ea13a\n",
         ""
       ],
-      "/repo> git rev-parse --path-format=absolute --git-path index --git-path objects": [
-        0,
-        "/repo/.git/index\n/repo/.git/objects\n",
-        ""
-      ],
       "/repo> mktemp -d": [
         0,
         "/record\n",
         ""
       ],
-      "/repo> cp -p /repo/.git/index /record/index": [
+      "/repo> git rev-parse --git-path index": [
+        0,
+        ".git/index\n",
+        ""
+      ],
+      "/repo> cp -p .git/index /record/index": [
         0,
         "",
         ""
@@ -1626,17 +1621,17 @@ export const RECORDINGS = {
         "917d1c0\n",
         ""
       ],
-      "/repo> git rev-parse --path-format=absolute --git-path index --git-path objects": [
-        0,
-        "/repo/.git/index\n/repo/.git/objects\n",
-        ""
-      ],
       "/repo> mktemp -d": [
         0,
         "/record\n",
         ""
       ],
-      "/repo> cp -p /repo/.git/index /record/index": [
+      "/repo> git rev-parse --git-path index": [
+        0,
+        ".git/index\n",
+        ""
+      ],
+      "/repo> cp -p .git/index /record/index": [
         0,
         "",
         ""

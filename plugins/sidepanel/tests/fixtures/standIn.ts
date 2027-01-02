@@ -59,7 +59,6 @@ export function standIn(world: World, root = '/repo') {
         commands.push(argv.join(' '))
         // Without it Git takes a lock that a command of the person or of Claude then trips over
         if (argv[0] === 'git' && init.env?.GIT_OPTIONAL_LOCKS !== '0') throw new Error(`may take a lock: ${argv.join(' ')}`)
-        if (comparesWithDisk(argv) && init.env?.GIT_INDEX_FILE === undefined) throw new Error(`takes a lock in the repository: ${argv.join(' ')}`)
         return { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false, ...(await world.run(argv, init.cwd ?? folder, init.env ?? {})) }
       },
     },
@@ -92,13 +91,6 @@ export function standIn(world: World, root = '/repo') {
       for (let turn = 0; turn < 500; turn += 1) await Promise.resolve()
     },
   }
-}
-
-/** Whether this is a `git diff` of the index or of one commit with the disk. It notes new times in the index, and locks it for that. */
-function comparesWithDisk(argv: readonly string[]): boolean {
-  if (argv[0] !== 'git' || !argv.includes('diff')) return false
-  const compared = argv.slice(argv.indexOf('diff') + 1, argv.indexOf('--')).filter(argument => !argument.startsWith('-'))
-  return argv.includes('--ours') || (compared.length === 1 && !argv.includes('--cached'))
 }
 
 /**

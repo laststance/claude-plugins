@@ -49,9 +49,9 @@ async function carryOut($: EngineInterface, tabId: string, call: ChatCall): Prom
     case 'send':
       return await sendQuestion($, tabId, call)
     case 'stop': {
-      const stopped = await stopSideAgent($, call.agentId)
-      if (stopped === 'stopped') return
-      if (stopped === 'refused') return await applyChatEvent($, tabId, { kind: 'stop refused' })
+      const { sideAgent } = await stopSideAgent($, call.agentId)
+      if (sideAgent === 'stopped') return
+      if (sideAgent === 'refused') return await applyChatEvent($, tabId, { kind: 'stop refused' })
       const answer = (await getLive($))[tabId]?.text ?? ''
       return await applyChatEvent($, tabId, { kind: 'nothing to stop', answer, at: await $.clock.now() })
     }
@@ -66,7 +66,7 @@ async function sendQuestion($: EngineInterface, tabId: string, { agentId, text }
   if (!isLastDelivery(agentId, delivery)) return
   if (!sent.isDelivered) return await applyChatEvent($, tabId, { kind: 'not started', reason: sent.reason, at: await $.clock.now() })
   // All reads of one dispatch give the state of one moment, so a chat that was closed meanwhile is seen from a new one
-  if (delivery.isStopped && (await stopSideAgent($, agentId)) === 'refused') void $.clock.after(0, () => showAnswerAgain($, agentId))
+  if (delivery.isStopped && (await stopSideAgent($, agentId)).sideAgent === 'refused') void $.clock.after(0, () => showAnswerAgain($, agentId))
 }
 
 /** Shows the answer that Claude Code did not stop, although its chat has said `Stopped` before it. */

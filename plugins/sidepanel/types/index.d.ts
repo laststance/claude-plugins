@@ -212,6 +212,8 @@ declare module 'claude-code' {
        * running. The main chat must not hear of any.
        */
       sideTasks: string[]
+      /** Who started each of them: the agent's id by the id of what it started. A side agent has nobody here. */
+      starters: Record<string, string>
       /** `null` before the first request. */
       runsOn: RunsOn | null
       changes: ChangesView

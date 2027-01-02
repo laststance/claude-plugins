@@ -60,7 +60,7 @@ For `Last turn` the mod records your files at the start of each turn, and again 
 - You can have several. `claude --resume` brings them back with the session.
 - `×` closes a chat for good. To keep it, hide the panel.
 - When you leave Claude Code or type `/clear`, questions that still wait go back into the field, over the text you have not sent. They come back with the session, and none goes out by itself.
-- `■`, `×` and `/clear` also stop the subagents of a chat. When only a command still runs, it goes on, as `1 shell` under the prompt. Turning the plugin off stops both.
+- `■`, `×` and `/clear` also stop the subagents of a chat. A command or a workflow goes on, and has its own line under the prompt. Turning the plugin off stops the commands too.
 
 ### It changes none of your files
 

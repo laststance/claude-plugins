@@ -2,10 +2,12 @@ import type { EngineInterface, Timer } from 'claude-code'
 
 import type { FilesRecord, LeftOut, Turn } from '../../../types'
 import { findTop } from './findTop'
-import { copyIndex, findPlaces, makeFolder, removeFolder } from './ownIndex'
+import { PLACES_ARGUMENTS } from './gitArguments'
+import { copyIndex, makeFolder, removeFolder } from './ownIndex'
 import { reasonOf } from './reasonOf'
 import { recordFiles, TOOK_TOO_LONG } from './recordFiles'
 import type { RecordPlace } from './recordFiles'
+import { runGit } from './runGit'
 import { changeTurn, getTurn } from './turnState'
 
 /** How long a tool call waits for the record of the turn's start. A hook may take 10 seconds of its own. */
@@ -138,10 +140,12 @@ async function recordNow($: EngineInterface, turn: Extract<Turn, { kind: 'record
 
 /** Makes the folder of a record, with a copy of the repository's index to begin with. */
 async function makePlace($: EngineInterface, top: string, start: Start): Promise<RecordPlace> {
-  const { index, objects } = await findPlaces($, top)
+  const { stdout } = await runGit($, top, PLACES_ARGUMENTS)
+  const [index = '', objects = ''] = stdout.split('\n')
   const folder = await makeFolder($)
   start.folder = folder
-  await copyIndex($, index, folder)
+  // Without one Git makes its own
+  await copyIndex($, top, index, folder)
   return { top, folder, objects }
 }
 

@@ -175,7 +175,7 @@ describe('the files of each entry of the menu', () => {
 
     // Assert
     expect([...kinds].sort()).toEqual(['cat-file', 'diff', 'for-each-ref', 'grep', 'hash-object', 'log', 'ls-files', 'merge-base', 'rev-parse', 'show', 'symbolic-ref'])
-    expect([...others].sort()).toEqual(['cp -p /repo/.git/index /record/index', 'mktemp -d', 'rm -rf /record'])
+    expect([...others].sort()).toEqual(['cp -p .git/index /record/index', 'mktemp -d', 'rm -rf /record'])
     // With a second name this one would move a branch
     expect(commands.filter(command => command.startsWith('git symbolic-ref')).every(command => command === 'git symbolic-ref --quiet --short HEAD')).toBe(true)
     // With `-w` this one would write
@@ -183,20 +183,26 @@ describe('the files of each entry of the menu', () => {
   })
 })
 
-describe('the index that Git writes while it compares with the disk', () => {
-  /** What ran beside Git, and which index each `git diff` had. */
+describe('Changes reads from a copy of the index, which Git writes and locks while it compares with the disk', () => {
+  /** Notes what runs beside Git, and which index each `git diff` has. */
   function watched(world: World) {
     const seen: string[] = []
     const run: World['run'] = (argv, cwd, env) => {
       if (argv[0] !== 'git') seen.push(argv.join(' '))
-      if (argv.includes('diff')) seen.push(`git diff on ${env.GIT_INDEX_FILE}`)
+      if (argv.includes('diff')) seen.push(`git diff on ${env.GIT_INDEX_FILE ?? 'the index of the repository'}`)
       return world.run(argv, cwd, env)
     }
     return { world: { ...world, run }, seen }
   }
 
+  /** Has a program end with an error after all. */
+  const failing = (world: World, program: string, error: Ran): World => ({
+    ...world,
+    run: async (...asked) => ({ ...(await world.run(...asked)), ...(asked[0].includes(program) ? error : {}) }),
+  })
+
   for (const scope of ['branch', 'unstaged'] as const) {
-    test(`is a copy in ${scope}, so that a git commit of that moment finds no lock, and the copy goes with the reading`, async () => {
+    test(`a git commit during a reading of ${scope} finds no lock, and the copy is deleted after the reading`, async () => {
       // Arrange
       const { world, seen } = watched(recorded('many kinds'))
 
@@ -204,13 +210,13 @@ describe('the index that Git writes while it compares with the disk', () => {
       const diff = await diffOf(world, scope)
 
       // Assert
-      expect(seen).toEqual(['mktemp -d', 'cp -p /repo/.git/index /record/index', 'git diff on /record/index', 'git diff on /record/index', 'rm -rf /record'])
+      expect(seen).toEqual(['mktemp -d', 'cp -p .git/index /record/index', 'git diff on /record/index', 'git diff on /record/index', 'rm -rf /record'])
       // Who opens the lines around a hunk later must not look for the copy
       expect(diff.sides?.env).toEqual({})
     })
   }
 
-  test('goes also when nobody waits for the rest of the reading', async () => {
+  test('the copy is deleted when another entry was picked before the reading has ended', async () => {
     // Arrange
     const { world, seen } = watched(recorded('many kinds'))
     const { $ } = standIn(world)
@@ -219,32 +225,36 @@ describe('the index that Git writes while it compares with the disk', () => {
     for await (const _ of readDiff($, '/repo', { scope: 'unstaged', base: null, commit: null, shownLargeFiles: [], markedFile: null })) break
 
     // Assert
-    expect(seen).toEqual(['mktemp -d', 'cp -p /repo/.git/index /record/index', 'git diff on /record/index', 'rm -rf /record'])
+    expect(seen).toEqual(['mktemp -d', 'cp -p .git/index /record/index', 'git diff on /record/index', 'rm -rf /record'])
   })
 
-  test('goes also when Git fails', async () => {
+  test('the copy is deleted when Git fails', async () => {
     // Arrange
-    const { world, seen } = watched(recorded('many kinds'))
-    const failing: World = { ...world, run: async (...asked) => ({ ...(await world.run(...asked)), ...(asked[0].includes('diff') ? { exitCode: 128, stderr: 'fatal: bad object' } : {}) }) }
+    const { world, seen } = watched(failing(recorded('many kinds'), 'diff', { exitCode: 128, stderr: 'fatal: bad object' }))
 
     // Act
-    const failure = await diffOf(failing, 'unstaged').catch(String)
+    const failure = await diffOf(world, 'unstaged').catch(String)
 
     // Assert
     expect([failure, seen.at(-1)]).toEqual(['Error: fatal: bad object', 'rm -rf /record'])
   })
 
-  test('says why when it cannot be copied, or every file would seem deleted', async () => {
-    // Arrange
-    const { world, seen } = watched(recorded('many kinds'))
-    const full: World = { ...world, run: async (...asked) => ({ ...(await world.run(...asked)), ...(asked[0][0] === 'cp' ? { exitCode: 1, stderr: 'cp: /record/index: No space left on device\n' } : {}) }) }
+  for (const [name, program] of [
+    ['there is no folder for the copy', 'mktemp'],
+    ['the copy fails', 'cp'],
+  ] as const) {
+    test(`the changes show all the same when ${name}`, async () => {
+      // Arrange
+      const { world, seen } = watched(failing(recorded('many kinds'), program, { exitCode: 1, stderr: `${program}: No space left on device` }))
 
-    // Act
-    const failure = await diffOf(full, 'unstaged').catch(String)
+      // Act
+      const diff = await diffOf(world, 'unstaged')
 
-    // Assert
-    expect([failure, seen.at(-1)]).toEqual(['Error: cp: /record/index: No space left on device', 'rm -rf /record'])
-  })
+      // Assert
+      expect(diff).toEqual(await diffOf(recorded('many kinds'), 'unstaged'))
+      expect(seen).toContain('git diff on the index of the repository')
+    })
+  }
 })
 
 describe('Commit', () => {

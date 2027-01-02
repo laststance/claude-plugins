@@ -5,9 +5,9 @@ import type { Diff, Sides } from '../types'
 import { addLeftOut } from './addLeftOut'
 import { changedFiles } from './changedFiles'
 import { findSides } from './findSides'
-import { BRANCH_ARGUMENTS, HEAD_ARGUMENTS, listArguments, UNMERGED_ARGUMENTS } from './gitArguments'
+import { BRANCH_ARGUMENTS, HEAD_ARGUMENTS, INDEX_ARGUMENTS, listArguments, UNMERGED_ARGUMENTS } from './gitArguments'
 import { listUntracked } from './listUntracked'
-import { copyIndex, findPlaces, makeFolder, removeFolder } from './ownIndex'
+import { copyIndex, makeFolder, removeFolder } from './ownIndex'
 import { parseList } from './parseList'
 import type { ListedFile } from './parseList'
 import { readBodies } from './readBodies'
@@ -43,23 +43,26 @@ export async function* readDiff(
     return
   }
   // Only what is compared with the disk goes by times
-  if (sides.newSide !== 'disk') return yield* readFiles($, top, view, empty, sides, leftOut)
-
-  const { index } = await findPlaces($, top)
-  const folder = await makeFolder($)
+  const folder = sides.newSide === 'disk' ? await makeFolder($).catch(() => null) : null
+  if (folder === null) return yield* readFiles($, top, view, empty, sides, leftOut)
   try {
-    yield* readFiles($, top, view, empty, { ...sides, env: await copyIndex($, index, folder) }, leftOut)
+    const { stdout: index } = await runGit($, top, INDEX_ARGUMENTS)
+    // `git diff` writes the new times of files that were only touched into the index, and locks it for that, also with
+    // `GIT_OPTIONAL_LOCKS=0`: a `git commit` of that moment would fail. Without a copy it goes by the repository's own all the same
+    const isCopied = await copyIndex($, top, index.replace(/\n$/, ''), folder)
+    yield* readFiles($, top, view, empty, isCopied ? { ...sides, env: { GIT_INDEX_FILE: `${folder}/index` } } : sides, leftOut)
   } finally {
     await removeFolder($, folder)
   }
 }
 
 /**
- * Reads the files of a diff.
+ * Reads the files of a diff for {@link readDiff}.
  *
  * @param empty - The diff without them.
  * @param sides - What is compared, with what Git needs in its environment for this reading alone.
- * @param leftOut - From `findSides`.
+ * @param leftOut - From {@link findSides}.
+ * @returns The diff after each step, as {@link readDiff} gives it.
  */
 async function* readFiles(
   $: EngineInterface,

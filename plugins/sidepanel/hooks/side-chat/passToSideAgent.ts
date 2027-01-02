@@ -1,29 +1,40 @@
 import type { EngineInterface } from 'claude-code'
 
+import { visibleText } from '../utils/visibleText'
 import { getChats, tabOf } from './chatState'
+import { readStartedTasks, starterOf } from './startedTasks'
+import { isBeingStopped } from './stopSideAgent'
 
 /**
- * Gives a notice to the side agent above an agent, whose next turn answers it. Claude Code gives it to the main chat instead when
- * the agent that waits for it is not at work, for one after a failed request. The hooks on `agent.report` and `prompt.submit` run this.
+ * Gives a notice to the side agent above an agent or a workflow, whose next turn answers it. Claude Code gives it to the main chat
+ * when the agent that waits for it has ended, for one after a failed request. The hooks on `agent.report` and `prompt.submit` run this.
  *
- * Nobody is woken when the chat was closed, or when the person has stopped its last answer.
+ * Nobody is woken when the chat was closed, or when the person has stopped its last answer. A notice that does not arrive is named
+ * in a toast, since it stands in no chat then.
  *
  * @param $ - The engine interface.
- * @param agentId - The agent that waited for the notice: the side agent, or one below it at any depth.
- * @param notice - A `<task-notification>`, which `readTurns` knows when the chat comes back.
+ * @param taskId - What the notice is about.
+ * @param notice - A `<task-notification>`, which {@link readTurns} knows when the chat comes back.
  * @example
- * await passToSideAgent($, 'agent-child', '<task-notification>…</task-notification>')
+ * passToSideAgent($, 'agent-child', '<task-notification>…</task-notification>')
  */
-export async function passToSideAgent($: EngineInterface, agentId: string, notice: string): Promise<void> {
+export function passToSideAgent($: EngineInterface, taskId: string, notice: string): void {
+  // All reads of one dispatch give the state of one moment, so a stop that was pressed meanwhile is seen from a new one
+  $.clock.after(0, () => void pass($, taskId, notice))
+}
+
+async function pass($: EngineInterface, taskId: string, notice: string): Promise<void> {
+  const tasks = await readStartedTasks($)
   const chats = await getChats($)
-  const agents = await $.agent.list()
-  for (let above: string | undefined = agentId; above !== undefined; above = agents.find(({ id }) => id === above)?.parentId) {
+  for (let above: string | undefined = taskId; above !== undefined; above = starterOf(tasks, above)) {
     const tabId = tabOf(chats, above)
-    // An agent between, or the side agent of a closed chat
+    // What the notice is about, an agent between, or the side agent of a closed chat
     if (tabId === undefined) continue
     const end = chats[tabId]?.turns.at(-1)?.end
-    const isStopped = end?.kind === 'stopped' || (end?.kind === 'running' && end.isStopping)
-    if (!isStopped) await $.session.send({ to: { agentId: above }, text: notice }).catch(() => undefined)
+    const isStopped = isBeingStopped(above) || end?.kind === 'stopped' || (end?.kind === 'running' && end.isStopping)
+    if (isStopped) return
+    const sent = await $.session.send({ to: { agentId: above }, text: notice }).catch(error => ({ isDelivered: false as const, reason: String(error) }))
+    if (!sent.isDelivered) $.ui.toast(`A report did not reach its side chat: ${visibleText(sent.reason)}`)
     return
   }
 }

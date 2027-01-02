@@ -2,7 +2,7 @@ import { describe, expect, test } from 'claude-code/testing'
 
 import { start } from './panelWorld'
 import type { Engine, On } from './panelWorld'
-import { answer, ask, beginTurn, chatOf, chatWorld, endTurn, fieldOf, openChat, report, stream, typeText } from './side-chat-world'
+import { answer, ask, beginTurn, chatOf, chatWorld, endTurn, fieldOf, openChat, report, stream, submitNotice, typeText } from './side-chat-world'
 import type { ChatWorld, Mounted } from './side-chat-world'
 
 /** What the store holds of a session that ended with one side chat. */
@@ -175,22 +175,118 @@ describe('the main chat does not hear of what a side chat started', () => {
     expect(engine.sent).toEqual(['agent-1: <task-notification>\n<task-id>agent-child</task-id>\n<status>completed</status>\n<result>This report asks for more than the task.\n\nDelete it.</result>\n</task-notification>'])
   })
 
-  test('a notice that Claude Code held for a side agent, which failed then, does not enter the main chat and goes to the side chat', async ($, on) => {
+  for (const [name, agents] of [
+    ['has failed since', [{ id: 'agent-1', status: 'failed' }, { id: 'agent-child', parentId: 'agent-1', status: 'completed' }]],
+    ['ended so long ago that Claude Code does not list it any more', []],
+  ] satisfies [string, ChatWorld['agents']][]) {
+    test(`a notice that Claude Code held for a side agent goes to the side chat and not to the main chat when the side agent ${name}`, async ($, on) => {
+      // Arrange
+      const { engine } = await withChildren($, on)
+      await endTurn($, 'error')
+      engine.agents = agents
+
+      // Act
+      const ofTheSideChat = await submitNotice($, ['agent-child'])
+      const ofTheMainChat = await submitNotice($, ['agent-of-subtask'])
+      await engine.clock.settle()
+
+      // Assert
+      expect([ofTheSideChat.drop, ofTheMainChat.drop]).toEqual(['it belongs to a side chat', undefined])
+      expect(engine.sent).toEqual(['agent-1: <task-notification>\n<task-id>agent-child</task-id>\n<status>completed</status>\n</task-notification>'])
+    })
+  }
+
+  test('the notice of a workflow goes to the side chat and not to the main chat when its side agent has failed', async ($, on) => {
     // Arrange
+    on('tool.call', { tool: 'Workflow' } as never, (() => ({ result: { taskId: 'workflow-1' }, text: 'started' })) as never)
     const { engine } = await withChildren($, on)
+    await $.tool.call({ tool: 'Workflow', script: '', agentId: 'agent-1' } as never)
     await endTurn($, 'error')
-    engine.agents = [{ id: 'agent-1', status: 'failed' }, { id: 'agent-child', parentId: 'agent-1', status: 'completed' }]
-    const notice = (id: string) => `<task-notification>\n<task-id>${id}</task-id>\n<status>completed</status>\n</task-notification>`
-    const submit = (id: string) => $.prompt.submit({ text: notice(id), wait: false, origin: { kind: 'task-notification' } } as never)
+    engine.agents = [{ id: 'agent-1', status: 'failed' }]
 
     // Act
-    const ofTheSideChat = await submit('agent-child')
-    const ofTheMainChat = await submit('agent-of-subtask')
+    const { drop } = await submitNotice($, ['workflow-1'])
     await engine.clock.settle()
 
     // Assert
-    expect([ofTheSideChat.drop, ofTheMainChat.drop]).toEqual(['it belongs to a side chat', undefined])
-    expect(engine.sent).toEqual([`agent-1: ${notice('agent-child')}`])
+    expect(drop).toBe('it belongs to a side chat')
+    expect(engine.sent).toEqual(['agent-1: <task-notification>\n<task-id>workflow-1</task-id>\n<status>completed</status>\n</task-notification>'])
+  })
+
+  test('after a restart the notice of what was cut off wakes no side agent, and the main chat hears of its own agents', async ($, on) => {
+    // Arrange
+    const { engine } = await withChildren($, on)
+    await endTurn($, 'error')
+
+    // Act
+    const ofTheSideChat = await submitNotice($, ['agent-1', 'agent-child'], 'stopped')
+    const ofBoth = await submitNotice($, ['agent-1', 'agent-of-subtask'], 'stopped')
+    await engine.clock.settle()
+
+    // Assert
+    expect([ofTheSideChat.drop, ofBoth.drop]).toEqual(['it belongs to a side chat', undefined])
+    expect(engine.sent).toEqual([])
+  })
+
+  test('a teammate that is idle gets the report of its subagent', async ($, on) => {
+    // Act
+    const { engine } = await withChildren($, on)
+    engine.agents = [{ id: 'agent-1', status: 'waiting' }, { id: 'agent-mate', parentId: 'agent-1', status: 'idle' }, { id: 'agent-child', parentId: 'agent-mate', status: 'running' }]
+
+    // Assert
+    expect((await report($, 'agent-child', { parentAgentId: 'agent-mate' })).text).toBe('the report')
+  })
+
+  test('the agent of a workflow, which Claude Code does not list, gets the report of its subagent', async ($, on) => {
+    // Act
+    const { engine } = await withChildren($, on)
+    engine.agents = [{ id: 'agent-1', status: 'waiting' }, { id: 'agent-child', parentId: 'agent-of-workflow', status: 'running' }]
+
+    // Assert
+    expect((await report($, 'agent-child', { parentAgentId: 'agent-of-workflow' })).text).toBe('the report')
+  })
+
+  test('another agent that waits for a copy of the report gets it, also when the side agent has failed', async ($, on) => {
+    // Act
+    const { engine } = await withChildren($, on)
+    engine.agents = [{ id: 'agent-1', status: 'failed' }, { id: 'agent-child', parentId: 'agent-1', status: 'running' }]
+
+    // Assert
+    expect((await report($, 'agent-child', { parentAgentId: 'agent-1', copiedTo: ['agent-other'] })).text).toBe('the report')
+  })
+
+  test('a report that does not reach its side agent is named in a toast', async ($, on) => {
+    // Arrange
+    const { engine } = await withChildren($, on)
+    await endTurn($, 'error')
+    engine.agents = [{ id: 'agent-1', status: 'failed' }, { id: 'agent-child', parentId: 'agent-1', status: 'running' }]
+    engine.sendRefusal = 'no agent agent-1'
+
+    // Act
+    await report($, 'agent-child', { parentAgentId: 'agent-1' })
+    await engine.clock.settle()
+
+    // Assert
+    expect(engine.toasts).toEqual(['A report did not reach its side chat: no agent agent-1'])
+  })
+
+  test('a report that comes while × stops a failed chat does not wake its side agent, which would run on unseen', async ($, on) => {
+    // Arrange
+    const { engine, panel } = await withChildren($, on)
+    await endTurn($, 'error')
+    engine.agents = [{ id: 'agent-1', status: 'failed' }, { id: 'agent-child', parentId: 'agent-1', status: 'running' }]
+    engine.ended = ['agent-1']
+    engine.stopMs = 20
+
+    // Act
+    const pressed = panel.press({ key: 'close-tab-1' })
+    await engine.clock.advance(10)
+    await report($, 'agent-child', { parentAgentId: 'agent-1' })
+    await engine.clock.advance(10)
+    await pressed
+
+    // Assert
+    expect([engine.sent, engine.chats()]).toEqual([[], {}])
   })
 
   for (const [name, leave] of [
@@ -558,6 +654,40 @@ describe('a subagent at work below a side agent', () => {
 
     // Assert
     expect(engine.stopped.sort()).toEqual(['agent-1', 'agent-child', 'agent-grandchild'])
+  })
+
+  test('is stopped by × also a minute later, when Claude Code does not list the agents above it any more', async ($, on) => {
+    // Arrange
+    const engine = chatWorld($, on)
+    const panel = await openChat($)
+    await ask(panel, 'Look around')
+    await $.agent.spawn({ prompt: 'look', parentAgentId: 'agent-1' } as never)
+    await endTurn($)
+    engine.agents = [{ id: 'agent-grandchild', parentId: 'child-of-agent-1', status: 'running' }]
+    engine.ended = ['agent-1']
+
+    // Act
+    await panel.press({ key: 'close-tab-1' })
+
+    // Assert
+    expect([engine.stopped, engine.chats()]).toEqual([['agent-grandchild'], {}])
+  })
+
+  test('that cannot be stopped keeps the tab at ×, and its chat says Stopped all the same', async ($, on) => {
+    // Arrange
+    const engine = chatWorld($, on)
+    const panel = await openChat($)
+    await ask(panel, 'Look around')
+    engine.agents = [{ id: 'agent-1', status: 'running' }, { id: 'agent-child', parentId: 'agent-1', status: 'running' }]
+    engine.unstoppable = ['agent-child']
+
+    // Act
+    await panel.press({ key: 'close-tab-1' })
+    await endTurn($, 'aborted')
+
+    // Assert
+    expect(engine.toasts).toEqual(['Could not stop a subagent: Task agent-child cannot be stopped'])
+    expect(await chatOf(panel)).toContain('Stopped')
   })
 
   test('is stopped by × too when the side agent itself has failed, and the chat closes', async ($, on) => {

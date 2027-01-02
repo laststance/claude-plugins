@@ -65,7 +65,10 @@ export const BRANCHES_ARGUMENTS = [
   'refs/remotes',
 ]
 
-/** Where a repository has its index and its objects, each on a line of its own; in a worktree the two stand apart. */
+/** Where a repository has its index, from the folder the command runs in. */
+export const INDEX_ARGUMENTS = ['rev-parse', '--git-path', 'index']
+
+/** Where a repository has its index and its objects, each on a line of its own; in a worktree the two stand apart. Needs Git 2.31. */
 export const PLACES_ARGUMENTS = ['rev-parse', '--path-format=absolute', '--git-path', 'index', '--git-path', 'objects']
 
 /** What differs from the index: changed, deleted and untracked files. A repository inside this one is one entry that ends in `/`. */

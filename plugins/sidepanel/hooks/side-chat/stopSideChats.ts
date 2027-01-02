@@ -3,7 +3,8 @@ import type { EngineInterface, SessionEndReason } from 'claude-code'
 import type { Chat } from '../../types'
 import { applyChatEvent } from './applyChatEvent'
 import { changeChats, getChats, getLive, getSideTasks, holdSideTasks, isAnswering, setLive } from './chatState'
-import { hasWorkBelow, stopSideAgent } from './stopSideAgent'
+import { readStartedTasks, workBelow } from './startedTasks'
+import { stopSideAgent } from './stopSideAgent'
 
 /**
  * Closes one side chat for good: what runs in it stops, and then the chat is forgotten. The `×` of its tab runs it.
@@ -52,10 +53,10 @@ export async function stopSideChats($: EngineInterface, reason: SessionEndReason
  */
 async function stopAgents($: EngineInterface, chats: readonly Chat[]): Promise<boolean> {
   if (chats.length === 0) return true
-  const agents = await $.agent.list()
-  const atWork = chats.flatMap(chat => (chat.agentId !== null && (isAnswering(chat) || hasWorkBelow(agents, chat.agentId)) ? chat.agentId : []))
+  const tasks = await readStartedTasks($)
+  const atWork = chats.flatMap(chat => (chat.agentId !== null && (isAnswering(chat) || workBelow(tasks, chat.agentId).length > 0) ? chat.agentId : []))
   const stops = await Promise.all(atWork.map(agentId => stopSideAgent($, agentId)))
-  return !stops.includes('refused')
+  return stops.every(({ isAllStopped }) => isAllStopped)
 }
 
 /**
