@@ -718,6 +718,7 @@ def start_proxy(proxy, folder):
         fail(f"agent-proxy did not start: node {proxy}")
     except BaseException:  # a signal too: `capture` does not hold the process yet, so it cannot stop it
         process.kill()
+        process.wait()  # without it the killed process stays as a zombie where nothing else collects it
         raise
 
 

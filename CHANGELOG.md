@@ -104,6 +104,7 @@ Add a line here in the same pull request that bumps a version in `plugin.json`.
 
 ## tool-description-graph
 
+- **0.5.1** (2027-01-02): A section longer than the window starts with a link to each of its items, and the name and tokens of the item you read stand in the row at the top; a capture stopped while agent-proxy starts leaves no process behind on Linux (#110)
 - **0.5.0** (2027-01-02): A click on any section of the graph shows every item in it with its name, tokens and original text. The cards below Whole request are gone, text behind the last MCP server no longer counts toward that server, and a text cut inside an emoji no longer stops the script (#107)
 - **0.4.0** (2027-01-01): The graph shows where every token of the request goes and gives every size in tokens, and a plugin that registers its own tools no longer shows as 0 (#92)
 - **0.3.1** (2026-12-28): Two runs in the same second each keep their own files, and the raw log of a run that was killed is deleted by the next run (#79)

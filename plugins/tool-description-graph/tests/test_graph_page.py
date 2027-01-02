@@ -44,6 +44,11 @@ SECTIONS = [
 ]
 
 
+def long_tool(name, word, lines=100):
+    """Return a tool whose description is many lines of text: `word line 1`, `word line 2` and so on."""
+    return {"name": name, "description": "\n".join(f"{word} line {number}" for number in range(1, lines + 1)), "input_schema": {}}
+
+
 class Browser:
     """A headless browser with one page, run over Chrome's own protocol on two pipes. `GraphPageTests` starts one for all its tests."""
 
@@ -102,19 +107,30 @@ class Browser:
     def open(self, page, width, height):
         self.send("Emulation.setDeviceMetricsOverride", width=width, height=height, deviceScaleFactor=1, mobile=False)
         self.send("Page.navigate", url=page.as_uri())
+        self.wait_until(f"document.readyState === 'complete' && location.href === {json.dumps(page.as_uri())}")
+
+    def wait_until(self, condition):
+        """Wait until this JavaScript is true, or fail after 10 seconds."""
         deadline = time.monotonic() + 10
-        while not self.run(f"document.readyState === 'complete' && location.href === {json.dumps(page.as_uri())}"):
+        while not self.run(condition):
             if time.monotonic() > deadline:
-                raise RuntimeError("the page did not load")
+                raise RuntimeError(f"the page did not get there: {condition}")
             time.sleep(0.02)
 
     def click(self, x, y):
         for kind in ("mousePressed", "mouseReleased"):
             self.send("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left", clickCount=1)
+        self.wait_for_drawing()
 
-    def press(self, key, code, text=""):
-        self.send("Input.dispatchKeyEvent", type="keyDown", key=key, code=key if key != " " else "Space", windowsVirtualKeyCode=code, text=text)
-        self.send("Input.dispatchKeyEvent", type="keyUp", key=key, code=key if key != " " else "Space", windowsVirtualKeyCode=code)
+    def press(self, key, code, text="", modifiers=0):
+        """Press one key. `modifiers` is 8 for Shift."""
+        self.send("Input.dispatchKeyEvent", type="keyDown", key=key, code=key if key != " " else "Space", windowsVirtualKeyCode=code, text=text, modifiers=modifiers)
+        self.send("Input.dispatchKeyEvent", type="keyUp", key=key, code=key if key != " " else "Space", windowsVirtualKeyCode=code, modifiers=modifiers)
+        self.wait_for_drawing()
+
+    def wait_for_drawing(self):
+        """Wait until the browser has drawn the page once more. The page measures its rows when it is drawn."""
+        self.send("Runtime.evaluate", expression="new Promise((done) => requestAnimationFrame(() => setTimeout(done)))", awaitPromise=True)
 
     def close(self):
         self.process.kill()
@@ -158,13 +174,45 @@ class GraphPageTests(unittest.TestCase):
 
     def click_section(self, name):
         """Click the middle of the row of a section, where it is in the window now."""
+        self.click_middle(f"""[...document.querySelectorAll("summary")].find((row) => row.querySelector(".name").textContent === {json.dumps(name)})""")
+
+    def click_link(self, name, place=0):
+        """Click the link to an item of the open section. `place` tells links with the same name apart."""
+        self.click_middle(f"""[...document.querySelectorAll("details[open] a")].filter((link) => link.firstChild.textContent === {json.dumps(name)})[{place}]""")
+
+    def click_middle(self, node):
+        """Scroll the node that this JavaScript returns into the window and click its middle."""
         x, y = self.browser.run(f"""(() => {{
-            const row = [...document.querySelectorAll("summary")].find((row) => row.querySelector(".name").textContent === {json.dumps(name)});
-            row.scrollIntoView({{ block: "nearest" }});
-            const box = row.getBoundingClientRect();
+            const node = {node};
+            node.scrollIntoView({{ block: "nearest" }});
+            const box = node.getBoundingClientRect();
             return [box.x + box.width / 2, box.y + box.height / 2];
         }})()""")
         self.browser.click(x, y)
+
+    def shown_links(self):
+        """Return what each link on the screen reads."""
+        return self.browser.run("[...document.querySelectorAll('details[open] a')].filter((link) => link.offsetHeight).map((link) => link.innerText.replace('\\n', ' | '))")
+
+    def text_at(self, *heights):
+        """Return the text a person sees in the left column at each height of the window: of a row, or of one line of a long text."""
+        return self.browser.run(f"""{json.dumps(heights)}.map((y) => {{
+            const spot = document.caretRangeFromPoint(document.querySelector("details[open] table").getBoundingClientRect().x + 4, y);
+            const line = spot.startContainer.data ?? spot.startContainer.textContent, start = line.lastIndexOf("\\n", spot.startOffset - 1) + 1;
+            return line.slice(start).split("\\n")[0];
+        }})""")
+
+    def named_item(self):
+        """Return the name and the tokens that the row of the open section shows in place of its bar, or None while the bar shows."""
+        return self.browser.run("""(() => {
+            const plot = document.querySelector("details[open] .plot");
+            return plot.offsetHeight && plot.dataset.item !== undefined ? [plot.dataset.item, plot.dataset.tokens] : null;
+        })()""")
+
+    def scroll(self, pixels):
+        """Scroll the page and wait until it is drawn."""
+        self.browser.run(f"scrollBy(0, {pixels})")
+        self.browser.wait_for_drawing()
 
     def shown_items(self):
         """Return {section: [[name, kind, tokens, [every text as sent]]]} read from the rows of the page.
@@ -327,6 +375,7 @@ class GraphPageTests(unittest.TestCase):
             const hidden = style.overflow !== "visible" || style.textOverflow !== "clip" || style.visibility !== "visible";
             return hidden || box.right > document.documentElement.clientWidth || box.left < 0;
         }).map((node) => node.outerHTML.slice(0, 200))"""), [])
+        self.assertIn(f"{long_word} | 181 tokens", self.shown_links())
 
     def test_a_text_of_one_line_keeps_its_spaces_on_the_screen(self):
         # Arrange
@@ -362,6 +411,325 @@ class GraphPageTests(unittest.TestCase):
                 top = self.browser.run(f"{row}.getBoundingClientRect().top")
                 self.assertGreaterEqual(top, 0)
                 self.assertLessEqual(top, lowest)
+
+    def test_a_section_longer_than_the_window_opens_with_a_link_to_each_item_with_its_name_and_tokens(self):
+        # Arrange
+        self.open_graph([{"role": "user", "content": "Hi"}], [long_tool("Edit", "Replace"), long_tool("mcp__docs__read", "Read", lines=50)])
+
+        # Act
+        self.click_section("Tool definitions")
+
+        # Assert
+        self.assertEqual(self.shown_links(), ["Edit | 435 tokens", "mcp__docs__read | 188 tokens", "Bash | 20 tokens"])
+
+    def test_a_section_shows_no_links_when_it_fits_the_window_or_has_one_item(self):
+        # Arrange
+        long_hook = "SessionStart:startup hook success: " + "Use the wiki.\n" * 200
+        for height, section, links in (
+            (800, "Tool definitions", []),
+            (100, "Tool definitions", ["Bash | 20 tokens", "Edit | 16 tokens"]),
+            (100, "Hook text", []),
+        ):
+            with self.subTest(height=height, section=section):
+                self.open_graph([{"role": "system", "content": long_hook}], [long_tool("Edit", "Replace", lines=1)], height=height)
+
+                # Act
+                self.click_section(section)
+
+                # Assert
+                self.assertEqual(self.shown_links(), links)
+
+    def test_a_click_on_a_link_brings_its_item_to_the_top_of_the_window_below_the_row_of_its_section(self):
+        # In the last case the name of the section takes two lines. Each `seen` reads (height in the window, what stands there).
+        names = "The following deferred tools are now available via ToolSearch. Load them first:\n" + "\n".join(f"Cron{number}" for number in range(100, 200))
+        for width, section, name, seen in (
+            (1280, "Tool definitions", "Grep", [(14, "Tool definitions"), (49, "Grep"), (76, "description"), (97, "Search line 1")]),
+            (375, "Tool definitions", "Grep", [(16, "Tool definitions"), (54, "Grep")]),
+            (320, "Tool names, sent by name only", "Cron150", [(37, "Tool names, sent by name only"), (80, "Cron150")]),
+        ):
+            with self.subTest(width=width):
+                # Arrange
+                self.open_graph([{"role": "system", "content": names}], [long_tool("Edit", "Replace"), long_tool("Grep", "Search", lines=99)], width=width)
+                self.click_section(section)
+
+                # Act
+                self.click_link(name)
+
+                # Assert
+                self.assertEqual(self.text_at(*[height for height, _ in seen]), [text for _, text in seen])
+                gap = self.browser.run(f"""[...document.querySelectorAll("details[open] tbody")].find((item) => item.rows[0].cells[0].innerText.trim() === {json.dumps(name)})
+                    .getBoundingClientRect().top - document.querySelector("details[open] summary").getBoundingClientRect().bottom""")
+                self.assertAlmostEqual(gap, 0, delta=1)
+
+    def test_two_items_with_the_same_name_have_a_link_each(self):
+        for place, first_line in ((0, "First line 1"), (1, "Second line 1")):
+            with self.subTest(place=place):
+                # Arrange
+                self.open_graph([{"role": "user", "content": "Hi"}], [long_tool("Edit", "First"), long_tool("Edit", "Second", lines=90)])
+                self.click_section("Tool definitions")
+
+                # Act
+                self.click_link("Edit", place)
+
+                # Assert
+                self.assertEqual(self.text_at(49, 109), ["Edit", first_line])
+
+    def test_tab_reaches_the_links_and_enter_goes_to_the_item(self):
+        # Arrange
+        self.open_graph([{"role": "user", "content": "Hi"}], [long_tool("Edit", "Replace"), long_tool("Grep", "Search", lines=99)])
+
+        # Act
+        for key, code, text in (("Tab", 9, ""), ("Enter", 13, "\r"), ("Tab", 9, ""), ("Tab", 9, ""), ("Enter", 13, "\r")):
+            self.browser.press(key, code, text)
+
+        # Assert
+        self.assertEqual(self.text_at(14, 49, 109), ["Tool definitions", "Grep", "Search line 1"])
+
+    def test_the_address_of_a_link_opens_its_section_at_the_item(self):
+        names = "The following deferred tools are now available via ToolSearch. Load them first:\n" + "\n".join(f"Cron{number}" for number in range(100, 200))
+        for width in (1280, 641, 375, 320, 260):  # the name of the section takes one, two or three lines
+            with self.subTest(width=width):
+                # Arrange
+                self.open_graph([{"role": "system", "content": names}], width=width)
+                address = self.browser.run("location.href + '#' + [...document.querySelectorAll('tbody')].find((item) => item.rows[0].cells[0].textContent.trim() === 'Cron150').id")
+
+                # Act
+                self.browser.send("Page.navigate", url="about:blank")
+                self.browser.send("Page.navigate", url=address)
+                self.browser.wait_until("document.readyState === 'complete' && document.querySelector('details[open]') && scrollY > 0")
+                self.browser.wait_for_drawing()
+
+                # Assert
+                self.assertEqual(self.open_sections(), ["Tool names, sent by name only"])
+                gap = self.browser.run("document.querySelector(':target').getBoundingClientRect().top - document.querySelector('details[open] summary').getBoundingClientRect().bottom")
+                self.assertAlmostEqual(gap, 0, delta=1)
+
+    def test_text_the_browser_finds_in_a_closed_section_opens_it_with_its_links(self):
+        # Arrange: an address with a text to look for goes the way of the browser's own search, which no test can start
+        self.open_graph([{"role": "user", "content": "Hi"}], [long_tool("Edit", "Replace"), long_tool("Grep", "Search")])
+        address = self.browser.run("location.href")
+
+        # Act
+        self.browser.send("Page.navigate", url="about:blank")
+        self.browser.send("Page.navigate", url=f"{address}#:~:text=Search%20line%2077")
+        self.browser.wait_until("document.querySelector('details[open]') && scrollY > 0")
+        self.browser.wait_for_drawing()
+
+        # Assert: the hit stands in the middle of the window
+        self.assertEqual(self.open_sections(), ["Tool definitions"])
+        self.assertEqual(self.shown_links(), ["Edit | 435 tokens", "Grep | 410 tokens", "Bash | 20 tokens"])
+        self.assertEqual(self.text_at(400), ["Search line 77"])
+
+    def test_the_row_of_a_section_names_the_item_whose_text_is_read(self):
+        for width in (1280, 641):
+            with self.subTest(width=width):
+                # Arrange
+                self.open_graph([{"role": "user", "content": "Hi"}], [long_tool("Edit", "Replace"), long_tool("mcp__docs__read", "Read", lines=90)], width=width)
+                self.click_section("Tool definitions")
+                self.click_link("Edit")
+                at_its_own_row = self.named_item()
+
+                # Act
+                self.scroll(1040)
+                in_the_first = self.named_item()
+                self.scroll(2080)
+                in_the_second = self.named_item()
+                self.browser.run("scrollTo(0, 0)")
+                self.browser.wait_for_drawing()
+
+                # Assert
+                self.assertEqual(at_its_own_row, None)
+                self.assertEqual(in_the_first, ["Edit", "435 tokens"])
+                self.assertEqual(in_the_second, ["mcp__docs__read", "328 tokens"])
+                self.assertEqual(self.named_item(), None)
+
+    def test_the_row_of_a_section_has_room_for_the_name_of_an_mcp_tool_in_a_window_of_660_px(self):
+        # Arrange
+        name = "mcp__plugin_notes_notes__search"
+        self.open_graph([{"role": "user", "content": "Hi"}], [long_tool(name, "Search")], width=660)
+        self.click_section("Tool definitions")
+        self.click_link(name)
+
+        # Act
+        self.scroll(1040)
+
+        # Assert
+        self.assertEqual(self.named_item(), [name, "417 tokens"])
+        room, needed = self.browser.run("""(() => {
+            const widthOf = (cell) => { const text = document.createRange(); text.selectNodeContents(cell); return text.getBoundingClientRect().width; };
+            const plot = document.querySelector("details[open] .plot"), [name, , tokens] = document.querySelector("details[open] tbody").rows[0].cells;
+            return [plot.clientWidth - parseFloat(getComputedStyle(plot).paddingLeft), widthOf(name) + parseFloat(getComputedStyle(plot).columnGap) + widthOf(tokens)];
+        })()""")
+        self.assertGreaterEqual(room, needed)
+
+    def test_a_section_that_was_closed_in_the_middle_of_a_text_opens_without_the_name_of_that_item(self):
+        # Arrange
+        self.open_graph([{"role": "user", "content": "Hi"}], [long_tool("Edit", "Replace"), long_tool("Grep", "Search", lines=99)], height=300)
+        self.click_section("Tool definitions")
+        self.click_link("Grep")
+        self.scroll(1040)
+        self.assertEqual(self.named_item(), ["Grep", "406 tokens"])
+
+        # Act
+        self.click_section("Tool definitions")
+        self.click_section("Tool definitions")
+
+        # Assert
+        first_item_top = self.browser.run("document.querySelector('details[open] tbody').getBoundingClientRect().top")
+        self.assertGreater(first_item_top, 28)
+        self.assertEqual(self.named_item(), None)
+
+    def test_only_the_open_section_that_is_read_names_an_item(self):
+        # Arrange
+        self.open_graph([{"role": "user", "content": "Hi\n" * 200}], [long_tool("Edit", "Replace")])
+        self.click_section("Tool definitions")
+        self.click_section("Everything else")
+
+        # Act
+        self.click_link("Edit")
+        self.scroll(1040)
+
+        # Assert
+        self.assertEqual(self.browser.run("[...document.querySelectorAll('.plot')].filter((plot) => plot.dataset.item !== undefined).length"), 1)
+        self.assertEqual(self.named_item(), ["Edit", "435 tokens"])
+
+    def test_a_long_name_in_the_row_of_a_section_takes_one_line(self):
+        # Arrange
+        long_name = "mcp__docs__" + "x" * 300
+        self.open_graph([{"role": "user", "content": "Hi"}], [long_tool(long_name, "Long")], width=660)
+        self.click_section("Tool definitions")
+        self.click_link(long_name)
+
+        # Act
+        self.scroll(1000)
+
+        # Assert
+        self.assertEqual(self.named_item(), [long_name, "437 tokens"])
+        self.assertEqual(self.browser.run("document.querySelector('details[open] summary').offsetHeight"), 28)
+        self.assertEqual(self.browser.run("document.documentElement.scrollWidth - document.documentElement.clientWidth"), 0)
+
+    def test_page_down_in_a_long_text_skips_no_line(self):
+        for width in (1280, 641):
+            with self.subTest(width=width):
+                # Arrange
+                name = "mcp__plugin_issue_tracker__create_many_issues"
+                self.open_graph([{"role": "user", "content": "Hi"}], [long_tool(name, "Create", lines=300)], width=width)
+                self.click_section("Tool definitions")
+                self.click_link(name)
+                self.scroll(600)
+                last_line = int(self.text_at(789)[0].removeprefix("Create line "))
+
+                # Act
+                before = self.browser.run("scrollY")
+                self.browser.press("PageDown", 34)
+                self.browser.wait_until(f"scrollY - {before} >= 700")
+
+                # Assert: 11 px below the row of the section stands a line that was there before, or the next one
+                self.assertLessEqual(int(self.text_at(39)[0].removeprefix("Create line ")), last_line + 1)
+
+    def test_text_found_in_the_row_of_an_item_above_is_on_the_screen(self):
+        # Arrange
+        self.open_graph([{"role": "user", "content": "Hi"}], [long_tool("Edit", "Replace"), long_tool("Grep", "Search", lines=99)])
+        self.click_section("Tool definitions")
+        self.click_link("Grep")
+        self.scroll(1040)
+
+        # Act: backwards from the middle of the text of Grep to the row of Edit
+        found = self.browser.run("""(() => {
+            getSelection().collapse(document.querySelectorAll("details[open] tbody")[1].querySelector("pre").firstChild, 1000);
+            return [find("Built-in tool", false, true), find("Built-in tool", false, true)];
+        })()""")
+        self.browser.wait_for_drawing()
+
+        # Assert
+        self.assertEqual(found, [True, True])
+        self.assertEqual(self.browser.run("""(() => {
+            const box = getSelection().getRangeAt(0).getBoundingClientRect();
+            return document.elementFromPoint(box.left + 3, box.top + 5).closest("tbody")?.rows[0].innerText.split("\\t");
+        })()"""), ["Edit", "Built-in tool", "435 tokens"])
+
+    def test_the_links_follow_the_height_of_the_window(self):
+        # Arrange
+        self.open_graph([{"role": "user", "content": "Hi"}], [long_tool("Edit", "Replace", lines=20)], height=1200)
+        self.click_section("Tool definitions")
+        links = []
+
+        # Act: the last change comes while the section is closed
+        for height, is_closed in ((1200, False), (400, False), (1200, False), (400, True)):
+            if is_closed:
+                self.click_section("Tool definitions")
+            self.browser.send("Emulation.setDeviceMetricsOverride", width=1280, height=height, deviceScaleFactor=1, mobile=False)
+            self.browser.wait_for_drawing()
+            if is_closed:
+                self.click_section("Tool definitions")
+            links.append(len(self.shown_links()))
+
+        # Assert
+        self.assertEqual(links, [0, 2, 0, 2])
+
+    def test_the_row_of_a_section_names_the_right_item_after_the_window_changed_its_width(self):
+        # Arrange: a browser that does not keep the place of the text, as Safari before version 27
+        wide = {"name": "Edit", "description": "Replaces one text with another. " * 200, "input_schema": {}}
+        self.open_graph([{"role": "user", "content": "Hi"}], [wide, long_tool("Grep", "Search")])
+        self.browser.run("document.documentElement.style.overflowAnchor = 'none'")
+        self.click_section("Tool definitions")
+        self.click_link("Grep")
+        self.scroll(100)
+        self.assertEqual(self.named_item(), ["Grep", "410 tokens"])
+
+        # Act: the text of Edit takes more lines now, and nothing scrolls
+        self.browser.send("Emulation.setDeviceMetricsOverride", width=660, height=800, deviceScaleFactor=1, mobile=False)
+        self.browser.wait_for_drawing()
+
+        # Assert
+        self.assertIn("Replaces one text", self.text_at(400)[0])
+        self.assertEqual(self.named_item(), ["Edit", "1,613 tokens"])
+
+    def test_a_link_with_the_focus_is_never_behind_the_row_of_its_section(self):
+        # Arrange: links that fill more than the window, and the last one has the focus
+        names = "The following deferred tools are now available via ToolSearch. Load them first:\n" + "\n".join(f"Cron{number}" for number in range(100, 500))
+        self.open_graph([{"role": "system", "content": names}], height=300)
+        self.click_section("Tool names, sent by name only")
+        self.browser.run("[...document.querySelectorAll('details[open] a')].at(-1).focus()")
+        covered = []
+
+        # Act
+        for _ in range(200):
+            self.browser.press("Tab", 9, modifiers=8)
+            covered += self.browser.run("""(() => {
+                const box = document.activeElement.getBoundingClientRect();
+                return document.elementFromPoint(box.left + 3, box.top + box.height / 2).closest("summary") ? [document.activeElement.innerText] : [];
+            })()""")
+
+        # Assert
+        self.assertEqual(covered, [])
+
+    def test_a_name_is_one_line_in_its_link_and_as_it_was_sent_in_the_table(self):
+        # Arrange
+        self.open_graph([{"role": "user", "content": "a    b\tc"}], height=100)
+
+        # Act
+        self.click_section("Everything else")
+
+        # Assert
+        self.assertEqual(self.shown_links(), ["Request settings and JSON frame | 20 tokens", "a b c | 2 tokens"])
+        self.assertEqual(self.browser.run("[...document.querySelectorAll('details[open] tbody th')].map((name) => name.innerText)"), ["Request settings and JSON frame", "a    b\tc"])
+
+    def test_a_name_never_becomes_html_or_an_id_of_the_page(self):
+        # Arrange: `sections` is the id of the box around all sections
+        tag = "<b>bold</b><img src=x onerror=\"document.title='run'\">"
+        self.open_graph([{"role": "user", "content": "Hi"}], [long_tool(tag, "Tag"), long_tool("sections", "Search", lines=99)])
+        self.click_section("Tool definitions")
+
+        # Act
+        self.click_link("sections")
+
+        # Assert
+        self.assertEqual(self.text_at(49, 109), ["sections", "Search line 1"])
+        self.assertEqual(self.shown_links(), ["sections | 407 tokens", f"{tag} | 348 tokens", "Bash | 20 tokens"])
+        self.assertEqual(self.browser.run("document.querySelectorAll('#sections b, #sections img').length"), 0)
+        self.assertEqual(self.browser.run("document.title"), "Tool descriptions sent to Anthropic")
+        self.assertEqual(self.browser.run("document.querySelectorAll('#sections').length"), 1)
 
 
 if __name__ == "__main__":
