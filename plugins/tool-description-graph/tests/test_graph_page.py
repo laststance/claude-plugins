@@ -167,7 +167,10 @@ class GraphPageTests(unittest.TestCase):
         self.browser.click(x, y)
 
     def shown_items(self):
-        """Return {section: [[name, kind, tokens, [every text as sent]]]} read from the rows of the page."""
+        """Return {section: [[name, kind, tokens, [every text as sent]]]} read from the rows of the page.
+
+        An item with no text below its name has the whole text in place of the name.
+        """
         return self.browser.run("""Object.fromEntries([...document.querySelectorAll("details")].map((fold) => [
             fold.querySelector(".name").textContent,
             [...fold.querySelectorAll("tbody")].map((item) => [
@@ -257,7 +260,7 @@ class GraphPageTests(unittest.TestCase):
             "Tool names, sent by name only": [
                 ["Opening text", "Opening text", "20 tokens", ["The following deferred tools are now available via ToolSearch. Load them first:\n"]],
                 ["mcp__docs__read", "MCP tool, sent by name only", "7 tokens", ["mcp__docs__read: Reads\n\n"]],
-                ["CronList", "Built-in tool, sent by name only", "3 tokens", []],
+                ["CronList\n", "Built-in tool, sent by name only", "3 tokens", []],
             ],
             "Hook text": [["SessionStart:startup hook success", "Hook", "13 tokens", ["SessionStart:startup hook success: Use the wiki.\n\n"]]],
             "Skills from plugins": [["demo:search", "Skill", "9 tokens", ["- demo:search: Searches the docs.\n"]]],
@@ -269,9 +272,9 @@ class GraphPageTests(unittest.TestCase):
             "CLAUDE.md": [],
             "Auto-memory": [],
             "Everything else": [
-                ["The following skills are available for use with the Skill tool:", "Text", "17 tokens", []],
-                ["Available agent types for the Agent tool:", "Text", "11 tokens", []],
-                ["# MCP Server Instructions", "Text", "7 tokens", []],
+                ["The following skills are available for use with the Skill tool:\n\n", "Text", "17 tokens", []],
+                ["Available agent types for the Agent tool:\n", "Text", "11 tokens", []],
+                ["# MCP Server Instructions\n\n", "Text", "7 tokens", []],
             ],
         })
 
@@ -315,18 +318,19 @@ class GraphPageTests(unittest.TestCase):
         for name in SECTIONS:
             self.click_section(name)
 
-        # Assert
+        # Assert: a scrollbar that takes up space, as on Linux, leaves less than 375
         self.assertEqual(self.open_sections(), SECTIONS)
-        self.assertEqual(self.browser.run("document.documentElement.scrollWidth"), 375)
+        self.assertEqual(self.browser.run("innerWidth"), 375)
+        self.assertEqual(self.browser.run("document.documentElement.scrollWidth - document.documentElement.clientWidth"), 0)
         self.assertEqual(self.browser.run("""[...document.querySelectorAll("#sections *")].filter((node) => {
             const style = getComputedStyle(node), box = node.getBoundingClientRect();
             const hidden = style.overflow !== "visible" || style.textOverflow !== "clip" || style.visibility !== "visible";
-            return hidden || box.right > 375 || box.left < 0;
+            return hidden || box.right > document.documentElement.clientWidth || box.left < 0;
         }).map((node) => node.outerHTML.slice(0, 200))"""), [])
 
     def test_a_text_of_one_line_keeps_its_spaces_on_the_screen(self):
         # Arrange
-        self.open_graph([{"role": "user", "content": "a    b\tc"}, {"role": "user", "content": "    indented"}])
+        self.open_graph([{"role": "user", "content": text} for text in ("a    b\tc", "    indented", "ends with  \t\r\n")])
 
         # Act
         self.click_section("Everything else")
@@ -335,6 +339,7 @@ class GraphPageTests(unittest.TestCase):
         shown = self.browser.run("document.querySelector('details[open]').innerText")
         self.assertIn("a    b\tc", shown)
         self.assertIn("    indented", shown)
+        self.assertIn("ends with  \t\r\n", [item[0] for item in self.shown_items()["Everything else"]])
 
     def test_one_click_in_the_middle_of_a_long_text_closes_its_section_and_keeps_its_row_in_view(self):
         # The row stays at the top of the window, unless the closed page is too short to scroll that far: 1280 by 800 shows all of it.
