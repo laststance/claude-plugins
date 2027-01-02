@@ -101,6 +101,69 @@ describe('a side chat after a restart of Claude Code', () => {
     expect(engine.sent).toEqual(['agent-old: Answer my last question.'])
   })
 
+  for (const [name, between, replies] of [
+    ['a command that ended after the failure', [['The command has ended.']], ['The command has ended.']],
+    ['a command that ended after each of two failures', [['The first has ended.'], ['The second has ended.']], ['The first has ended.', 'The second has ended.']],
+    ['a command that ended during the answer that failed, and one after it', [['Half an answer.', 'The command has ended.']], ['The command has ended.']],
+  ] as const) {
+    test(`shows the text about ${name}, which stands before the question since Retry moved that`, async ($, on) => {
+      // Arrange: each failure is followed by notices with a text each, and then by Retry
+      const notice: RecordedMessage = { role: 'user', content: [said('<system-reminder>\n<task-notification>\n<status>completed</status>\n</task-notification>\n</system-reminder>')] }
+      const kept = [
+        { question: 'first', askedAt: 0, end: { kind: 'answered', at: 1000 } },
+        ...replies.map(() => ({ question: null, askedAt: 2000, end: { kind: 'answered', at: 3000 } })),
+        { question: 'second', askedAt: 4000, end: { kind: 'answered', at: 5000 } },
+      ]
+      const record: RecordedMessage[] = [
+        ...opening('first'),
+        { role: 'assistant', content: [said('One.')] },
+        { role: 'user', content: [coordinator('second')] },
+        ...between.flatMap((texts): RecordedMessage[] => [
+          { role: 'assistant', content: [said('API Error: 529 overloaded')] },
+          ...texts.flatMap((text): RecordedMessage[] => [notice, { role: 'assistant', content: [said(text)] }]),
+          { role: 'user', content: [coordinator('Answer my last question.')] },
+        ]),
+        { role: 'assistant', content: [said('Two.')] },
+        notice,
+        { role: 'assistant', content: [said('And a word on a command that ended meanwhile.')] },
+      ]
+
+      // Act
+      const { panel } = await comeBack($, on, kept, record)
+
+      // Assert
+      expect(await chatOf(panel)).toEqual([
+        ...['first', 'Worked for 1s', 'One.', 'Copy'],
+        ...replies.flatMap(text => [text, 'Copy']),
+        ...['second', 'Worked for 1s', 'Two.\n\nAnd a word on a command that ended meanwhile.', 'Copy'],
+      ])
+    })
+  }
+
+  test('leaves the text about a command that ended before the question, when two more ended until Retry', async ($, on) => {
+    // Arrange
+    const notice: RecordedMessage = { role: 'user', content: [said('<task-notification>\n<status>completed</status>\n</task-notification>')] }
+    const assistant = (text: string): RecordedMessage => ({ role: 'assistant', content: [said(text)] })
+    const answered = { kind: 'answered', at: 1000 }
+    const kept = [
+      { question: 'first', askedAt: 0, end: answered },
+      { question: null, askedAt: 0, end: answered },
+      { question: null, askedAt: 0, end: answered },
+      { question: 'second', askedAt: 0, end: answered },
+    ]
+    const record: RecordedMessage[] = [
+      ...[...opening('first'), assistant('One.'), notice, assistant('Ended before the question.'), { role: 'user' as const, content: [coordinator('second')] }],
+      ...[notice, assistant('Ended during the answer that failed.'), notice, assistant('Ended after the failure.')],
+      ...[{ role: 'user' as const, content: [coordinator('Answer my last question.')] }, assistant('Two.')],
+    ]
+
+    // Act
+    const { panel } = await comeBack($, on, kept, record)
+
+    // Assert
+    expect(await chatOf(panel)).toEqual(['first', 'Worked for 1s', 'One.', 'Copy', 'Ended before the question.', 'Copy', 'Ended after the failure.', 'Copy', 'second', 'Worked for 1s', 'Two.', 'Copy'])
+  })
+
   test('gives the answer to the question that was asked, not to the same one that never reached the agent before', async ($, on) => {
     // Arrange
     const kept = [

@@ -397,7 +397,7 @@ Build one mod, `plugins/sidepanel/`, that draws one pane.
 
 **Retry.** After `error` or `refusal` the question is already in the side agent's conversation, so Retry sends `Answer my last question.` and not the question twice. After no start it sends the question itself.
 
-**A turn without a question.** A command the side agent left running can end later and start a turn. Its text stands under the last answer.
+**A turn without a question.** A command the side agent left running can end later and start a turn. Its text stands under the last answer. Retry moves the failed question behind such a turn, while in the side agent's record the question stays before it. Reading back gives the text to that turn again.
 
 **Reading a chat back.** `$.session.messages({ agentId, as: 'api' })` gives the answers; the other form leaves out the text that begins each later answer. The questions come from `$.store`, since in the agent's record they stand between Claude Code's own words. When a long side chat is compacted, its record begins anew with a summary and the last lines before it. So a `session.compact` hook for its `agentId` marks the turns whose answers had begun by then, also the one that runs, and the store keeps the answers of those. They show without their steps. Claude Code can compact between two requests of one answer, or before the first request of a turn; the question of that turn then stands after the summary. A refused compaction and a `precompute` mark nothing. Rows of the user role that match no kept question (Claude Code's fork rules, notices of ended commands) are not drawn. An answer's row that holds the kept reason of a failure is drawn as `Failed:`. A question without a kept end, since Claude Code was left during the answer, shows `Stopped`.
 
@@ -579,7 +579,7 @@ Files: `hooks/side-chat/`. Tests in `tests/side-chat.test.tsx`:
 - Retry after an error does not send the question twice; Retry after no start sends it
 - a turn without a question adds its text under the last answer
 - `×`, `/clear`, `/resume` and turning the plugin off stop a running answer; `×` keeps the tab when the stop is refused
-- reading back shows questions and answers, also those from before a compaction, and none of Claude Code's own words; an agent that cannot be read shows `This chat could not be read.`; a question cut off by leaving shows `Stopped`
+- reading back shows questions and answers, also those from before a compaction, and none of Claude Code's own words; the text of a turn without a question, also when Retry moved the question behind it; an agent that cannot be read shows `This chat could not be read.`; a question cut off by leaving shows `Stopped`
 - 200,000 characters: the newest part and `Show earlier`
 - no row under the prompt for a side agent or its subagent; the main chat's Stop hooks do not hear of it; after `/compact` the main chat is not told of it
 

@@ -9,6 +9,9 @@ import { summarizeTool } from './summarizeTool'
 /** What stands in the message that tells a side agent that something it left running has ended. */
 const NOTICE = '<task-notification>'
 
+/** What the model wrote and called after one text of the user role. */
+type Written = Pick<ChatTurn, 'answer' | 'steps'>
+
 /**
  * Puts the questions that were kept together with the answers in the side agent's record.
  *
@@ -18,6 +21,9 @@ const NOTICE = '<task-notification>'
  *
  * When the agent was compacted, its record begins with a summary and the end of what came before. A turn from before it has the
  * answer that was kept, and takes nothing from the record.
+ *
+ * Something the agent had left running can end between a failure and Retry. Retry then moves its question behind the turn that this
+ * began, so in the record the text of that turn stands after the question.
  *
  * @param messages - The side agent's conversation, oldest first.
  * @param kept - The questions as they were kept, oldest first.
@@ -31,26 +37,48 @@ export function readTurns(messages: readonly ApiMessage[], kept: readonly KeptTu
   // Two questions stand in one message when the first got no answer
   const blocks = messages.flatMap(({ role, content }) => content.map(block => ({ role, block, text: typeof block.text === 'string' ? block.text : '' })))
   let index = turns.findLastIndex(turn => turn.isCompacted)
+  // The turns that Retry can have moved this one behind, and what came after each notice that began no turn: before Retry, and since
+  let moved: readonly ChatTurn[] = []
+  let beforeRetry: Written[] = []
+  let sinceRetry: Written[] = []
   for (const [at, { role, block, text }] of blocks.entries()) {
     const isToCome = (question: string) => blocks.slice(at + 1).some(later => later.role === 'user' && hasLines(later.text, question))
     const begun = role === 'user' ? (findBegun(turns, index, text) ?? findRetried(turns, index, text, isToCome)) : undefined
-    index = begun ?? index
+    if (begun !== undefined) {
+      index = begun
+      moved = findMoved(turns, index)
+      beforeRetry = []
+      sinceRetry = []
+    }
     const turn = turns[index]
     // The call that started the agent stands before the first question
     if (turn === undefined || turn.isCompacted) continue
-    if (role === 'assistant') addBlock(turn, block, text)
-    // Retry asked for the same answer again, so what came before it is void
-    else if (begun === undefined && hasLines(text, RETRY_TEXT)) Object.assign(turn, { answer: '', steps: [] })
+    if (role === 'assistant') {
+      // Claude Code can write a failure into the record as if it were an answer
+      const answer = turn.end.kind === 'failed' && turn.end.reason === text ? '' : text
+      for (const written of [turn, ...sinceRetry.slice(-1)]) addBlock(written, block, answer)
+    } else if (begun === undefined && hasLines(text, RETRY_TEXT)) {
+      beforeRetry.push(...sinceRetry)
+      sinceRetry = []
+      // A notice can also have come while the answer ran that failed, so the last text goes to the last turn
+      for (const [back, turnBefore] of moved.toReversed().entries()) Object.assign(turnBefore, beforeRetry.at(-1 - back))
+      // Retry asked for the same answer again, so what came before it is void
+      Object.assign(turn, { answer: '', steps: [] })
+    } else if (begun === undefined && text.includes(NOTICE)) sinceRetry.push({ answer: '', steps: [] })
   }
   return turns
 }
 
-/** Adds what the model wrote or called to the answer it belongs to. */
-function addBlock(turn: ChatTurn, { type, id, name, input }: ApiContentBlock, text: string): void {
-  if (type === 'tool_use') turn.steps.push({ id: String(id), tool: String(name), summary: summarizeTool(fieldsOf(input)), isRunning: false })
-  // Claude Code can write a failure into the record as if it were an answer
-  const isFailure = turn.end.kind === 'failed' && turn.end.reason === text
-  if (text.trim() !== '' && !isFailure) turn.answer = turn.answer === '' ? text : `${turn.answer}\n\n${text}`
+/** Adds what the model wrote or called. */
+function addBlock(written: Written, { type, id, name, input }: ApiContentBlock, text: string): void {
+  if (type === 'tool_use') written.steps.push({ id: String(id), tool: String(name), summary: summarizeTool(fieldsOf(input)), isRunning: false })
+  if (text.trim() !== '') written.answer = written.answer === '' ? text : `${written.answer}\n\n${text}`
+}
+
+/** Finds the turns without a question directly before one that begins. What began before the question was asked has its text by then. */
+function findMoved(turns: readonly ChatTurn[], index: number): ChatTurn[] {
+  const questionBefore = turns.findLastIndex((turn, at) => at < index && turn.question !== null)
+  return turns.slice(questionBefore + 1, index).filter(turn => !turn.isCompacted && turn.answer === '' && turn.steps.length === 0)
 }
 
 /**
