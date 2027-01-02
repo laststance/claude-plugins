@@ -349,6 +349,8 @@ Build one mod, `plugins/sidepanel/`, that draws one pane.
 
 **When it reads.** After each tool call of any agent, MCP tools included, except tools that only read (`Read`, `Grep`, `Glob`, `WebFetch`, `WebSearch`); after each turn; when Changes shows again; and on Refresh. One run at a time, 300 ms after the last trigger, only while Changes shows. No polling. The tool call never waits for it. A result is thrown away when the entry, the base or the folder of the session has changed since it began. After a move to another folder (`/cd`, a worktree) Changes starts again there. `Show` under a large file reads again too.
 
+**Under another plugin's pane** nobody sees the panel, so nothing is read there and `gh` is not asked: `$.ui.panes()` says `isShown: false`. What was due is read once when the panel comes back. Claude Code does not draw a pane that is covered, and draws one that comes back only when something in it has changed. So the mod raises `revision` once, and the drawing that follows starts the reading.
+
 **Reading on while files change.** After each read the top visible line stays at its height on the screen: the mod finds it again by file, side and text, and sets the offset from there. Opened unmodified lines stay open, closed folders stay closed. While a menu or the tree is open over the diff, new rows wait until it closes. When the line itself is gone, the nearest line above it takes its place; when the whole file is gone from the diff, the next file does.
 
 **One write.** The rows are not in `$.state`, since a diff can be megabytes long. The view there names its reading by a number, and the row it begins at changes in the same write. So a write that Claude Code refuses changes nothing on the screen.
@@ -478,6 +480,7 @@ All on 2027-01-01 with Claude Code 2.1.358 and a throwaway mod in tmux 3.8b. A l
 | A click on a `Client` beside the prompt at 132 columns | the pane waits undrawn; a `Button` in `SessionMode` opens it at 132 and at 100 |
 | Classic renderer, 132 columns | pane above the prompt, no mouse reporting |
 | `/diff` while the pane is open | second pane tab, both usable |
+| The panel under another plugin's pane (2027-01-02) | not drawn there, whatever changes in it; drawn when it comes back, unless nothing in it has changed. `isShown` is `true` right after `$.ui.open`, in the whole window and above the prompt |
 | Esc on a main turn | the side chat goes on, and a new question after it is answered |
 | `/clear` during an answer | the side agent runs on by itself; `TaskStop` in `session.end` stops it in 10 ms |
 | `/compact` of the main chat | between answers nothing of the side chat is sent; during an answer the next request names it (`Background agent "Side chat" … is still running`), and a `prompt.attachment` hook takes that line out |
@@ -590,7 +593,7 @@ Files: `hooks/changes/`. Tests in `tests/git.test.ts`:
 - a patch over 4 MiB, a file over 2,000 changed lines, over 50,000 in all, a line of a million characters
 - a folder without Git, no `git` at all, an error on the first load and on a refresh
 - a slow read that ends after a newer one, after another entry was picked and after a move to another folder is thrown away
-- triggers: an edit, an MCP tool and a turn's end read again, a `Read` does not; nothing is read while hidden, and showing reads once; the tool call is answered first
+- triggers: an edit, an MCP tool and a turn's end read again, a `Read` does not; nothing is read while hidden or under another plugin's pane, and showing reads once; the tool call is answered first
 - no Git command that writes is ever run
 
 ### 4. Changes: drawing
