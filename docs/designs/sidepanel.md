@@ -323,7 +323,7 @@ Build one mod, `plugins/sidepanel/`, that draws one pane.
 
 ### What is kept
 
-`$.state` holds what the panel draws, so a reload of the mod loses nothing. `$.store` keeps it past the session, one key for each session id: `{ version: 1, savedAt, tabs, chats, changes }`. A chat holds its `agentId`, its title, the text in its field, and for each question the text, the time, the seconds, and how it ended. Questions that wait are kept as the beginning of the text in the field.
+`$.state` holds what the panel draws, so a reload of the mod loses nothing. `$.store` keeps it past the session, one key for each session id: `{ version: 1, savedAt, tabs, chats, changes }`. A chat holds its `agentId`, its title, the text in its field, and for each question the text, the time, the seconds, and how it ended. The answer is kept only when the side agent's record no longer has it, 1 MiB in all for a session; the oldest go first. 0.1.1 leaves that field out when it reads and writes. Questions that wait are kept as the beginning of the text in the field.
 
 - Written within a second of a change, and at `session.end`. From then until the next session's tabs are there nothing is written, since Claude Code empties `$.state` in between. A session in which the panel was never opened keeps nothing. The newest 100 sessions stay; when the store is over its 4 MiB, the oldest go until 1 MiB is free. A write that fails changes nothing on the screen; the next one tries again.
 - Read at `session.start`, before any other work of the mod, so a side agent is known before its first report. If the store cannot be read then, the session works and keeps nothing, so that it does not write over what is there. A value of another version, or a field of the wrong type, is left out.
@@ -399,7 +399,7 @@ Build one mod, `plugins/sidepanel/`, that draws one pane.
 
 **A turn without a question.** A command the side agent left running can end later and start a turn. Its text stands under the last answer.
 
-**Reading a chat back.** `$.session.messages({ agentId, as: 'api' })` gives the answers; the other form leaves out the text that begins each later answer. The questions come from `$.store`, since in the agent's record they stand between Claude Code's own words. When a long side chat was compacted, its record begins anew, and the questions before that show without their answers. Rows of the user role that match no kept question (Claude Code's fork rules, notices of ended commands) are not drawn. An answer's row that holds the kept reason of a failure is drawn as `Failed:`. A question without a kept end, since Claude Code was left during the answer, shows `Stopped`.
+**Reading a chat back.** `$.session.messages({ agentId, as: 'api' })` gives the answers; the other form leaves out the text that begins each later answer. The questions come from `$.store`, since in the agent's record they stand between Claude Code's own words. When a long side chat is compacted, its record begins anew with a summary and the last lines before it. So a `session.compact` hook for its `agentId` marks the turns whose answers had begun by then, also the one that runs, and the store keeps the answers of those. They show without their steps. Claude Code can compact between two requests of one answer, or before the first request of a turn; the question of that turn then stands after the summary. A refused compaction and a `precompute` mark nothing. Rows of the user role that match no kept question (Claude Code's fork rules, notices of ended commands) are not drawn. An answer's row that holds the kept reason of a failure is drawn as `Failed:`. A question without a kept end, since Claude Code was left during the answer, shows `Stopped`.
 
 **A side chat changes none of the person's files.** The recording shows `Full access` there; the owner decided otherwise on 2027-01-01. Skills stay usable, and one such as `/learn-html` can save its page. `tool.check` comes for each call in every permission mode, `bypassPermissions` included, and its `isReadOnly` is Claude Code's own mark for a call that only reads.
 
@@ -488,6 +488,7 @@ All on 2027-01-01 with Claude Code 2.1.358 and a throwaway mod in tmux 3.8b. A l
 | Esc on a main turn | the side chat goes on, and a new question after it is answered |
 | `/clear` during an answer | the side agent runs on by itself; `TaskStop` in `session.end` stops it in 10 ms |
 | `/compact` of the main chat | between answers nothing of the side chat is sent; during an answer the next request names it (`Background agent "Side chat" … is still running`), and a `prompt.attachment` hook takes that line out |
+| A side agent compacted before the first request of a turn, and between two requests of one (2027-01-02) | its record then begins with the summary and the last rows before it; the question of the first case stands after it, that of the second nowhere; after `--resume` all answers show |
 | A failed answer | `turn.complete` says `error` with no text; `classic.StopFailure` carries the reason; the question stays in the side agent's conversation |
 | `/model` and Shift+Tab in the main chat | the next question runs on the new model and in the new permission mode |
 | A command the side agent left running | its end starts a turn without a question |
@@ -578,7 +579,7 @@ Files: `hooks/side-chat/`. Tests in `tests/side-chat.test.tsx`:
 - Retry after an error does not send the question twice; Retry after no start sends it
 - a turn without a question adds its text under the last answer
 - `×`, `/clear`, `/resume` and turning the plugin off stop a running answer; `×` keeps the tab when the stop is refused
-- reading back shows questions and answers and none of Claude Code's own words; an agent that cannot be read shows `This chat could not be read.`; a question cut off by leaving shows `Stopped`
+- reading back shows questions and answers, also those from before a compaction, and none of Claude Code's own words; an agent that cannot be read shows `This chat could not be read.`; a question cut off by leaving shows `Stopped`
 - 200,000 characters: the newest part and `Show earlier`
 - no row under the prompt for a side agent or its subagent; the main chat's Stop hooks do not hear of it; after `/compact` the main chat is not told of it
 

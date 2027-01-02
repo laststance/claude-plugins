@@ -93,6 +93,15 @@ export function registerSideChat(on: On): void {
     return next(e)
   })
 
+  on('session.compact', { agentId: /./ }, async ($, e, next) => {
+    const tabId = tabOf(await getChats($), e.agentId ?? '')
+    const isAnswerBegun = tabId !== undefined && (await getLive($))[tabId] !== undefined
+    const compacted = await next(e)
+    // `precompute` prepares a later compaction and changes nothing yet
+    if (tabId !== undefined && e.trigger !== 'precompute' && compacted.skip === undefined) await applyChatEvent($, tabId, { kind: 'compacted', isAnswerBegun })
+    return compacted
+  })
+
   on('ui.scroll', { component: 'Pane', requestId: PANE_ID }, async ($, e, next) => {
     const scrolled = await next(e)
     if (e.origin.kind === 'person' && scrolled.deny === undefined) await noteScroll($, e)

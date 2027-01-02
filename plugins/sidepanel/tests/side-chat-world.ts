@@ -175,6 +175,7 @@ export function chatWorld($: Engine, on: On, kept: Record<string, unknown> = {})
   on('turn.complete', (_, e) => ({ text: e.answer }))
   on('agent.report', (_, e) => ({ text: e.text }))
   on('classic.StopFailure', () => ({}))
+  on('session.compact', (_, e) => (e.instructions === 'refuse' ? { skip: 'a hook refused it' } : { messages: [{ role: 'user', text: 'the summary', toolUses: [] }] }))
   on('prompt.attachment', (_, e) => ({ text: e.text }))
   return made
 }
@@ -258,6 +259,10 @@ export async function stream($: Engine, pieces: string[], { agentId = 'agent-1',
     // Read to its end, as Claude Code does
   }
 }
+
+/** Claude Code compacts a side agent's conversation: between two turns, or between two requests of one. */
+export const compact = ($: Engine, { trigger = 'auto', isRefused = false }: { trigger?: 'auto' | 'precompute'; isRefused?: boolean } = {}) =>
+  $.session.compact({ trigger, agentId: 'agent-1', messages: [{ role: 'user', text: 'what came before', toolUses: [] }], ...(isRefused ? { instructions: 'refuse' } : {}) } as never)
 
 /** A turn of a side agent ends. */
 export async function endTurn($: Engine, reason: 'answer' | 'aborted' | 'error' | 'refusal' = 'answer', { agentId = 'agent-1', turnId = 't1' }: Turn = {}) {
