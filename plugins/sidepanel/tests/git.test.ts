@@ -440,6 +440,10 @@ describe('Last turn', () => {
     expect(writing.length).toBe(6)
     // Else Git would run the person's `post-index-change` hook for an index that is none of theirs
     for (const { command } of writing) expect(command).toContain('-c core.hooksPath=/dev/null ')
+    // And Git LFS would keep a copy of each changed file in the repository: `ls-files` and `write-tree` ask its filter too
+    const onRecord = commands.filter(({ env }) => env.GIT_INDEX_FILE !== undefined)
+    expect(onRecord.length).toBe(8)
+    for (const { command } of onRecord) expect(command).toContain('-c lfs.storage=/record/lfs ')
     for (const { env } of writing) expect([env.GIT_INDEX_FILE, env.GIT_OBJECT_DIRECTORY, env.GIT_ALTERNATE_OBJECT_DIRECTORIES]).toEqual(['/record/index', '/record', '"/repo/.git/objects"'])
     const others = commands.filter(({ command }) => !command.startsWith('git ')).map(({ command }) => command)
     expect(others).toEqual(['mktemp -d', 'cp -p /repo/.git/index /record/index'])

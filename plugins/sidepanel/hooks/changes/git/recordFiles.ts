@@ -57,7 +57,8 @@ export async function recordFiles($: EngineInterface, place: RecordPlace, earlie
   const leftMs = async () => startedAt + MAX_RECORD_MS - (await $.clock.now())
   const run = async (args: readonly string[], { answers = [0], env = {} }: { answers?: readonly number[]; env?: Record<string, string> } = {}) => {
     try {
-      return await runGit($, top, args, {
+      // Each of these can ask the filter of Git LFS, which keeps a copy of the file, in the repository unless it is told otherwise
+      return await runGit($, top, ['-c', `lfs.storage=${folder}/lfs`, ...args], {
         answers,
         // In a partial clone Git would ask the remote for each new file, whether it has it
         env: { ...recordEnvironment(place), GIT_INDEX_FILE: `${folder}/index`, GIT_NO_LAZY_FETCH: '1', ...env },

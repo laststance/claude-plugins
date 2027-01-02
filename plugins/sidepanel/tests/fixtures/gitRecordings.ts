@@ -1519,22 +1519,22 @@ export const RECORDINGS = {
         "",
         ""
       ],
-      "/repo> git ls-files --modified --others --exclude-standard --deduplicate -z": [
+      "/repo> git -c lfs.storage=/record/lfs ls-files --modified --others --exclude-standard --deduplicate -z": [
         0,
         "ignored-later.txt\u0000large-untouched.bin\u0000large.bin\u0000locked.txt\u0000nested/\u0000untracked.txt\u0000dirtier.txt\u0000dirty.txt\u0000",
         ""
       ],
-      "/repo> git -c core.splitIndex=false -c core.hooksPath=/dev/null update-index --force-remove -- large-untouched.bin large.bin nested": [
+      "/repo> git -c lfs.storage=/record/lfs -c core.splitIndex=false -c core.hooksPath=/dev/null update-index --force-remove -- large-untouched.bin large.bin nested": [
         0,
         "",
         ""
       ],
-      "/repo> git -c core.splitIndex=false -c core.hooksPath=/dev/null -c core.safecrlf=false -c core.compression=0 -c core.bigFileThreshold=1 add --all --sparse --ignore-errors -- . :(exclude,literal)large-untouched.bin :(exclude,literal)large.bin :(exclude,literal)nested": [
+      "/repo> git -c lfs.storage=/record/lfs -c core.splitIndex=false -c core.hooksPath=/dev/null -c core.safecrlf=false -c core.compression=0 -c core.bigFileThreshold=1 add --all --sparse --ignore-errors -- . :(exclude,literal)large-untouched.bin :(exclude,literal)large.bin :(exclude,literal)nested": [
         1,
         "",
         "error: open(\"locked.txt\"): Permission denied\nerror: unable to index file 'locked.txt'\n"
       ],
-      "/repo> git -c core.splitIndex=false -c core.hooksPath=/dev/null write-tree --missing-ok": [
+      "/repo> git -c lfs.storage=/record/lfs -c core.splitIndex=false -c core.hooksPath=/dev/null write-tree --missing-ok": [
         0,
         "46fe6bcee2274308011497d3292ae6617a3e3324\n",
         ""
@@ -1654,22 +1654,22 @@ export const RECORDINGS = {
   },
   "a turn, ended": {
     "runs": {
-      "/repo> git ls-files --modified --others --exclude-standard --deduplicate -z": [
+      "/repo> git -c lfs.storage=/record/lfs ls-files --modified --others --exclude-standard --deduplicate -z": [
         0,
         ".gitignore\u0000large.bin\u0000locked.txt\u0000nested/\u0000new folder/cloned/\u0000new folder/設定.ts\u0000renamed.txt\u0000committed.txt\u0000deleted.txt\u0000dirtier.txt\u0000edited.txt\u0000grown.txt\u0000renamed-before.txt\u0000",
         ""
       ],
-      "/repo> git -c core.splitIndex=false -c core.hooksPath=/dev/null update-index --force-remove -- large.bin grown.txt large-untouched.bin nested new folder/cloned": [
+      "/repo> git -c lfs.storage=/record/lfs -c core.splitIndex=false -c core.hooksPath=/dev/null update-index --force-remove -- large.bin grown.txt large-untouched.bin nested new folder/cloned": [
         0,
         "",
         ""
       ],
-      "/repo> git -c core.splitIndex=false -c core.hooksPath=/dev/null -c core.safecrlf=false -c core.compression=0 -c core.bigFileThreshold=1 add --all --sparse --ignore-errors -- . :(exclude,literal)large.bin :(exclude,literal)grown.txt :(exclude,literal)large-untouched.bin :(exclude,literal)nested :(exclude,literal)new folder/cloned": [
+      "/repo> git -c lfs.storage=/record/lfs -c core.splitIndex=false -c core.hooksPath=/dev/null -c core.safecrlf=false -c core.compression=0 -c core.bigFileThreshold=1 add --all --sparse --ignore-errors -- . :(exclude,literal)large.bin :(exclude,literal)grown.txt :(exclude,literal)large-untouched.bin :(exclude,literal)nested :(exclude,literal)new folder/cloned": [
         1,
         "",
         "The following paths are ignored by one of your .gitignore files:\nlarge-untouched.bin\nhint: Use -f if you really want to add them.\nhint: Disable this message with \"git config set --global advice.addIgnoredFile false\"\nerror: open(\"locked.txt\"): Permission denied\nerror: unable to index file 'locked.txt'\n"
       ],
-      "/repo> git -c core.splitIndex=false -c core.hooksPath=/dev/null write-tree --missing-ok": [
+      "/repo> git -c lfs.storage=/record/lfs -c core.splitIndex=false -c core.hooksPath=/dev/null write-tree --missing-ok": [
         0,
         "fa72b0864cd8d897b4f04bc25f25db5366452c5a\n",
         ""
@@ -1873,22 +1873,22 @@ export const RECORDINGS = {
         "",
         ""
       ],
-      "/repo> git ls-files --modified --others --exclude-standard --deduplicate -z": [
+      "/repo> git -c lfs.storage=/record/lfs ls-files --modified --others --exclude-standard --deduplicate -z": [
         0,
         "dump.bin\u0000",
         ""
       ],
-      "/repo> git -c core.splitIndex=false -c core.hooksPath=/dev/null update-index --force-remove -- dump.bin": [
+      "/repo> git -c lfs.storage=/record/lfs -c core.splitIndex=false -c core.hooksPath=/dev/null update-index --force-remove -- dump.bin": [
         0,
         "",
         ""
       ],
-      "/repo> git -c core.splitIndex=false -c core.hooksPath=/dev/null -c core.safecrlf=false -c core.compression=0 -c core.bigFileThreshold=1 add --all --sparse --ignore-errors -- . :(exclude,literal)dump.bin": [
+      "/repo> git -c lfs.storage=/record/lfs -c core.splitIndex=false -c core.hooksPath=/dev/null -c core.safecrlf=false -c core.compression=0 -c core.bigFileThreshold=1 add --all --sparse --ignore-errors -- . :(exclude,literal)dump.bin": [
         0,
         "",
         ""
       ],
-      "/repo> git -c core.splitIndex=false -c core.hooksPath=/dev/null write-tree --missing-ok": [
+      "/repo> git -c lfs.storage=/record/lfs -c core.splitIndex=false -c core.hooksPath=/dev/null write-tree --missing-ok": [
         0,
         "ecf0f3621abd04dde5a0f08df7fd7f76ed41c78f\n",
         ""
@@ -1944,22 +1944,22 @@ export const RECORDINGS = {
   },
   "a turn that saved a file aside, ended": {
     "runs": {
-      "/repo> git ls-files --modified --others --exclude-standard --deduplicate -z": [
+      "/repo> git -c lfs.storage=/record/lfs ls-files --modified --others --exclude-standard --deduplicate -z": [
         0,
         "app.old.log\u0000constructor\u0000dump.bin\u0000moved.txt\u0000app.log\u0000moved-before.txt\u0000plain.txt\u0000small.txt\u0000",
         ""
       ],
-      "/repo> git -c core.splitIndex=false -c core.hooksPath=/dev/null update-index --force-remove -- app.log": [
+      "/repo> git -c lfs.storage=/record/lfs -c core.splitIndex=false -c core.hooksPath=/dev/null update-index --force-remove -- app.log": [
         0,
         "",
         ""
       ],
-      "/repo> git -c core.splitIndex=false -c core.hooksPath=/dev/null -c core.safecrlf=false -c core.compression=0 -c core.bigFileThreshold=1 add --all --sparse --ignore-errors -- . :(exclude,literal)app.log": [
+      "/repo> git -c lfs.storage=/record/lfs -c core.splitIndex=false -c core.hooksPath=/dev/null -c core.safecrlf=false -c core.compression=0 -c core.bigFileThreshold=1 add --all --sparse --ignore-errors -- . :(exclude,literal)app.log": [
         0,
         "",
         ""
       ],
-      "/repo> git -c core.splitIndex=false -c core.hooksPath=/dev/null write-tree --missing-ok": [
+      "/repo> git -c lfs.storage=/record/lfs -c core.splitIndex=false -c core.hooksPath=/dev/null write-tree --missing-ok": [
         0,
         "b7eec27e4c4395d32eb638eb2b543813806d7ba2\n",
         ""
@@ -2075,17 +2075,17 @@ export const RECORDINGS = {
         "",
         ""
       ],
-      "/repo> git ls-files --modified --others --exclude-standard --deduplicate -z": [
+      "/repo> git -c lfs.storage=/record/lfs ls-files --modified --others --exclude-standard --deduplicate -z": [
         0,
         "a.ts\u0000",
         ""
       ],
-      "/repo> git -c core.splitIndex=false -c core.hooksPath=/dev/null -c core.safecrlf=false -c core.compression=0 -c core.bigFileThreshold=1 add --all --sparse --ignore-errors -- .": [
+      "/repo> git -c lfs.storage=/record/lfs -c core.splitIndex=false -c core.hooksPath=/dev/null -c core.safecrlf=false -c core.compression=0 -c core.bigFileThreshold=1 add --all --sparse --ignore-errors -- .": [
         0,
         "",
         ""
       ],
-      "/repo> git -c core.splitIndex=false -c core.hooksPath=/dev/null write-tree --missing-ok": [
+      "/repo> git -c lfs.storage=/record/lfs -c core.splitIndex=false -c core.hooksPath=/dev/null write-tree --missing-ok": [
         0,
         "a4a30be367084bad0613b8fef486c48fe39f84d6\n",
         ""
@@ -2113,12 +2113,12 @@ export const RECORDINGS = {
   },
   "a turn that changed nothing, ended": {
     "runs": {
-      "/repo> git ls-files --modified --others --exclude-standard --deduplicate -z": [
+      "/repo> git -c lfs.storage=/record/lfs ls-files --modified --others --exclude-standard --deduplicate -z": [
         0,
         "",
         ""
       ],
-      "/repo> git -c core.splitIndex=false -c core.hooksPath=/dev/null write-tree --missing-ok": [
+      "/repo> git -c lfs.storage=/record/lfs -c core.splitIndex=false -c core.hooksPath=/dev/null write-tree --missing-ok": [
         0,
         "a4a30be367084bad0613b8fef486c48fe39f84d6\n",
         ""
@@ -2174,17 +2174,17 @@ export const RECORDINGS = {
         "",
         "cp: /repo/.git/index: No such file or directory\n"
       ],
-      "/repo> git ls-files --modified --others --exclude-standard --deduplicate -z": [
+      "/repo> git -c lfs.storage=/record/lfs ls-files --modified --others --exclude-standard --deduplicate -z": [
         0,
         "a.ts\u0000",
         ""
       ],
-      "/repo> git -c core.splitIndex=false -c core.hooksPath=/dev/null -c core.safecrlf=false -c core.compression=0 -c core.bigFileThreshold=1 add --all --sparse --ignore-errors -- .": [
+      "/repo> git -c lfs.storage=/record/lfs -c core.splitIndex=false -c core.hooksPath=/dev/null -c core.safecrlf=false -c core.compression=0 -c core.bigFileThreshold=1 add --all --sparse --ignore-errors -- .": [
         0,
         "",
         ""
       ],
-      "/repo> git -c core.splitIndex=false -c core.hooksPath=/dev/null write-tree --missing-ok": [
+      "/repo> git -c lfs.storage=/record/lfs -c core.splitIndex=false -c core.hooksPath=/dev/null write-tree --missing-ok": [
         0,
         "fa7e4766c476d1b99e22d60e48dbedd6e824c60b\n",
         ""
@@ -2212,17 +2212,17 @@ export const RECORDINGS = {
   },
   "a turn before the first commit, ended": {
     "runs": {
-      "/repo> git ls-files --modified --others --exclude-standard --deduplicate -z": [
+      "/repo> git -c lfs.storage=/record/lfs ls-files --modified --others --exclude-standard --deduplicate -z": [
         0,
         "b.ts\u0000",
         ""
       ],
-      "/repo> git -c core.splitIndex=false -c core.hooksPath=/dev/null -c core.safecrlf=false -c core.compression=0 -c core.bigFileThreshold=1 add --all --sparse --ignore-errors -- .": [
+      "/repo> git -c lfs.storage=/record/lfs -c core.splitIndex=false -c core.hooksPath=/dev/null -c core.safecrlf=false -c core.compression=0 -c core.bigFileThreshold=1 add --all --sparse --ignore-errors -- .": [
         0,
         "",
         ""
       ],
-      "/repo> git -c core.splitIndex=false -c core.hooksPath=/dev/null write-tree --missing-ok": [
+      "/repo> git -c lfs.storage=/record/lfs -c core.splitIndex=false -c core.hooksPath=/dev/null write-tree --missing-ok": [
         0,
         "e45f60a2f62cd9abe24d8b80abd6b1cf9c5ec368\n",
         ""
@@ -2312,12 +2312,12 @@ export const RECORDINGS = {
         "",
         ""
       ],
-      "/repo> git ls-files --modified --others --exclude-standard --deduplicate -z": [
+      "/repo> git -c lfs.storage=/record/lfs ls-files --modified --others --exclude-standard --deduplicate -z": [
         0,
         "",
         ""
       ],
-      "/repo> git -c core.splitIndex=false -c core.hooksPath=/dev/null write-tree --missing-ok": [
+      "/repo> git -c lfs.storage=/record/lfs -c core.splitIndex=false -c core.hooksPath=/dev/null write-tree --missing-ok": [
         0,
         "728f652b240f342ac2c9fee9706bd27f0a57abd0\n",
         ""
@@ -2328,17 +2328,17 @@ export const RECORDINGS = {
   },
   "a turn, own settings, ended": {
     "runs": {
-      "/repo> git ls-files --modified --others --exclude-standard --deduplicate -z": [
+      "/repo> git -c lfs.storage=/record/lfs ls-files --modified --others --exclude-standard --deduplicate -z": [
         0,
         "outside/new.ts\u0000inside/a.ts\u0000",
         ""
       ],
-      "/repo> git -c core.splitIndex=false -c core.hooksPath=/dev/null -c core.safecrlf=false -c core.compression=0 -c core.bigFileThreshold=1 add --all --sparse --ignore-errors -- .": [
+      "/repo> git -c lfs.storage=/record/lfs -c core.splitIndex=false -c core.hooksPath=/dev/null -c core.safecrlf=false -c core.compression=0 -c core.bigFileThreshold=1 add --all --sparse --ignore-errors -- .": [
         0,
         "",
         ""
       ],
-      "/repo> git -c core.splitIndex=false -c core.hooksPath=/dev/null write-tree --missing-ok": [
+      "/repo> git -c lfs.storage=/record/lfs -c core.splitIndex=false -c core.hooksPath=/dev/null write-tree --missing-ok": [
         0,
         "5f4f5132966e520d601865b85a05ffe81cf1e2ea\n",
         ""
