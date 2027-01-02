@@ -30,6 +30,8 @@
   .card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; }
   .tile b { display: block; font-size: 28px; font-weight: 600; line-height: 1.25; }
   #sections { margin-top: 12px; }
+  /* Until the script has measured the row: a page that loads with the address of an item scrolls before that. */
+  details { --section-row: 28px; }
   summary { display: grid; grid-template-columns: minmax(0, 300px) minmax(0, 1fr) 104px; gap: 14px; align-items: center;
     min-height: 28px; padding: 0 6px; border-radius: 6px; cursor: pointer; list-style: none; }
   summary::-webkit-details-marker { display: none; }
@@ -47,17 +49,31 @@
     box-shadow: 0 1px 0 var(--line); font-weight: 600; }
   [open] > summary:hover { background: var(--page); }
   .detail { margin: 6px 6px 16px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--page); }
-  /* fixed: with automatic widths a long text pushes the columns around. */
-  table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+  .links { display: flex; flex-wrap: wrap; gap: 2px 18px; margin-bottom: 14px; padding-bottom: 12px; border-bottom: 1px solid var(--line); font-size: 13px; }
+  .links[hidden] { display: none; }
+  /* flex: the tokens stay whole, in their place, whatever characters the name has. */
+  .links a { display: flex; gap: 6px; min-width: 0; padding: 2px 0; color: inherit; text-decoration: none; }
+  .links a span:first-child { overflow-wrap: anywhere; min-width: 0; text-decoration: underline; text-decoration-color: var(--axis); text-underline-offset: 3px; }
+  .links a:hover span:first-child { text-decoration-color: currentColor; }
+  .links .muted { white-space: nowrap; font-variant-numeric: tabular-nums; }
+  /* A link brings its item to the top of the window, and the row of the section stands there. */
+  tbody { scroll-margin-top: var(--section-row); }
+  /* fixed: with automatic widths a long text pushes the columns around. separate: a collapsed border does not move with a row that stays. */
+  table { width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 0; }
   th, td { padding: 10px 10px 8px 0; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
   thead th { padding-top: 0; color: var(--text-2); font-weight: 500; }
   thead th:nth-child(2) { width: 230px; }
   thead th:nth-child(3) { width: 130px; }
   th:nth-child(3), td:nth-child(3) { padding-right: 0; text-align: right; font-variant-numeric: tabular-nums; }
-  tbody { border-top: 1px solid var(--axis); }
+  tbody tr:first-child > * { border-top: 1px solid var(--axis); }
+  /* A table row that stays leaves at the end of the table, not of its item. This cuts it off there: a name of three lines would show below the next name of one line. */
+  tbody { clip-path: inset(0); }
+  /* The row of an item stays too, under the row of its section. With a name of many lines both take half of the window at most. */
+  tbody tr:not(:last-child) { position: sticky; top: min(var(--section-row), 50vh - var(--item-row)); background: var(--page); }
+  tbody tr:not(:last-child) > * { border-bottom: 1px solid var(--line); }
   /* pre-wrap: a text of one line can stand here alone, and keeps its spaces. */
   tbody th { font-weight: 600; white-space: pre-wrap; }
-  .sent { padding: 0 0 18px; }
+  .sent { padding: 8px 0 18px; }
   .label { margin-bottom: 4px; color: var(--text-2); font-size: 12px; }
   pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; font: 13px/1.6 ui-monospace, Menlo, monospace; }
   pre + .label { margin-top: 12px; }
@@ -70,6 +86,8 @@
     [open] .plot { display: none; }
     .detail { margin: 0 0 12px; padding: 10px 0 0; border: 0; background: none; }
     thead th:nth-child(n + 2) { width: 96px; }
+    /* Two rows that stay would take too much of a small window. */
+    tbody tr:not(:last-child) { position: static; background: none; }
   }
 </style>
 </head>
@@ -120,6 +138,17 @@
     return node;
   }
 
+  // The styles need the height of each row that stays in the window, and a name wraps at some widths.
+  const heights = new ResizeObserver((entries) => {
+    for (const { target: row } of entries) {
+      const height = row.localName === "summary" ? "--section-row" : "--item-row";
+      row.parentElement.style.setProperty(height, `${row.getBoundingClientRect().height}px`);
+    }
+  });
+
+  /** Return the `id` of an item's rows, for its link. It holds its place and not its name: a name is untrusted, and two items can have the same. */
+  const itemId = (section, item) => `item-${data.sections.indexOf(section)}-${section.parts.indexOf(item)}`;
+
   /** Build the row of a section: its name, a bar as long as its share of the largest section, and its tokens. */
   function sectionRow(section, largest) {
     const plot = element("div", "plot");
@@ -157,7 +186,22 @@
     const line = element("tr");
     line.append(sent);
     rows.append(line);
+    heights.observe(head);
     return rows;
+  }
+
+  /** Build the links over the table of a section, one to each item. They start hidden: only a long table needs them. */
+  function itemLinks(section) {
+    const links = element("nav", "links");
+    links.hidden = true;
+    links.setAttribute("aria-label", `Items of ${section.name}`);
+    for (const item of section.parts) {
+      const link = element("a");
+      link.href = `#${itemId(section, item)}`;
+      link.append(element("span", "", item.name), element("span", "muted", tokens(item.bytes)));
+      links.append(link);
+    }
+    return links;
   }
 
   /** Build the table of all items in a section. All of it is there from the start, so the browser's own search finds closed text too. */
@@ -172,7 +216,11 @@
     const table = element("table");
     table.setAttribute("aria-label", section.name);
     table.createTHead().append(head);
-    table.append(...section.parts.map(itemRows));
+    for (const item of section.parts) {
+      const rows = itemRows(item);
+      rows.id = itemId(section, item);
+      table.append(rows);
+    }
     return table;
   }
 
@@ -199,8 +247,16 @@
     const fold = element("details");
     const row = sectionRow(section, largestSection);
     const detail = element("div", "detail");
-    detail.append(itemTable(section));
+    const items = itemTable(section);
+    if (section.parts.length > 1) {
+      const links = itemLinks(section);
+      detail.append(links);
+      // The table gets its size when the section opens, by a click or by the browser's own search. The links are there before the browser draws it.
+      new ResizeObserver(() => { links.hidden = items.offsetHeight <= innerHeight; }).observe(items);
+    }
+    detail.append(items);
     fold.append(row, detail);
+    heights.observe(row);
     // Enter and Space arrive as a click too.
     row.addEventListener("click", (event) => {
       if (!fold.open) return;
