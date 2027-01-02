@@ -1432,17 +1432,17 @@ export const RECORDINGS = {
         "ignored-later.txt\u0000large-untouched.bin\u0000large.bin\u0000locked.txt\u0000nested/\u0000untracked.txt\u0000dirtier.txt\u0000dirty.txt\u0000",
         ""
       ],
-      "/repo> git -c core.splitIndex=false update-index --force-remove -- large-untouched.bin large.bin nested": [
+      "/repo> git -c core.splitIndex=false -c core.hooksPath=/dev/null update-index --force-remove -- large-untouched.bin large.bin nested": [
         0,
         "",
         ""
       ],
-      "/repo> git -c core.splitIndex=false -c core.safecrlf=false -c core.hooksPath=/dev/null -c core.compression=0 -c core.bigFileThreshold=1 add --all --sparse --ignore-errors -- . :(exclude,literal)large-untouched.bin :(exclude,literal)large.bin :(exclude,literal)nested": [
+      "/repo> git -c core.splitIndex=false -c core.hooksPath=/dev/null -c core.safecrlf=false -c core.compression=0 -c core.bigFileThreshold=1 add --all --sparse --ignore-errors -- . :(exclude,literal)large-untouched.bin :(exclude,literal)large.bin :(exclude,literal)nested": [
         1,
         "",
         "error: open(\"locked.txt\"): Permission denied\nerror: unable to index file 'locked.txt'\n"
       ],
-      "/repo> git -c core.splitIndex=false write-tree --missing-ok": [
+      "/repo> git -c core.splitIndex=false -c core.hooksPath=/dev/null write-tree --missing-ok": [
         0,
         "46fe6bcee2274308011497d3292ae6617a3e3324\n",
         ""
@@ -1567,17 +1567,17 @@ export const RECORDINGS = {
         ".gitignore\u0000large.bin\u0000locked.txt\u0000nested/\u0000new folder/cloned/\u0000new folder/設定.ts\u0000renamed.txt\u0000committed.txt\u0000deleted.txt\u0000dirtier.txt\u0000edited.txt\u0000grown.txt\u0000renamed-before.txt\u0000",
         ""
       ],
-      "/repo> git -c core.splitIndex=false update-index --force-remove -- large.bin grown.txt large-untouched.bin nested new folder/cloned": [
+      "/repo> git -c core.splitIndex=false -c core.hooksPath=/dev/null update-index --force-remove -- large.bin grown.txt large-untouched.bin nested new folder/cloned": [
         0,
         "",
         ""
       ],
-      "/repo> git -c core.splitIndex=false -c core.safecrlf=false -c core.hooksPath=/dev/null -c core.compression=0 -c core.bigFileThreshold=1 add --all --sparse --ignore-errors -- . :(exclude,literal)large.bin :(exclude,literal)grown.txt :(exclude,literal)large-untouched.bin :(exclude,literal)nested :(exclude,literal)new folder/cloned": [
+      "/repo> git -c core.splitIndex=false -c core.hooksPath=/dev/null -c core.safecrlf=false -c core.compression=0 -c core.bigFileThreshold=1 add --all --sparse --ignore-errors -- . :(exclude,literal)large.bin :(exclude,literal)grown.txt :(exclude,literal)large-untouched.bin :(exclude,literal)nested :(exclude,literal)new folder/cloned": [
         1,
         "",
         "The following paths are ignored by one of your .gitignore files:\nlarge-untouched.bin\nhint: Use -f if you really want to add them.\nhint: Disable this message with \"git config set --global advice.addIgnoredFile false\"\nerror: open(\"locked.txt\"): Permission denied\nerror: unable to index file 'locked.txt'\n"
       ],
-      "/repo> git -c core.splitIndex=false write-tree --missing-ok": [
+      "/repo> git -c core.splitIndex=false -c core.hooksPath=/dev/null write-tree --missing-ok": [
         0,
         "fa72b0864cd8d897b4f04bc25f25db5366452c5a\n",
         ""
@@ -1783,38 +1783,86 @@ export const RECORDINGS = {
       ],
       "/repo> git ls-files --modified --others --exclude-standard --deduplicate -z": [
         0,
+        "dump.bin\u0000",
+        ""
+      ],
+      "/repo> git -c core.splitIndex=false -c core.hooksPath=/dev/null update-index --force-remove -- dump.bin": [
+        0,
         "",
         ""
       ],
-      "/repo> git -c core.splitIndex=false write-tree --missing-ok": [
+      "/repo> git -c core.splitIndex=false -c core.hooksPath=/dev/null -c core.safecrlf=false -c core.compression=0 -c core.bigFileThreshold=1 add --all --sparse --ignore-errors -- . :(exclude,literal)dump.bin": [
         0,
-        "feb36cadfcd13884ac81f4e8efadc18931aa8033\n",
+        "",
+        ""
+      ],
+      "/repo> git -c core.splitIndex=false -c core.hooksPath=/dev/null write-tree --missing-ok": [
+        0,
+        "1451169a16a05466b56013a4b93074b7d9bd79bf\n",
         ""
       ]
     },
-    "folders": {},
+    "folders": {
+      "/repo/": [
+        {
+          "name": ".git",
+          "kind": "dir",
+          "size": 0,
+          "mtimeMs": 0,
+          "isLink": false
+        },
+        {
+          "name": "app.log",
+          "kind": "file",
+          "size": 141,
+          "mtimeMs": 0,
+          "isLink": false
+        },
+        {
+          "name": "dump.bin",
+          "kind": "file",
+          "size": 5242880,
+          "mtimeMs": 0,
+          "isLink": false
+        },
+        {
+          "name": "moved-before.txt",
+          "kind": "file",
+          "size": 200,
+          "mtimeMs": 0,
+          "isLink": false
+        },
+        {
+          "name": "small.txt",
+          "kind": "file",
+          "size": 200,
+          "mtimeMs": 0,
+          "isLink": false
+        }
+      ]
+    },
     "files": {}
   },
   "a turn that saved a file aside, ended": {
     "runs": {
       "/repo> git ls-files --modified --others --exclude-standard --deduplicate -z": [
         0,
-        "app.old.log\u0000moved.txt\u0000app.log\u0000moved-before.txt\u0000",
+        "app.old.log\u0000dump.bin\u0000moved.txt\u0000app.log\u0000moved-before.txt\u0000small.txt\u0000",
         ""
       ],
-      "/repo> git -c core.splitIndex=false update-index --force-remove -- app.log": [
+      "/repo> git -c core.splitIndex=false -c core.hooksPath=/dev/null update-index --force-remove -- app.log": [
         0,
         "",
         ""
       ],
-      "/repo> git -c core.splitIndex=false -c core.safecrlf=false -c core.hooksPath=/dev/null -c core.compression=0 -c core.bigFileThreshold=1 add --all --sparse --ignore-errors -- . :(exclude,literal)app.log": [
+      "/repo> git -c core.splitIndex=false -c core.hooksPath=/dev/null -c core.safecrlf=false -c core.compression=0 -c core.bigFileThreshold=1 add --all --sparse --ignore-errors -- . :(exclude,literal)app.log": [
         0,
         "",
         ""
       ],
-      "/repo> git -c core.splitIndex=false write-tree --missing-ok": [
+      "/repo> git -c core.splitIndex=false -c core.hooksPath=/dev/null write-tree --missing-ok": [
         0,
-        "4b98ec0390b5b86ad7b1e26849732299b343adef\n",
+        "7adaadf81721c276b35cb864197162f3f6c710ad\n",
         ""
       ],
       "/repo> git rev-parse --show-toplevel": [
@@ -1829,27 +1877,27 @@ export const RECORDINGS = {
       ],
       "/repo> git rev-parse --verify --quiet --short HEAD": [
         0,
-        "7d7b4c9\n",
+        "48b0cc0\n",
         ""
       ],
-      "/repo> git -c core.quotePath=false -c diff.autoRefreshIndex=true diff --no-color --no-ext-diff --no-textconv --no-relative --src-prefix=a/ --dst-prefix=b/ --submodule=short -M --raw --numstat -z feb36cadfcd13884ac81f4e8efadc18931aa8033 4b98ec0390b5b86ad7b1e26849732299b343adef --": [
+      "/repo> git -c core.quotePath=false -c diff.autoRefreshIndex=true diff --no-color --no-ext-diff --no-textconv --no-relative --src-prefix=a/ --dst-prefix=b/ --submodule=short -M --raw --numstat -z 1451169a16a05466b56013a4b93074b7d9bd79bf 7adaadf81721c276b35cb864197162f3f6c710ad --": [
         0,
-        ":100644 100644 96cc558 96cc558 R100\u0000app.log\u0000app.old.log\u0000:100644 100644 0ded58f 0ded58f R100\u0000moved-before.txt\u0000moved.txt\u00000\t0\t\u0000app.log\u0000app.old.log\u00000\t0\t\u0000moved-before.txt\u0000moved.txt\u0000",
+        ":100644 100644 96cc558 96cc558 R100\u0000app.log\u0000app.old.log\u0000:100644 100644 89e4a41 89e4a41 R100\u0000small.txt\u0000dump.bin\u0000:100644 100644 0ded58f 0ded58f R100\u0000moved-before.txt\u0000moved.txt\u00000\t0\t\u0000app.log\u0000app.old.log\u00000\t0\t\u0000small.txt\u0000dump.bin\u00000\t0\t\u0000moved-before.txt\u0000moved.txt\u0000",
         ""
       ],
-      "/repo> git -c core.quotePath=false -c diff.autoRefreshIndex=true diff --no-color --no-ext-diff --no-textconv --no-relative --src-prefix=a/ --dst-prefix=b/ --submodule=short -M --no-renames --raw --numstat -z feb36cadfcd13884ac81f4e8efadc18931aa8033 4b98ec0390b5b86ad7b1e26849732299b343adef --": [
+      "/repo> git -c core.quotePath=false -c diff.autoRefreshIndex=true diff --no-color --no-ext-diff --no-textconv --no-relative --src-prefix=a/ --dst-prefix=b/ --submodule=short -M --no-renames --raw --numstat -z 1451169a16a05466b56013a4b93074b7d9bd79bf 7adaadf81721c276b35cb864197162f3f6c710ad --": [
         0,
-        ":100644 000000 96cc558 0000000 D\u0000app.log\u0000:000000 100644 0000000 96cc558 A\u0000app.old.log\u0000:100644 000000 0ded58f 0000000 D\u0000moved-before.txt\u0000:000000 100644 0000000 0ded58f A\u0000moved.txt\u00000\t50\tapp.log\u000050\t0\tapp.old.log\u00000\t50\tmoved-before.txt\u000050\t0\tmoved.txt\u0000",
+        ":100644 000000 96cc558 0000000 D\u0000app.log\u0000:000000 100644 0000000 96cc558 A\u0000app.old.log\u0000:000000 100644 0000000 89e4a41 A\u0000dump.bin\u0000:100644 000000 0ded58f 0000000 D\u0000moved-before.txt\u0000:000000 100644 0000000 0ded58f A\u0000moved.txt\u0000:100644 000000 89e4a41 0000000 D\u0000small.txt\u00000\t50\tapp.log\u000050\t0\tapp.old.log\u000050\t0\tdump.bin\u00000\t50\tmoved-before.txt\u000050\t0\tmoved.txt\u00000\t50\tsmall.txt\u0000",
         ""
       ],
-      "/repo> git -c core.quotePath=false -c diff.autoRefreshIndex=true diff --no-color --no-ext-diff --no-textconv --no-relative --src-prefix=a/ --dst-prefix=b/ --submodule=short -M --patch -U3 --inter-hunk-context=0 feb36cadfcd13884ac81f4e8efadc18931aa8033 4b98ec0390b5b86ad7b1e26849732299b343adef -- app.old.log moved.txt": [
+      "/repo> git -c core.quotePath=false -c diff.autoRefreshIndex=true diff --no-color --no-ext-diff --no-textconv --no-relative --src-prefix=a/ --dst-prefix=b/ --submodule=short -M --patch -U3 --inter-hunk-context=0 1451169a16a05466b56013a4b93074b7d9bd79bf 7adaadf81721c276b35cb864197162f3f6c710ad -- app.old.log": [
         0,
-        "diff --git a/app.old.log b/app.old.log\nnew file mode 100644\nindex 0000000..96cc558\n--- /dev/null\n+++ b/app.old.log\n@@ -0,0 +1,50 @@\n+1\n+2\n+3\n+4\n+5\n+6\n+7\n+8\n+9\n+10\n+11\n+12\n+13\n+14\n+15\n+16\n+17\n+18\n+19\n+20\n+21\n+22\n+23\n+24\n+25\n+26\n+27\n+28\n+29\n+30\n+31\n+32\n+33\n+34\n+35\n+36\n+37\n+38\n+39\n+40\n+41\n+42\n+43\n+44\n+45\n+46\n+47\n+48\n+49\n+50\ndiff --git a/moved.txt b/moved.txt\nnew file mode 100644\nindex 0000000..0ded58f\n--- /dev/null\n+++ b/moved.txt\n@@ -0,0 +1,50 @@\n+101\n+102\n+103\n+104\n+105\n+106\n+107\n+108\n+109\n+110\n+111\n+112\n+113\n+114\n+115\n+116\n+117\n+118\n+119\n+120\n+121\n+122\n+123\n+124\n+125\n+126\n+127\n+128\n+129\n+130\n+131\n+132\n+133\n+134\n+135\n+136\n+137\n+138\n+139\n+140\n+141\n+142\n+143\n+144\n+145\n+146\n+147\n+148\n+149\n+150\n",
+        "diff --git a/app.old.log b/app.old.log\nnew file mode 100644\nindex 0000000..96cc558\n--- /dev/null\n+++ b/app.old.log\n@@ -0,0 +1,50 @@\n+1\n+2\n+3\n+4\n+5\n+6\n+7\n+8\n+9\n+10\n+11\n+12\n+13\n+14\n+15\n+16\n+17\n+18\n+19\n+20\n+21\n+22\n+23\n+24\n+25\n+26\n+27\n+28\n+29\n+30\n+31\n+32\n+33\n+34\n+35\n+36\n+37\n+38\n+39\n+40\n+41\n+42\n+43\n+44\n+45\n+46\n+47\n+48\n+49\n+50\n",
         ""
       ],
-      "/repo> git grep --no-color --no-recurse-submodules --count -z -I -e  4b98ec0390b5b86ad7b1e26849732299b343adef -- app.old.log moved.txt": [
+      "/repo> git grep --no-color --no-recurse-submodules --count -z -I -e  7adaadf81721c276b35cb864197162f3f6c710ad -- app.old.log": [
         0,
-        "4b98ec0390b5b86ad7b1e26849732299b343adef:app.old.log\u000050\n4b98ec0390b5b86ad7b1e26849732299b343adef:moved.txt\u000050\n",
+        "7adaadf81721c276b35cb864197162f3f6c710ad:app.old.log\u000050\n",
         ""
       ],
       "/repo> rm -rf /record": [
@@ -1871,7 +1919,7 @@ export const RECORDINGS = {
           "name": "app.log",
           "kind": "file",
           "size": 5242880,
-          "mtimeMs": 0,
+          "mtimeMs": 1,
           "isLink": false
         },
         {
@@ -1879,6 +1927,13 @@ export const RECORDINGS = {
           "kind": "file",
           "size": 141,
           "mtimeMs": 0,
+          "isLink": false
+        },
+        {
+          "name": "dump.bin",
+          "kind": "file",
+          "size": 200,
+          "mtimeMs": 1,
           "isLink": false
         },
         {
@@ -1919,12 +1974,12 @@ export const RECORDINGS = {
         "a.ts\u0000",
         ""
       ],
-      "/repo> git -c core.splitIndex=false -c core.safecrlf=false -c core.hooksPath=/dev/null -c core.compression=0 -c core.bigFileThreshold=1 add --all --sparse --ignore-errors -- .": [
+      "/repo> git -c core.splitIndex=false -c core.hooksPath=/dev/null -c core.safecrlf=false -c core.compression=0 -c core.bigFileThreshold=1 add --all --sparse --ignore-errors -- .": [
         0,
         "",
         ""
       ],
-      "/repo> git -c core.splitIndex=false write-tree --missing-ok": [
+      "/repo> git -c core.splitIndex=false -c core.hooksPath=/dev/null write-tree --missing-ok": [
         0,
         "a4a30be367084bad0613b8fef486c48fe39f84d6\n",
         ""
@@ -1957,7 +2012,7 @@ export const RECORDINGS = {
         "",
         ""
       ],
-      "/repo> git -c core.splitIndex=false write-tree --missing-ok": [
+      "/repo> git -c core.splitIndex=false -c core.hooksPath=/dev/null write-tree --missing-ok": [
         0,
         "a4a30be367084bad0613b8fef486c48fe39f84d6\n",
         ""
@@ -2018,12 +2073,12 @@ export const RECORDINGS = {
         "a.ts\u0000",
         ""
       ],
-      "/repo> git -c core.splitIndex=false -c core.safecrlf=false -c core.hooksPath=/dev/null -c core.compression=0 -c core.bigFileThreshold=1 add --all --sparse --ignore-errors -- .": [
+      "/repo> git -c core.splitIndex=false -c core.hooksPath=/dev/null -c core.safecrlf=false -c core.compression=0 -c core.bigFileThreshold=1 add --all --sparse --ignore-errors -- .": [
         0,
         "",
         ""
       ],
-      "/repo> git -c core.splitIndex=false write-tree --missing-ok": [
+      "/repo> git -c core.splitIndex=false -c core.hooksPath=/dev/null write-tree --missing-ok": [
         0,
         "fa7e4766c476d1b99e22d60e48dbedd6e824c60b\n",
         ""
@@ -2056,12 +2111,12 @@ export const RECORDINGS = {
         "b.ts\u0000",
         ""
       ],
-      "/repo> git -c core.splitIndex=false -c core.safecrlf=false -c core.hooksPath=/dev/null -c core.compression=0 -c core.bigFileThreshold=1 add --all --sparse --ignore-errors -- .": [
+      "/repo> git -c core.splitIndex=false -c core.hooksPath=/dev/null -c core.safecrlf=false -c core.compression=0 -c core.bigFileThreshold=1 add --all --sparse --ignore-errors -- .": [
         0,
         "",
         ""
       ],
-      "/repo> git -c core.splitIndex=false write-tree --missing-ok": [
+      "/repo> git -c core.splitIndex=false -c core.hooksPath=/dev/null write-tree --missing-ok": [
         0,
         "e45f60a2f62cd9abe24d8b80abd6b1cf9c5ec368\n",
         ""
@@ -2156,7 +2211,7 @@ export const RECORDINGS = {
         "",
         ""
       ],
-      "/repo> git -c core.splitIndex=false write-tree --missing-ok": [
+      "/repo> git -c core.splitIndex=false -c core.hooksPath=/dev/null write-tree --missing-ok": [
         0,
         "728f652b240f342ac2c9fee9706bd27f0a57abd0\n",
         ""
@@ -2172,12 +2227,12 @@ export const RECORDINGS = {
         "outside/new.ts\u0000inside/a.ts\u0000",
         ""
       ],
-      "/repo> git -c core.splitIndex=false -c core.safecrlf=false -c core.hooksPath=/dev/null -c core.compression=0 -c core.bigFileThreshold=1 add --all --sparse --ignore-errors -- .": [
+      "/repo> git -c core.splitIndex=false -c core.hooksPath=/dev/null -c core.safecrlf=false -c core.compression=0 -c core.bigFileThreshold=1 add --all --sparse --ignore-errors -- .": [
         0,
         "",
         ""
       ],
-      "/repo> git -c core.splitIndex=false write-tree --missing-ok": [
+      "/repo> git -c core.splitIndex=false -c core.hooksPath=/dev/null write-tree --missing-ok": [
         0,
         "5f4f5132966e520d601865b85a05ffe81cf1e2ea\n",
         ""

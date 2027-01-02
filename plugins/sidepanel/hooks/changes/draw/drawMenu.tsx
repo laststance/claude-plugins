@@ -11,7 +11,7 @@ import type { Commit } from '../types'
 import { changeView } from '../viewState'
 
 /** An entry that can be picked. */
-type Choice = { isPicked: boolean } & ({ kind: 'scope'; scope: Scope } | { kind: 'base'; base: string } | { kind: 'commit'; commit: Commit; isNewest: boolean })
+type Choice = { isPicked: boolean } & ({ kind: 'scope'; scope: Scope } | { kind: 'base'; base: string } | { kind: 'commit'; commit: Commit })
 
 /** An entry of a menu, or words in the place of all entries. */
 export type MenuEntry = Choice | { kind: 'words'; text: string }
@@ -26,12 +26,12 @@ async function pick($: EngineInterface, entry: Choice): Promise<void> {
 function choiceOf(entry: Choice): Partial<ChangesView> {
   switch (entry.kind) {
     case 'scope':
-      return { scope: entry.scope }
+      // Commit begins at the newest one, which is the way back from one that was picked
+      return entry.scope === 'commit' ? { scope: 'commit', commit: null } : { scope: entry.scope }
     case 'base':
       return { base: entry.base }
     case 'commit':
-      // The newest one is the newest one tomorrow too
-      return { commit: entry.isNewest ? null : entry.commit.hash }
+      return { commit: entry.commit.hash }
   }
 }
 

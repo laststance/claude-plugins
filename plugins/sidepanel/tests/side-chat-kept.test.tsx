@@ -478,8 +478,9 @@ describe('a side chat whose agent was compacted, after /clear and /resume', () =
       { role: 'assistant', content: [said(text)] },
     ]
 
-    // Act
-    await clearAndResume(engine, panel, [SUMMARY, ...exchange('One.'), ...exchange('Two.'), ...exchange('Three.')])
+    // Act: the notice of a command that printed the same words asks nothing
+    const notice: RecordedMessage = { role: 'user', content: [said('<task-notification>\n<summary>\ngo on\n</summary>\n</task-notification>')] }
+    await clearAndResume(engine, panel, [SUMMARY, ...exchange('One.'), ...exchange('Two.'), ...exchange('Three.'), notice])
 
     // Assert
     expect(await chatOf(panel)).toEqual(['One.', 'Two.', 'Three.'].flatMap(text => ['go on', 'Worked for 0s', text, 'Copy']))
@@ -537,7 +538,10 @@ describe('a side chat whose agent was compacted, after /clear and /resume', () =
     const undelivered = { question: 'never sent', askedAt: 0, end: { kind: 'failed', at: 0, reason: 'No agent by that name.', isAsked: false } }
     const beforeOneThatNeverArrived = readTurns([SUMMARY, NOTICE, RETRY, assistant('The command has ended.')] as never, [first, ended, undelivered] as never)
 
+    const ofTheFirst = readTurns([SUMMARY, RETRY, assistant('One.')] as never, [{ question: 'first', askedAt: 0, end: answered }] as never)
+
     // Assert
+    expect(ofTheFirst.map(({ answer: text }) => text)).toEqual(['One.'])
     expect(beforeOneThatNeverArrived.map(({ answer: text }) => text)).toEqual(['One.', 'The command has ended.', ''])
     expect(ofTheQuestion.map(({ answer: text }) => text)).toEqual(['One.', 'The command has ended.', 'Two.'])
     expect(ofTheText.map(({ answer: text }) => text)).toEqual(['One.', 'The command has ended.', 'Two.'])

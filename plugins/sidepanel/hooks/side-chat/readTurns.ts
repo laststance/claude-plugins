@@ -42,7 +42,7 @@ export function readTurns(messages: readonly ApiMessage[], kept: readonly KeptTu
   let beforeRetry: Written[] = []
   let sinceRetry: Written[] = []
   for (const [at, { role, block, text }] of blocks.entries()) {
-    const timesToCome = (question: string) => blocks.slice(at + 1).filter(later => later.role === 'user' && hasLines(later.text, question)).length
+    const timesToCome = (question: string) => blocks.slice(at + 1).filter(later => later.role === 'user' && !later.text.includes(NOTICE) && hasLines(later.text, question)).length
     const begun = role === 'user' ? (findBegun(turns, index, text, timesToCome) ?? findRetried(turns, index, text, timesToCome)) : undefined
     if (begun !== undefined) {
       index = begun
@@ -116,7 +116,9 @@ const isInRecord = ({ end }: ChatTurn) => end.kind !== 'failed' || end.isAsked
  * @returns The turn's index, or `undefined` for any other text, and for a Retry of the turn at `index`.
  */
 function findRetried(turns: readonly ChatTurn[], index: number, text: string, timesToCome: (question: string) => number): number | undefined {
-  if (!hasLines(text, RETRY_TEXT) || !turns.some(turn => turn.isCompacted)) return undefined
+  // Before the first turn has begun, the record can only have lost its question
+  const canHaveLost = index === -1 || turns.some(turn => turn.isCompacted)
+  if (!hasLines(text, RETRY_TEXT) || !canHaveLost) return undefined
   const now = turns[index]
   // Its question stands in the record, so Retry asks for its answer
   if (now !== undefined && !now.isCompacted && now.question !== null) return undefined

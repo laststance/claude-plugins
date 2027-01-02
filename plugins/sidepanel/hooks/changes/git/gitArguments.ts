@@ -58,8 +58,11 @@ export const BRANCHES_ARGUMENTS = [
   'refs/remotes',
 ]
 
-/** What a command on a record needs, or it would write a part of the index into a repository that splits its own. */
-const RECORD = ['-c', 'core.splitIndex=false']
+/**
+ * What each command that writes a record needs. With the first, or it would write a part of the index into a repository that splits
+ * its own; with the second, or Git would run the person's `post-index-change` hook for an index that is none of theirs.
+ */
+const RECORD = ['-c', 'core.splitIndex=false', '-c', 'core.hooksPath=/dev/null']
 
 /** Where a repository has its index and its objects, each on a line of its own; in a worktree the two stand apart. */
 export const PLACES_ARGUMENTS = ['rev-parse', '--path-format=absolute', '--git-path', 'index', '--git-path', 'objects']
@@ -128,9 +131,6 @@ export function addAllArguments(leftOut: readonly string[]): string[] {
     // It would refuse files with two kinds of line ends
     '-c',
     'core.safecrlf=false',
-    // `post-index-change` is a hook of the person's repository, and this index is none of it
-    '-c',
-    'core.hooksPath=/dev/null',
     // The objects are gone with the next turn
     '-c',
     'core.compression=0',

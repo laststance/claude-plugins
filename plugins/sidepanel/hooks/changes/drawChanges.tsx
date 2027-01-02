@@ -136,14 +136,14 @@ function entriesOf(view: ChangesView, diff: Diff | null): MenuEntry[] {
     case 'base':
       return choicesOf(bases, 'branches', base => ({ kind: 'base', base, isPicked: base === diff?.base }))
     case 'commit':
-      return choicesOf(commits, 'commits', (commit, index) => ({ kind: 'commit', commit, isNewest: index === 0, isPicked: commit.hash === diff?.commit?.hash }))
+      return choicesOf(commits, 'commits', commit => ({ kind: 'commit', commit, isPicked: commit.hash === diff?.commit?.hash }))
     default:
       return SCOPES.map(scope => ({ kind: 'scope', scope, isPicked: scope === view.scope }))
   }
 }
 
 /** Makes the entries of a list that Git gives, or the words in their place. */
-function choicesOf<Item>(list: readonly Item[] | ListFailure | null, name: string, choiceOf: (item: Item, index: number) => MenuEntry): MenuEntry[] {
+function choicesOf<Item>(list: readonly Item[] | ListFailure | null, name: string, choiceOf: (item: Item) => MenuEntry): MenuEntry[] {
   if (list === null) return [{ kind: 'words', text: 'Loading…' }]
   if ('reason' in list) return [{ kind: 'words', text: `Could not read the ${name}: ${visibleName(list.reason)}` }]
   return list.length === 0 ? [{ kind: 'words', text: `No ${name}` }] : list.map(choiceOf)

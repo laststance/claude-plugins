@@ -48,9 +48,13 @@ export async function* readDiff(
     sides.newSide === 'disk' ? listUntracked($, top) : { files: [], more: 0, isCut: false },
   ])
   let named = filesIn(list)
-  // A file that one of the two trees does not hold is not gone, so Git is wrong to take another one for its new name
-  if (named.some(({ oldPath }) => oldPath !== null && (oldPath in leftOut.start || oldPath in leftOut.end))) {
-    named = filesIn(await runGit($, top, listArguments(sides.compared, false), { env: sides.env }))
+  // A tree without a file that was left out says nothing of it, so Git is wrong to take it for the old or the new name of another
+  const isLeftOut = (path: string | null) => path !== null && (path in leftOut.start || path in leftOut.end)
+  const wrong = named.filter(({ path, oldPath }) => oldPath !== null && (isLeftOut(path) || isLeftOut(oldPath)))
+  if (wrong.length > 0) {
+    const apart = new Set(wrong.flatMap(({ path, oldPath }) => [path, oldPath]))
+    const unpaired = filesIn(await runGit($, top, listArguments(sides.compared, false), { env: sides.env }))
+    named = [...named.filter(file => !wrong.includes(file)), ...unpaired.filter(({ path }) => apart.has(path))]
   }
   const listed = addLeftOut(named, leftOut.start, leftOut.end).map(file => (unmerged.has(file.path) ? { ...file, state: 'U' as const } : file))
 

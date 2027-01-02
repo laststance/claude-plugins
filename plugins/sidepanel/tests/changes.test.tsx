@@ -382,9 +382,9 @@ describe('the commit in the scope row', () => {
     ])
   })
 
-  test('a press on the newest commit shows the newest one from then on, not that one for good', async ($, on) => {
+  test('a press on a commit shows that one, also the first of the list, and `Commit` in the first menu goes back to the newest', async ($, on) => {
     // Arrange
-    const world = changesWorld({ columns: 58, rows: 8 }, { scope: 'commit', commit: OLDER.hash })
+    const world = changesWorld({ columns: 58, rows: 10 }, { scope: 'commit', commit: OLDER.hash })
     world.answerGit('log', listOf(NEWEST, OLDER))
     await world.start()
     await world.read(ofCommit(OLDER))
@@ -395,9 +395,13 @@ describe('the commit in the scope row', () => {
     await ui.press({ key: 'commit menu' })
     await ui.screen()
     await ui.press({ key: `pick ${NEWEST.name}` })
+    const picked = world.view().commit
+    await ui.press({ key: 'scope menu' })
+    await ui.screen()
+    await ui.press({ key: 'pick Commit' })
 
     // Assert
-    expect(world.view().commit).toBe(null)
+    expect([picked, world.view().commit]).toEqual([NEWEST.hash, null])
   })
 
   test('a commit that could not be read keeps its menu, so that another one can be picked', async ($, on) => {
@@ -416,7 +420,7 @@ describe('the commit in the scope row', () => {
 
     // Assert
     expect(row).toContain('Commit⌄ 2222222⌄')
-    expect([world.view().commit, world.view().menu]).toEqual([null, null])
+    expect([world.view().commit, world.view().menu]).toEqual([NEWEST.hash, null])
   })
 
   test('another commit begins at its first file, also when both changed a file further down', async ($, on) => {

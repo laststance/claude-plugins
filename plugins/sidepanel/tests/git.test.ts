@@ -383,12 +383,12 @@ describe('Last turn', () => {
     ])
   })
 
-  test('a file that grew over 4 MiB after it was saved under another name counts as changed, and the other one as new', async () => {
+  test('a file that grows over 4 MiB or shrinks below it is not taken for the new name of another one, and a renamed file is', async () => {
     // Act
     const { diff } = await lastTurnOf('a turn that saved a file aside')
 
-    // Assert: with no renames in the list a file that was renamed stands there twice
-    expect(namesOf(diff)).toEqual(['M app.log +0 -0', 'A app.old.log +50 -0', 'D moved-before.txt +0 -50', 'A moved.txt +50 -0'])
+    // Assert: `app.log` was saved as `app.old.log` and grew, and `small.txt` took the place of the large `dump.bin`
+    expect(namesOf(diff)).toEqual(['M app.log +0 -0', 'A app.old.log +50 -0', 'M dump.bin +0 -0', 'R moved-before.txt → moved.txt +0 -0', 'D small.txt +0 -50'])
     expect([underHeader(diff, 'app.log'), fileIn(diff, 'app.old.log').body.kind]).toEqual(['Too large to show', 'hunks'])
   })
 
@@ -423,6 +423,8 @@ describe('Last turn', () => {
     // Assert
     const writing = commands.filter(({ command }) => /^git (-c \S+ )*(add|update-index|write-tree) /.test(command))
     expect(writing.length).toBe(6)
+    // Else Git would run the person's `post-index-change` hook for an index that is none of theirs
+    for (const { command } of writing) expect(command).toContain('-c core.hooksPath=/dev/null ')
     for (const { env } of writing) expect([env.GIT_INDEX_FILE, env.GIT_OBJECT_DIRECTORY, env.GIT_ALTERNATE_OBJECT_DIRECTORIES]).toEqual(['/record/index', '/record', '"/repo/.git/objects"'])
     const others = commands.filter(({ command }) => !command.startsWith('git ')).map(({ command }) => command)
     expect(others).toEqual(['mktemp -d', 'cp -p /repo/.git/index /record/index'])

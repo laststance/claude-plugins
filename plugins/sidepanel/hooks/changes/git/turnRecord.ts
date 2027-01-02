@@ -111,7 +111,8 @@ async function recordFirst($: EngineInterface, id: string, top: string, start: S
     if (start.folder !== null) await removeFolder($, start.folder)
     return { kind: 'unrecorded', id, top, reason: reasonOf(error) }
   } finally {
-    wasLate = start.isLate || (await $.clock.now()) - startedAt > MAX_WAIT_MS
+    // By its time and not by `isLate`, or the one after a slow one would be late for ever: its tools do not wait at all
+    wasLate = (await $.clock.now()) - startedAt > MAX_WAIT_MS
   }
 }
 

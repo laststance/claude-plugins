@@ -527,14 +527,18 @@ await recordTurn(
     git('init', '-q', '-b', 'main')
     write('app.log', numbers(1, 50))
     write('moved-before.txt', numbers(101, 150))
+    write('small.txt', numbers(201, 250))
     git('add', '.')
     git('commit', '-qm', 'base')
+    write('dump.bin', 'y'.repeat(MORE_THAN_4_MIB))
   },
   ({ top, write }) => {
     // To Git it looks as if `app.log` had been renamed, since no tree holds what it is now
     write('app.old.log', numbers(1, 50))
     write('app.log', 'x'.repeat(MORE_THAN_4_MIB))
     renameSync(join(top, 'moved-before.txt'), join(top, 'moved.txt'))
+    // And this one as if it were new, since no tree holds what it was before
+    renameSync(join(top, 'small.txt'), join(top, 'dump.bin'))
   },
 )
 

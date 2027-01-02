@@ -250,6 +250,31 @@ describe('the record of a turn', () => {
     expect(repository.log).toEqual(['turn started', 'Bash ran'])
   })
 
+  test('a record that took too long costs the record of the next turn at most, when that one is quick again', async ($, on) => {
+    // Arrange: nobody waited for the slow one
+    const { repository, clock, ask, bash, end, seen } = await session($, on)
+    repository.files = ['before.ts']
+    repository.hold = clock.sleep(6_000)
+    await ask('turn-1')
+    await clock.advance(6_000)
+    await end('turn-1')
+    const turn = async (id: string) => {
+      repository.hold = clock.sleep(100)
+      await ask(id)
+      const writing = bash(`${id}.ts`)
+      await clock.advance(200)
+      await writing
+      await end(id)
+    }
+
+    // Act
+    await turn('second')
+    await turn('third')
+
+    // Assert
+    expect(await seen()).toEqual(['third.ts'])
+  })
+
   test('what a command changed while Changes was closed shows when it is opened, and what the person changed since does not', async ($, on) => {
     // Arrange
     const { repository, ask, bash, end, seen } = await session($, on, { isPanelOpen: false })
