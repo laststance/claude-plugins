@@ -159,11 +159,11 @@ def is_text(block):
 
 
 def request_blocks(request):
-    """Yield (path, role, block) for every block of `system`, where the role is None, and of the messages.
+    """Yield (path, role, block) for every block of `system`, with the role `system prompt`, and of the messages.
 
     A plain string counts as one text block. `request_texts` and `request_items` call it.
     """
-    contents = [("system", None, request.get("system"))]
+    contents = [("system", "system prompt", request.get("system"))]
     for number, message in enumerate(request.get("messages", [])):
         contents.append((f"messages[{number}].content", message.get("role"), message.get("content")))
     for path, role, content in contents:
@@ -190,8 +190,8 @@ def request_texts(request):
         if not is_text(block):
             continue
         whole = Piece(path, 0, block["text"])
-        if role is None:
-            texts.append(("system prompt", whole))
+        if role == "system prompt":
+            texts.append((role, whole))
             continue
         starts = list(TEXT_START.finditer(whole.text))
         # Newer versions send the lists in a system message, older ones each in a reminder.
@@ -460,12 +460,12 @@ def request_items(request, texts, data, installed):
     for tool in request["tools"]:
         description = tool.get("description")
         # An empty description, or one that is no text, shows among the other keys.
-        text = {"text": description} if description and isinstance(description, str) else {}
-        other_keys = {key: value for key, value in tool.items() if key != "description" or not text}
+        described = {"text": description} if description and isinstance(description, str) else {}
+        other_keys = {key: value for key, value in tool.items() if key != "description" or not described}
         source = source_of(tool["name"])
         add(
             "Tool definitions", "built-in tool" if source == "built-in" else "mcp tool", tool["name"], byte_size(tool),
-            plugin_of_server(source, listed, registered), **text, json=to_json(other_keys, indent=2),
+            plugin_of_server(source, listed, registered), **described, json=to_json(other_keys, indent=2),
         )
 
     sources = {tool["source"] for tool in data["tools"]} | {source_of(name) for name in data["deferred"]} | registered.keys()
