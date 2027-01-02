@@ -811,6 +811,7 @@ def plain(screen):
 def create_result_files(out, now):
     """Create the empty JSON and HTML files of this run in `out` and return their paths. `main` writes them.
 
+    They hold the whole request, so only this user can read them, as with the raw log.
     Two runs can end in the same second. Only one can create a name, so the other
     takes the next one: `2026-12-28_173000.json`, then `2026-12-28_173000-2.json`.
     A name counts as taken when either file exists, so a graph whose JSON was
@@ -821,11 +822,11 @@ def create_result_files(out, now):
         data_file = out / (f"{stamp}.json" if number == 1 else f"{stamp}-{number}.json")
         graph_file = data_file.with_suffix(".html")
         try:
-            data_file.touch(exist_ok=False)
+            data_file.touch(mode=0o600, exist_ok=False)
         except FileExistsError:
             continue
         try:
-            graph_file.touch(exist_ok=False)
+            graph_file.touch(mode=0o600, exist_ok=False)
             return data_file, graph_file
         except FileExistsError:
             data_file.unlink()  # this run made it a moment ago, and it is empty

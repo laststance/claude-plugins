@@ -502,21 +502,22 @@ class ToolDescriptionGraphTests(unittest.TestCase):
         body = json.dumps(request, ensure_ascii=False, separators=(",", ":"))
 
         # Act
-        data = json.loads(self.graph_body(body))
+        in_file = json.loads(self.graph_body(body))
+        in_page = self.data_in_page()
 
         # Assert
-        self.assertEqual(self.joined_texts(data), {
-            "messages[0].content[0]": f"{CLAUDE_MD}{difficult}\nContents of /a/CLAUDE.md:\n{difficult}</system-reminder>\n",
-            "messages[0].content[1]": difficult,
-            "messages[0].content[3]": "…",
-            "messages[0].content[4]": " \n\t",
-            "messages[1].content": system_message,
-            "system[0]": f"{difficult}\n# One\n{difficult}\n# Two",
-        })
-        tools = next(section["parts"] for section in data["sections"] if section["name"] == "Tool definitions")
-        self.assertEqual({item["name"]: item["text"] for item in tools}, {"Bash": difficult, "mcp__docs__find": "…"})
-        self.assert_sizes_add_up(data, body)
-        self.assertEqual(self.data_in_page(), data)
+        for data in (in_file, in_page):
+            self.assertEqual(self.joined_texts(data), {
+                "messages[0].content[0]": f"{CLAUDE_MD}{difficult}\nContents of /a/CLAUDE.md:\n{difficult}</system-reminder>\n",
+                "messages[0].content[1]": difficult,
+                "messages[0].content[3]": "…",
+                "messages[0].content[4]": " \n\t",
+                "messages[1].content": system_message,
+                "system[0]": f"{difficult}\n# One\n{difficult}\n# Two",
+            })
+            tools = next(section["parts"] for section in data["sections"] if section["name"] == "Tool definitions")
+            self.assertEqual({item["name"]: item["text"] for item in tools}, {"Bash": difficult, "mcp__docs__find": "…"})
+            self.assert_sizes_add_up(data, body)
 
     def test_without_a_plugin_list_all_skills_and_all_agents_are_one_section_each(self):
         # Arrange
@@ -1011,6 +1012,16 @@ class ToolDescriptionGraphTests(unittest.TestCase):
         # Assert
         self.assertRegex(second, r"graph: .*_\d{6}-2\.html\ndata:  .*_\d{6}-2\.json\n")
         self.assertRegex(third, r"graph: .*_\d{6}-3\.html\ndata:  .*_\d{6}-3\.json\n")
+
+    def test_only_the_user_who_ran_it_can_read_the_saved_request(self):
+        # Arrange
+        messages = [{"role": "user", "content": "Hi"}]
+
+        # Act
+        self.graph_log(messages)
+
+        # Assert
+        self.assertEqual({path.suffix: path.stat().st_mode & 0o777 for path in (self.root / "out").iterdir()}, {".json": 0o600, ".html": 0o600})
 
     def test_a_graph_whose_json_was_deleted_is_not_written_over(self):
         # Act

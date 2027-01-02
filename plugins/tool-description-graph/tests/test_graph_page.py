@@ -8,6 +8,7 @@ reads one local file, so nothing is sent.
 
 import json
 import os
+import select
 import shutil
 import subprocess
 import sys
@@ -67,12 +68,17 @@ class Browser:
         self.send("Emulation.setFocusEmulationEnabled", enabled=True)
 
     def send(self, method, **parameters):
-        """Send one command and return its result. Events that arrive before it are of no use here."""
+        """Send one command and return its result, or fail after 20 seconds. Events that arrive before it are of no use here."""
         self.number += 1
         session = {"sessionId": self.session} if self.session else {}
         os.write(self.commands, json.dumps({"id": self.number, "method": method, "params": parameters, **session}).encode() + b"\0")
+        deadline = time.monotonic() + 20
         while True:
             while b"\0" not in self.received:
+                ready, _, _ = select.select([self.answers], [], [], max(0, deadline - time.monotonic()))
+                if not ready:
+                    self.process.kill()
+                    raise RuntimeError(f"the browser did not answer {method}")
                 chunk = os.read(self.answers, 1 << 20)
                 if not chunk:
                     raise RuntimeError("the browser ended")
@@ -169,8 +175,11 @@ class GraphPageTests(unittest.TestCase):
         ]))""")
 
     def test_the_whole_request_card_is_the_last_thing_on_the_page(self):
+        # Arrange
+        messages = [{"role": "system", "content": SYSTEM_MESSAGE}]
+
         # Act
-        self.open_graph([{"role": "system", "content": SYSTEM_MESSAGE}])
+        self.open_graph(messages)
 
         # Assert
         self.assertEqual(self.browser.run("[...document.querySelectorAll('h1, h2')].map((heading) => heading.textContent)"), [
@@ -229,8 +238,11 @@ class GraphPageTests(unittest.TestCase):
                 self.assertEqual(self.open_sections(), [name for name in SECTIONS if name != "Everything else"])
 
     def test_an_open_section_shows_name_kind_tokens_and_the_text_that_was_sent(self):
+        # Arrange
+        messages = [{"role": "system", "content": SYSTEM_MESSAGE}]
+
         # Act
-        self.open_graph([{"role": "system", "content": SYSTEM_MESSAGE}])
+        self.open_graph(messages)
 
         # Assert
         shown = self.shown_items()
