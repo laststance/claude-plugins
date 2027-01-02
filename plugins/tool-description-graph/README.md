@@ -64,7 +64,7 @@ The graph (HTML) and its data (JSON) land in `~/.claude/tool-description-graph/`
 
 - A capture sends one real request, `Reply with exactly: ok`, with your own login and model, so it counts toward your usage. `--from` sends nothing.
 - The raw log of a capture holds your `CLAUDE.md` and messages. It stays in a private temporary folder, and the script deletes it at the end. A run that was killed (`SIGKILL`) cannot, so the next run deletes the folder it left, unless that run reads the log with `--from`.
-- The two saved files hold the text of the whole request: the system prompt, `CLAUDE.md`, auto-memory, hook text, messages, tools, skills, agents and MCP server instructions. They also hold the names and versions of your plugins. The script sends them nowhere, and only your user can read them.
+- The two saved files hold the text of the whole request: the system prompt, `CLAUDE.md`, auto-memory, hook text, messages, tools, skills, agents, MCP server instructions, and the request settings with your account and device IDs. They also hold the names and versions of your plugins. The script sends them nowhere, and only your user can read them.
 - When a hook's text contains the opening line of one of Claude Code's lists, such as `# MCP Server Instructions`, the script reads what follows as that list.
 - The script runs `claude plugin list --json` to learn the plugin names. If that command fails, the graph shows all skills as one section and all agents as another.
 - Text that a plugin's hook adds counts under **Hook text**, but toward no plugin, because the request does not say which plugin it came from.

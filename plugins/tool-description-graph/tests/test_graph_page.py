@@ -56,8 +56,10 @@ class Browser:
                 os.dup2(pipe, number)
                 os.set_inheritable(number, True)  # `dup2` leaves a pipe that already has the number closed on exec
 
+        sandbox = ["--no-sandbox"] if os.getuid() == 0 else []  # Chrome does not start for root with one
         self.process = subprocess.Popen(
-            [BROWSER, "--headless=new", "--remote-debugging-pipe", "--no-first-run", "--no-default-browser-check", f"--user-data-dir={profile}"],
+            [BROWSER, *sandbox, "--headless=new", "--remote-debugging-pipe", "--no-first-run", "--no-default-browser-check",
+             "--disable-background-networking", "--disable-component-update", f"--user-data-dir={profile}"],
             preexec_fn=connect, close_fds=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         os.close(commands)
@@ -322,26 +324,39 @@ class GraphPageTests(unittest.TestCase):
             return hidden || box.right > 375 || box.left < 0;
         }).map((node) => node.outerHTML.slice(0, 200))"""), [])
 
-    def test_one_click_in_the_middle_of_a_long_text_closes_its_section_and_leaves_its_row_in_place(self):
-        for width in (1280, 375):
-            with self.subTest(width=width):
+    def test_a_text_of_one_line_keeps_its_spaces_on_the_screen(self):
+        # Arrange
+        self.open_graph([{"role": "user", "content": "a    b\tc"}, {"role": "user", "content": "    indented"}])
+
+        # Act
+        self.click_section("Everything else")
+
+        # Assert
+        shown = self.browser.run("document.querySelector('details[open]').innerText")
+        self.assertIn("a    b\tc", shown)
+        self.assertIn("    indented", shown)
+
+    def test_one_click_in_the_middle_of_a_long_text_closes_its_section_and_keeps_its_row_in_view(self):
+        # The row stays at the top of the window, unless the closed page is too short to scroll that far: 1280 by 800 shows all of it.
+        for width, height, lowest in ((1280, 300, 0), (375, 300, 0), (1280, 800, 772)):
+            with self.subTest(width=width, height=height):
                 # Arrange
                 long_text = "".join(f"Line {number} of a long description.\n" for number in range(1000))
-                self.open_graph([{"role": "user", "content": "Hi"}], [{"name": "Edit", "description": long_text, "input_schema": {}}], width=width)
-                self.click_section("System prompt")
+                tools = [{"name": "Edit", "description": long_text, "input_schema": {}}]
+                self.open_graph([{"role": "user", "content": "Hi"}], tools, width=width, height=height)
                 self.click_section("Tool definitions")
-                row = "document.querySelector('details[open]:has(tbody tr:nth-child(2)) > summary')"
                 self.browser.run("scrollTo(0, 9000)")
+                row = "document.querySelector('summary')"
                 self.assertEqual(self.browser.run(f"[scrollY, {row}.querySelector('.name').textContent, {row}.getBoundingClientRect().top]"), [9000, "Tool definitions", 0])
 
                 # Act
                 self.browser.click(width / 2, 10)
 
                 # Assert
-                self.assertEqual(self.open_sections(), ["System prompt"])
-                top = self.browser.run("[...document.querySelectorAll('summary')].find((row) => row.innerText.startsWith('Tool definitions')).getBoundingClientRect().top")
+                self.assertEqual(self.open_sections(), [])
+                top = self.browser.run(f"{row}.getBoundingClientRect().top")
                 self.assertGreaterEqual(top, 0)
-                self.assertLess(top, 800 - 28)
+                self.assertLessEqual(top, lowest)
 
 
 if __name__ == "__main__":

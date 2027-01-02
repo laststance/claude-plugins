@@ -12,7 +12,7 @@ argument-hint: "[--from <log>.request.txt] [--model <model>]"
 <essential_principles>
 - **Run it in the folder the user asks about.** MCP servers, plugins and permissions differ per project, and so do the tools.
 - **A capture is one real request.** It sends `Reply with exactly: ok` with the user's own login and model, so it counts toward their usage. `--from` sends nothing.
-- **Never paste a raw agent-proxy log, the graph or the JSON file.** Each holds the text of the whole request: the system prompt, CLAUDE.md, auto-memory, hook text, messages, tools, skills, agents and MCP server instructions, the user's own included.
+- **Never paste a raw agent-proxy log, the graph or the JSON file.** Each holds the text of the whole request: the system prompt, CLAUDE.md, auto-memory, hook text, messages, tools, skills, agents, MCP server instructions, the user's own included, and the request settings with the account and device IDs.
 </essential_principles>
 
 ## 1. Capture
@@ -42,7 +42,7 @@ Tell the user, in their language:
 
 - the tokens of the whole request and of every section the script printed, largest first,
 - the share of the tool definitions in the request,
-- the largest sources and tools,
+- the largest tools, and the largest MCP servers: add up the `bytes` of the JSON file's `tools` by `source` and divide by `bytesPerToken`,
 - the largest plugins,
 - the path of the graph.
 

@@ -55,7 +55,8 @@
   thead th:nth-child(3) { width: 130px; }
   th:nth-child(3), td:nth-child(3) { padding-right: 0; text-align: right; font-variant-numeric: tabular-nums; }
   tbody { border-top: 1px solid var(--axis); }
-  tbody th { font-weight: 600; }
+  /* pre-wrap: a text of one line can stand here alone, and keeps the spaces inside it. */
+  tbody th { font-weight: 600; white-space: pre-wrap; }
   .sent { padding: 0 0 18px; }
   .label { margin-bottom: 4px; color: var(--text-2); font-size: 12px; }
   pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; font: 13px/1.6 ui-monospace, Menlo, monospace; }
@@ -139,7 +140,7 @@
     const rows = element("tbody");
     rows.append(head);
     // Most tool names are sent with nothing beside them: a second row would only repeat the name.
-    if (!item.json && item.text.trim() === item.name) return rows;
+    if (!item.json && item.text.trimEnd() === item.name) return rows;
 
     const sent = element("td", "sent");
     sent.colSpan = 3;
@@ -201,6 +202,7 @@
     row.addEventListener("click", (event) => {
       if (!fold.open) return;
       // The browser would close the section and leave its row far above the window. Close it here and scroll the row back in one step.
+      // A closed page too short to scroll that far shows the row lower.
       event.preventDefault();
       const top = row.getBoundingClientRect().top;
       fold.open = false;

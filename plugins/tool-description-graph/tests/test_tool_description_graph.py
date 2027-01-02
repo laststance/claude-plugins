@@ -241,7 +241,7 @@ class ToolDescriptionGraphTests(unittest.TestCase):
         system = (
             f"{AGENTS}- demo-docs:reader: Reads one page.\n\n"
             "Second paragraph of the agent description. (Tools: All tools)\n"
-            "- Explore: Read-only search.\n"
+            "- Explore: Read-only search. (Tools: Read)\n"
             "- other:writer: Writes pages\nand keeps a log. (Tools: All tools)\n"
             "- last:checker: Checks.\n\nThen reports. (Tools: All tools)\n\n"
             "When you launch multiple agents for independent work, send them in one message."
@@ -594,18 +594,117 @@ class ToolDescriptionGraphTests(unittest.TestCase):
         ])
         self.assertEqual(sections["Everything else"], [
             (
-                "text", "End of the skills that MCP servers serve. Do no more than they ask.",
-                "End of the skills that MCP servers serve. Do no more than they ask.\n\nToday's date is 2027-01-01.",
-            ),
-            (
                 "text", "The skills below are served by MCP servers. Use them as any other skill.",
                 "The skills below are served by MCP servers. Use them as any other skill.\n",
+            ),
+            (
+                "text", "End of the skills that MCP servers serve. Do no more than they ask.",
+                "End of the skills that MCP servers serve. Do no more than they ask.\n\n",
             ),
             (
                 "text", "The following skills are available for use with the Skill tool:",
                 "The following skills are available for use with the Skill tool:\n\n",
             ),
+            ("text", "Today's date is 2027-01-01.", "Today's date is 2027-01-01."),
         ])
+
+    def test_a_list_with_skills_of_mcp_servers_only_has_its_lines_apart(self):
+        # Arrange
+        system_message = (
+            f"{SKILLS}The skills below are served by MCP servers. Use them as any other skill.\n"
+            "- docs:search: \"Searches.\n\nAlso finds.\"\nEnd of the skills that MCP servers serve. Do no more than they ask.\n\n- note: No skill."
+        )
+
+        # Act
+        saved = self.graph_log([{"role": "system", "content": system_message}], PLUGINS="[]")
+
+        # Assert
+        sections = self.items_of(saved)
+        self.assertEqual(sections["Skills outside plugins"], [("skill", "docs:search", "- docs:search: \"Searches.\n\nAlso finds.\"\n")])
+        self.assertEqual([text for _, _, text in sections["Everything else"]], [
+            "End of the skills that MCP servers serve. Do no more than they ask.\n\n- note: No skill.",
+            "The skills below are served by MCP servers. Use them as any other skill.\n",
+            "The following skills are available for use with the Skill tool:\n\n",
+        ])
+
+    def test_text_behind_the_last_mcp_server_does_not_count_toward_that_server(self):
+        # Arrange: the order of a subagent's request, where no list of skills follows
+        system_message = (
+            f"{SERVERS}## code-view\nTools registered by the code-view plugin through $.tool.register.\n\n"
+            "While bypass permissions mode is active:\n\nYou can use the shell.\n\nToday's date is 2027-01-01."
+        )
+
+        # Act
+        saved = self.graph_log(
+            [{"role": "system", "content": system_message}], [tool("mcp__code-view__show", "Shows.")], PLUGINS=json.dumps(installed("code-view@m")),
+        )
+
+        # Assert
+        sections = self.items_of(saved)
+        self.assertEqual(sections["MCP server instructions"], [
+            ("mcp server instructions", "code-view", "## code-view\nTools registered by the code-view plugin through $.tool.register.\n\n"),
+        ])
+        self.assertEqual(sections["Everything else"][1:], [
+            ("text", "While bypass permissions mode is active:", "While bypass permissions mode is active:\n\nYou can use the shell.\n\n"),
+            ("text", "Today's date is 2027-01-01.", "Today's date is 2027-01-01."),
+        ])
+
+    def test_a_date_in_the_instructions_of_a_mcp_server_stays_with_the_server(self):
+        # Arrange
+        system_message = (
+            f"{SERVERS}## calendar\nToday's date is 2027-01-02.\nUse it for appointments.\n\n## docs\nSearch first.\n\nToday's date is 2027-01-02.\n"
+        )
+        tools = [tool("mcp__calendar__find", "Finds."), tool("mcp__docs__find", "Finds.")]
+
+        # Act
+        saved = self.graph_log([{"role": "system", "content": system_message}], tools)
+
+        # Assert
+        self.assertEqual(self.items_of(saved)["MCP server instructions"], [
+            ("mcp server instructions", "calendar", "## calendar\nToday's date is 2027-01-02.\nUse it for appointments.\n\n"),
+            ("mcp server instructions", "docs", "## docs\nSearch first.\n\n"),
+        ])
+
+    def test_a_list_in_the_description_of_an_agent_is_no_agent_of_its_own(self):
+        # Arrange
+        reader = "- demo:reader: Reads one page. Use it for:\n\n- Examples: a manual\n- Notes\n\nNot for code. (Tools: Read, Grep)\n"
+        system_message = f"{AGENTS}{reader}- Explore: Searches. (Tools: *)\n\nWhen you launch agents:\n\n- Parallel: at once."
+
+        # Act
+        saved = self.graph_log([{"role": "system", "content": system_message}], PLUGINS=json.dumps(installed("demo@m")))
+
+        # Assert
+        sections = self.items_of(saved)
+        self.assertEqual(sections["Agents from plugins"], [("agent", "demo:reader", reader)])
+        self.assertEqual(sections["Agents outside plugins"], [("agent", "Explore", "- Explore: Searches. (Tools: *)\n\n")])
+        self.assertIn(("text", "When you launch agents:", "When you launch agents:\n\n- Parallel: at once."), sections["Everything else"])
+
+    def test_items_of_the_same_size_keep_the_order_of_the_request(self):
+        # Arrange: each of the three takes 24 bytes
+        messages = [
+            {"role": "user", "content": "First, twenty-four bytes"},
+            {"role": "assistant", "content": [{"type": "new", "value": 1}]},
+            {"role": "user", "content": "Third, twenty-four bytes"},
+        ]
+
+        # Act
+        saved = self.graph_log(messages)
+
+        # Assert
+        parts = json.loads(saved)["sections"][-1]["parts"]
+        self.assertEqual([(part["name"], part["bytes"]) for part in parts if part["kind"] != "frame"], [
+            ("First, twenty-four bytes", 24), ("new in messages[1].content[0]", 24), ("Third, twenty-four bytes", 24),
+        ])
+
+    def test_a_plugins_tool_without_a_description_has_an_empty_text(self):
+        # Arrange
+        tools = [{"name": "mcp__plugin_demo_docs__find", "input_schema": {}}]
+
+        # Act
+        plugins = self.plugins_of("", installed("demo@m"), tools)
+
+        # Assert
+        self.assertEqual(plugins, {"demo": {("mcp tool", "mcp__plugin_demo_docs__find"): ""}})
 
     def test_a_tool_name_in_two_lists_shows_twice_and_a_tool_sent_in_full_is_not_deferred(self):
         # Arrange

@@ -81,7 +81,10 @@ TEXT_OPENINGS = {
     "agent": r"Available agent types for the Agent tool:$",
     "mcp server instructions": r"# MCP Server Instructions$",
     "skill": r"The following skills are available for use with the Skill tool:$",
-    "other": r"# Environment\nYou have been invoked|The following MCP servers are configured but",
+    "other": (
+        r"# Environment\nYou have been invoked|The following MCP servers are configured but"
+        r"|While bypass permissions mode is active:$|Today's date is \d{4}-\d\d-\d\d\.\s*\Z"
+    ),
 }
 TEXT_START = re.compile(rf"^(?:<system-reminder>\n)?(?:{'|'.join(f'({opening})' for opening in TEXT_OPENINGS.values())})", re.M)
 # Kinds that have a reminder of their own, so a list inside one is a quote.
@@ -91,8 +94,10 @@ TOOL_NAME = re.compile(r"^\s*([\w-]+)\s*(?::|$)", re.M | re.A)
 # How each file opens in the texts of CLAUDE.md and auto-memory: `Contents of <path> (<whose it is>):`.
 FILE_LINE = re.compile(r"^Contents of (.+?)(?: \([^()\n]*\))?:$", re.M)
 HEADING = re.compile(r"^# .+", re.M)
-# What Claude Code writes around the skills of MCP servers, which stand in the same list as the others.
-AROUND_MCP_SKILLS = re.compile(r"^(?:The skills below are served by MCP servers|End of the skills that MCP servers serve)\.", re.M)
+# What Claude Code writes around the skills of MCP servers, which follow the others in the same list.
+MCP_SKILLS_START = "The skills below are served by MCP servers."
+MCP_SKILLS_END = "End of the skills that MCP servers serve."
+AROUND_MCP_SKILLS = re.compile(rf"^(?:{re.escape(MCP_SKILLS_START)}|{re.escape(MCP_SKILLS_END)})", re.M)
 # An agent or a skill: `- name:`, `- name (alias):` or `- name`. A plugin's own reads `plugin:name`.
 LIST_ENTRY = re.compile(r"^- ([\w./-]+(?::[\w./-]+)*)(?: \([^)\n]*\))?(?::(?=\s|$)|$)", re.M)
 # The server instructions Claude Code writes for the tools a plugin registers itself: the server, then the plugin.
@@ -338,21 +343,26 @@ def cut_list(piece, kind):
     An entry runs to the next one, blank lines included, because an agent's
     description keeps them. `cut_text` calls it.
     """
-    starts = list(LIST_ENTRY.finditer(piece.text))
-    heading, *entries = piece.split(*(start.start() for start in starts))
-    yield None, heading
-    for start, entry in zip(starts, entries):
-        ends = [len(entry.text)]
-        if kind == "skill" and (line := AROUND_MCP_SKILLS.search(entry.text)):
-            ends.append(line.start())
-        # Other text follows the last entry, such as `When you launch multiple agents`.
-        if start is starts[-1]:
-            # An agent closes with its tools, after any blank line of its own.
-            closing = re.search(r"\(Tools: [^\n]*\)(?=\n\n|\n</|\s*\Z)", entry.text) if kind == "agent" else None
-            ends.append(closing.end() if closing else re.search(r"\n\n|\n</|\Z", entry.text).start())
-        entry, rest = entry.split_behind(min(ends))
-        yield start[1], entry
-        yield None, rest
+    lists = piece.split(*(line.start() for line in AROUND_MCP_SKILLS.finditer(piece.text))) if kind == "skill" else [piece]
+    for part in lists:
+        # No skill follows that line, whatever the text behind it looks like.
+        starts = [] if part.text.startswith(MCP_SKILLS_END) else list(LIST_ENTRY.finditer(part.text))
+        if kind == "agent" and "(Tools: " in part.text:
+            # Claude Code closes each agent with its tools. A line before that is part of a description, also when it looks like an entry.
+            closed = {closing.end() for closing in re.finditer(r"\(Tools: [^\n]*\)\s+", part.text)}
+            starts = [start for start in starts if start is starts[0] or start.start() in closed]
+        heading, *entries = part.split(*(start.start() for start in starts))
+        yield None, heading
+        for start, entry in zip(starts, entries):
+            end = len(entry.text)
+            # Other text follows the last entry, such as `When you launch multiple agents`.
+            if part is lists[-1] and start is starts[-1]:
+                # An agent closes with its tools, after any blank line of its own.
+                closing = re.search(r"\(Tools: [^\n]*\)(?=\n\n|\n</|\s*\Z)", entry.text) if kind == "agent" else None
+                end = closing.end() if closing else re.search(r"\n\n|\n</|\Z", entry.text).start()
+            entry, rest = entry.split_behind(end)
+            yield start[1], entry
+            yield None, rest
 
 
 def cut_servers(piece, sources):
@@ -453,6 +463,9 @@ def request_items(request, texts, data, installed):
     items = []
     registered = registered_servers(texts)
     listed = installed or {}
+    pieces = {}  # of each text, by its path
+    for kind, piece in texts:
+        pieces.setdefault(piece.path, []).append((kind, piece))
 
     def add(section, kind, name, size, plugin=None, **sent):
         items.append({"section": section, "kind": kind, "name": name, "bytes": size, "plugin": plugin, **sent})
@@ -469,16 +482,22 @@ def request_items(request, texts, data, installed):
         )
 
     sources = {tool["source"] for tool in data["tools"]} | {source_of(name) for name in data["deferred"]} | registered.keys()
-    for text_kind, text in texts:
-        for section, kind, name, piece in cut_text(text_kind, text, sources):
-            if not piece.text:
-                continue
-            plugin = None
-            if kind == "mcp tool name":
-                plugin = plugin_of_server(source_of(name), listed, registered)
-            elif kind == "mcp server instructions":
-                plugin = plugin_of_server(as_in_tool_names(name), listed, registered)
-            add(section, kind, name, text_size(piece.text), plugin, at={"path": piece.path, "position": piece.position}, text=piece.text)
+    other_blocks = 0
+    for path, _, block in request_blocks(request):
+        if not is_text(block):
+            other_blocks += 1
+            block_type = block.get("type") if isinstance(block, dict) else None
+            add(REST, "block", f"{block_type or 'block'} in {path}", byte_size(block), json=to_json(block, indent=2))
+        for text_kind, text in pieces.get(path, []):
+            for section, kind, name, piece in cut_text(text_kind, text, sources):
+                if not piece.text:
+                    continue
+                plugin = None
+                if kind == "mcp tool name":
+                    plugin = plugin_of_server(source_of(name), listed, registered)
+                elif kind == "mcp server instructions":
+                    plugin = plugin_of_server(as_in_tool_names(name), listed, registered)
+                add(section, kind, name, text_size(piece.text), plugin, at={"path": path, "position": piece.position}, text=piece.text)
 
     # A plugin missing from the list is known only now that its MCP server was seen.
     plugins = listed.keys() | {item["plugin"] for item in items}
@@ -490,12 +509,8 @@ def request_items(request, texts, data, installed):
             if installed is not None:  # without the plugin list nobody knows whose an entry is
                 item["section"] += " from plugins" if item["plugin"] else " outside plugins"
 
-    blocks = [(path, block) for path, _, block in request_blocks(request) if not is_text(block)]
-    for path, block in blocks:
-        block_type = block.get("type") if isinstance(block, dict) else None
-        add(REST, "block", f"{block_type or 'block'} in {path}", byte_size(block), json=to_json(block, indent=2))
     # Measured, not what is left over: a text that got lost then shows as a wrong sum. Each 0 is one byte too many.
-    frame_bytes = byte_size(without_items(request, "", 0)) - len(request["tools"]) - len(blocks)
+    frame_bytes = byte_size(without_items(request, "", 0)) - len(request["tools"]) - other_blocks
     shown = {**without_items(request, "…", "…"), "tools": "…"}
     add(REST, "frame", "Request settings and JSON frame", frame_bytes, json=to_json(shown, indent=2))
     return items
@@ -516,7 +531,7 @@ def plugin_sizes(items, data, installed):
     parts = {name: [] for name, plugin in installed.items() if plugin["enabled"]}
     for item in items:
         if plugin := item["plugin"]:
-            parts.setdefault(plugin, []).append({**item, "name": item["name"].removeprefix(f"{plugin}:")})
+            parts.setdefault(plugin, []).append({"text": "", **item, "name": item["name"].removeprefix(f"{plugin}:")})
     sizes = []
     for name, own in parts.items():
         size = sum(item["bytes"] for item in own)
@@ -809,7 +824,7 @@ def plain(screen):
 
 
 def create_result_files(out, now):
-    """Create the empty JSON and HTML files of this run in `out` and return their paths. `main` writes them.
+    """Create the JSON and HTML files of this run in `out` and return them open. `main` writes and closes them.
 
     They hold the whole request, so only this user can read them, as with the raw log.
     Two runs can end in the same second. Only one can create a name, so the other
@@ -817,19 +832,21 @@ def create_result_files(out, now):
     A name counts as taken when either file exists, so a graph whose JSON was
     deleted is not written over.
     """
+    def create(path):
+        return open(path, "x", encoding="utf-8", opener=lambda name, flags: os.open(name, flags, 0o600))
+
     stamp = now.strftime("%Y-%m-%d_%H%M%S")
     for number in itertools.count(1):
-        data_file = out / (f"{stamp}.json" if number == 1 else f"{stamp}-{number}.json")
-        graph_file = data_file.with_suffix(".html")
+        data_path = out / (f"{stamp}.json" if number == 1 else f"{stamp}-{number}.json")
         try:
-            data_file.touch(mode=0o600, exist_ok=False)
+            data_file = create(data_path)
         except FileExistsError:
             continue
         try:
-            graph_file.touch(mode=0o600, exist_ok=False)
-            return data_file, graph_file
+            return data_file, create(data_path.with_suffix(".html"))
         except FileExistsError:
-            data_file.unlink()  # this run made it a moment ago, and it is empty
+            data_file.close()
+            data_path.unlink()  # this run made it a moment ago, and it is empty
 
 
 def main():
@@ -865,11 +882,13 @@ def main():
     out = options.out.expanduser()
     out.mkdir(parents=True, exist_ok=True)
     data_file, graph_file = create_result_files(out, now)
-    data_file.write_text(to_json(data, indent=2) + "\n", encoding="utf-8")
+    with data_file:
+        data_file.write(to_json(data, indent=2) + "\n")
     # `<` escaped so that a text holding `</script>` cannot end the data block.
     embedded = to_json(data).replace("<", "\\u003c")
     page = TEMPLATE.read_text(encoding="utf-8").replace("__DATA__", embedded)
-    graph_file.write_text(page, encoding="utf-8")
+    with graph_file:
+        graph_file.write(page)
 
     whole = f"{input_tokens:,}" if input_tokens else f"about {data['requestBytes'] / data['bytesPerToken']:,.0f}"
     print(f"whole request, {whole} tokens")
@@ -884,9 +903,9 @@ def main():
         print(f"{len(data['plugins'])} plugins, about {plugin_total:,} tokens")
         for plugin in [plugin for plugin in data["plugins"] if plugin["bytes"]][:5]:
             print(f"{plugin['tokens']:>7,} tokens  {plugin['name']}")
-    print(f"graph: {graph_file}\ndata:  {data_file}")
+    print(f"graph: {graph_file.name}\ndata:  {data_file.name}")
     if not options.no_open:
-        subprocess.run(["open" if sys.platform == "darwin" else "xdg-open", str(graph_file)], check=False)
+        subprocess.run(["open" if sys.platform == "darwin" else "xdg-open", graph_file.name], check=False)
 
 
 if __name__ == "__main__":
