@@ -105,9 +105,9 @@ Claude's thinking appears above the answer it led to.
 
 ### [tool-description-graph](plugins/tool-description-graph)
 
-`/tool-description-graph` captures one request, then opens the graph in your browser.
+`/tool-description-graph` captures one request, then opens the graph in your browser. The request shown here is made up.
 
-![/tool-description-graph captures a request, then the graph in Safari ranks sources, plugins and tools by tokens](plugins/tool-description-graph/docs/tool-description-graph.gif)
+![/tool-description-graph captures a request, then the graph shows four numbers and the Whole request card; a click on Tool definitions opens it, a link leads to the Bash tool, and its name stays at the top while its text scrolls by](plugins/tool-description-graph/docs/tool-description-graph.gif)
 
 ## Install
 
