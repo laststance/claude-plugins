@@ -2,6 +2,7 @@ import { describe, expect, mock, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 
 import type { ChangesView, Scope } from '../types'
+import { adoptDiff } from '../hooks/changes/adoptDiff'
 import { getDiffStatus, getReading } from '../hooks/changes/diffState'
 import { getPullRequest, openPullRequest } from '../hooks/changes/git/pullRequest'
 import { readUnmodified } from '../hooks/changes/git/readUnmodified'
@@ -10,7 +11,7 @@ import { setChangesShown } from '../hooks/changes/git/setChangesShown'
 import { findUnsearched, locateContexts } from '../hooks/changes/locateContexts'
 import { openLines } from '../hooks/changes/openLines'
 import { rowsOf } from '../hooks/changes/rowsOf'
-import type { ChangedFile } from '../hooks/changes/types'
+import type { ChangedFile, Sides } from '../hooks/changes/types'
 import { changeView, getView } from '../hooks/changes/viewState'
 import { changed, changesWorld, diffOf, mountChanges } from './changesWorld'
 import { recorded, standIn } from './fixtures/standIn'
@@ -28,6 +29,8 @@ type SmallRepository = {
   changed: { staged: string; unstaged: string }
   /** How many lines of it are new. */
   added: number
+  /** Whether the folder is no repository. */
+  isGone: boolean
   /** When set, `git diff` fails with it. */
   error: string | null
   /** When set, the list waits for it. */
@@ -38,12 +41,13 @@ type SmallRepository = {
 
 /** Makes a repository for one test. Each has a folder of its own, since the mod remembers what it read of the last one. */
 function smallRepository(top: string): SmallRepository {
-  return { top, branch: 'main', changed: { staged: 'staged.ts', unstaged: 'unstaged.ts' }, added: 1, error: null, hold: null, pullRequest: { exitCode: 1 } }
+  return { top, branch: 'main', changed: { staged: 'staged.ts', unstaged: 'unstaged.ts' }, added: 1, isGone: false, error: null, hold: null, pullRequest: { exitCode: 1 } }
 }
 
 /** Answers as Git, `gh` and `open` would. */
 async function answer(repository: SmallRepository, argv: readonly string[]): Promise<Ran> {
   if (argv[0] === 'gh') return repository.pullRequest
+  if (repository.isGone) return { exitCode: 128, stderr: 'fatal: not a git repository (or any of the parent directories): .git\n' }
   if (argv.includes('--show-toplevel')) return { stdout: `${repository.top}\n` }
   if (argv.includes('symbolic-ref')) return { stdout: `${repository.branch}\n` }
   const path = repository.changed[argv.includes('--cached') ? 'staged' : 'unstaged']
@@ -64,6 +68,13 @@ function shown(): string {
   if (status.kind !== 'ready') return status.kind
   const files = status.diff.files.map(file => `${file.path} ${file.body.kind}`).join(', ')
   return `${status.diff.scope}: ${files}${status.isRefreshing ? ', refreshing' : ''}${status.error === null ? '' : `, error: ${status.error}`}`
+}
+
+/** What the diff that shows compares. */
+function sidesNow(): Sides {
+  const status = getDiffStatus()
+  if (status.kind !== 'ready' || status.diff.sides === null) throw new Error('nothing is compared')
+  return status.diff.sides
 }
 
 /** Opens Changes on a repository, with the clock where the reading has not started yet. */
@@ -616,6 +627,57 @@ describe('when Changes reads', () => {
   })
 })
 
+describe('a panel that another plugin\'s pane covered', () => {
+  const edit = async ($: Engine, clock: { advance: (ms: number) => Promise<void> }) => {
+    await $.tool.call({ tool: 'Bash', command: 'make' } as never)
+    await clock.advance(1_000)
+  }
+
+  test('a look too short for a reading leaves it due, and changes the panel again so that the next look draws it', async ($, on) => {
+    // Arrange: a reading is due, and the panel shows for a moment
+    const { clock, panel, lists, seat } = await openPanel($, on)
+    seat.isCovered = true
+    await edit($, clock)
+    seat.isCovered = false
+    await panel.redraw()
+    const changesBefore = seat.changes
+
+    // Act
+    seat.isCovered = true
+    await clock.advance(1_000)
+    const changesSince = seat.changes - changesBefore
+    const listsThen = lists()
+    seat.isCovered = false
+    await panel.redraw()
+    await clock.advance(300)
+
+    // Assert
+    expect([changesSince, listsThen, lists()]).toEqual([1, 1, 2])
+  })
+
+  test('a folder that became a repository under the cover shows its changes', async ($, on) => {
+    // Arrange
+    const { clock, panel, repository, seat } = await openPanel($, on)
+    repository.isGone = true
+    await edit($, clock)
+    await panel.redraw()
+    const before = (await panel.findAll({ type: 'Text' })).map(({ text }) => text)
+    seat.isCovered = true
+    repository.isGone = false
+    await edit($, clock)
+
+    // Act
+    seat.isCovered = false
+    await panel.redraw()
+    await clock.advance(300)
+    await panel.redraw()
+
+    // Assert
+    expect(before).toContain('Not a Git repository')
+    expect((await panel.findAll({ type: 'Text' })).map(({ text }) => text)).not.toContain('Not a Git repository')
+  })
+})
+
 describe('the commit that shows', () => {
   /** A repository whose commits each change a file named after them; `commits` is its branch, newest first. */
   function committed(top: string) {
@@ -841,8 +903,8 @@ describe('opening unmodified lines', () => {
     const { $ } = await openWith('/gap', 'unstaged', () => text)
 
     // Act
-    const above = await readUnmodified($, file, { from: 1, to: 2 })
-    const below = await readUnmodified($, file, { from: 20, to: 21 })
+    const above = await readUnmodified($, sidesNow(), file, { from: 1, to: 2 })
+    const below = await readUnmodified($, sidesNow(), file, { from: 20, to: 21 })
 
     // Assert
     expect(above).toEqual({ old: 1, new: 1, lines: ['line 1', 'line 2'] })
@@ -854,7 +916,7 @@ describe('opening unmodified lines', () => {
     const { $ } = await openWith('/gap-staged', 'staged', () => 'edited since\n', text)
 
     // Act
-    const lines = await readUnmodified($, file, { from: 1, to: 1 })
+    const lines = await readUnmodified($, sidesNow(), file, { from: 1, to: 1 })
 
     // Assert
     expect(lines).toEqual({ old: 1, new: 1, lines: ['line 1'] })
@@ -872,7 +934,7 @@ describe('opening unmodified lines', () => {
     if (notes === undefined) throw new Error('not in the diff')
 
     // Act
-    const lines = await readUnmodified($, notes, { from: 1, to: 2 })
+    const lines = await readUnmodified($, sidesNow(), notes, { from: 1, to: 2 })
 
     // Assert
     expect([notes.path, lines]).toEqual(['1:notes.txt', { old: 1, new: 1, lines: ['1', '2'] }])
@@ -890,7 +952,28 @@ describe('opening unmodified lines', () => {
     if (app === undefined) throw new Error('not in the diff')
 
     // Act
-    const lines = await readUnmodified($, app, { from: 1, to: 3 })
+    const lines = await readUnmodified($, sidesNow(), app, { from: 1, to: 3 })
+
+    // Assert
+    expect(lines).toEqual({ old: 1, new: 1, lines: ['function main() {', '1', '2'] })
+  })
+
+  test('they come from the commit the file was read in, also when another entry shows by then', async () => {
+    // Arrange: on disk the file has one other line
+    const { $, advance } = standIn(recorded('commits'))
+    await setChangesShown($, false)
+    await changeView($, view => ({ ...view, scope: 'commit', commit: '5e74178581eaf737720c6c4b6ce0aabe1bf178ee' }))
+    await setChangesShown($, true)
+    await advance(300)
+    const ofCommit = getDiffStatus()
+    if (ofCommit.kind !== 'ready' || ofCommit.diff.sides === null) throw new Error('not read')
+    const { files, sides } = ofCommit.diff
+    const app = files.find(({ path }) => path === 'src/app.ts')
+    if (app === undefined) throw new Error('not in the diff')
+
+    // Act
+    await adoptDiff($, { kind: 'ready', diff: diffOf([]), isRefreshing: false, error: null })
+    const lines = await readUnmodified($, sides, app, { from: 1, to: 3 })
 
     // Assert
     expect(lines).toEqual({ old: 1, new: 1, lines: ['function main() {', '1', '2'] })
@@ -906,7 +989,7 @@ describe('opening unmodified lines', () => {
       const { $, advance, lists } = await openWith(top, 'unstaged', () => changed)
 
       // Act
-      const lines = await readUnmodified($, file, { from: 1, to: 2 })
+      const lines = await readUnmodified($, sidesNow(), file, { from: 1, to: 2 })
       await advance(300)
 
       // Assert
@@ -950,7 +1033,7 @@ describe('a press on a bar whose lines cannot be had', () => {
       git,
       lists: () => commands.filter(command => command.includes('--raw')).length,
       /** Looks for the lines of enclosing functions, as a drawing of the rows does. */
-      draw: async () => locateContexts($, findUnsearched(await rows(), (await reading()).memories)),
+      draw: async () => locateContexts($, sidesNow(), findUnsearched(await rows(), (await reading()).memories)),
       /** Presses the bar under the last changed line. */
       press: async () => {
         const bar = (await rows()).findLast(row => row.kind === 'bar')

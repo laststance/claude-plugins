@@ -11,19 +11,22 @@ import { visibleName } from './visibleName'
  * @param diff - What Git told; `null` before the first reading.
  * @param changedNow - The files that changed in the last seconds, or `null`.
  * @param isWide - Whether the icons have a row of their own.
+ * @param unreadCommit - What stands for the name of a commit that could not be read; `null` when it was.
  */
-export function scopeInput(scope: Scope, diff: Diff | null, changedNow: readonly string[] | null, isWide: boolean): ScopeInput {
+export function scopeInput(scope: Scope, diff: Diff | null, changedNow: readonly string[] | null, isWide: boolean, unreadCommit: string | null = null): ScopeInput {
   const now = new Set(changedNow)
   // The diff of another entry shows until the new one is there, and it has no base
   const isBaseKnown = diff !== null && scope === 'branch' && (diff.scope === 'branch' || diff.isBaseMissing)
-  const commit = scope === 'commit' ? (diff?.commit ?? null) : null
+  const commit = scope === 'commit' ? (diff?.commit?.name ?? unreadCommit) : null
   const sum = (side: 'added' | 'removed') => diff?.files.reduce((total, file) => total + file[side], 0) ?? 0
   return {
     label: SCOPE_NAMES[scope],
     counts: diff === null ? null : { added: sum('added'), removed: sum('removed') },
     branches: isBaseKnown
       ? { branch: visibleName(diff.branch), base: visibleName(diff.base ?? 'No base') }
-      : commit && { branch: null, base: visibleName(commit.name) },
+      : commit === null
+        ? null
+        : { branch: null, base: visibleName(commit) },
     files: diff === null || isWide ? { before: '', name: '', after: '' } : wordsBesideTree(diff, diff.files.filter(file => now.has(file.path))),
     isWide,
   }

@@ -6,6 +6,7 @@ import { clampTop } from './clampTop'
 import { getReading } from './diffState'
 import { getLists } from './folderState'
 import { partsOf } from './layout/layoutWidth'
+import { SCOPES } from './layout/scopeNames'
 import { getPlace } from './placeState'
 import type { Place } from './placeState'
 import { rowsOf } from './rowsOf'
@@ -30,9 +31,10 @@ export async function scrollChanges($: EngineInterface, { by, pointer }: { by: n
     // The kept row can be past the end, when the list became shorter since
     const move = (top: number, rows: number, height: number) => clampTop(clampTop(top, rows, height) + rowsBy, rows, height)
     if (part === 'menu') {
-      const { bases } = getLists()
-      // The words in the place of the branches do not scroll
-      return { ...view, menuTop: move(view.menuTop, bases === null || 'reason' in bases ? 0 : bases.length, place.menu?.rows ?? 0) }
+      const { bases, commits } = getLists()
+      const list = view.menu === 'scope' ? SCOPES : view.menu === 'commit' ? commits : bases
+      // The words in the place of a list do not scroll
+      return { ...view, menuTop: move(view.menuTop, list === null || 'reason' in list ? 0 : list.length, place.menu?.rows ?? 0) }
     }
     if (part === 'tree') return { ...view, treeTop: move(view.treeTop, treeOf(view).length, place.treeRows) }
     const rows = rowsOf(view, getReading(view)).length

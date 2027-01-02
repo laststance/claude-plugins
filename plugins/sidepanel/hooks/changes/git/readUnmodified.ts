@@ -1,7 +1,6 @@
 import type { EngineInterface } from 'claude-code'
 
-import { getDiffStatus } from '../diffState'
-import type { ChangedFile, Hunk, UnmodifiedLines } from '../types'
+import type { ChangedFile, Hunk, Sides, UnmodifiedLines } from '../types'
 import { cleanLine } from './cleanLine'
 import { findTop } from './findTop'
 import { fileArguments } from './gitArguments'
@@ -19,13 +18,14 @@ const running = new Map<ChangedFile, Promise<string[] | null>>()
  * when Git was read again, and to find the line of an enclosing function.
  *
  * @param $ - The engine interface.
+ * @param sides - What the diff of the file compares. Another one can show by the time the file is read.
  * @param file - The file, as it stands in the diff.
  * @param range - The first and the last line to read, by their numbers in the new file.
  * @returns The lines; `null` when the file changed since the last reading, which then runs again.
  * @throws When the lines cannot be had: from a file of more than 4 MiB, and from one that Git changes on its way to the disk,
  * as Git LFS, `ident` and `working-tree-encoding` have it do. The caller tells it after a press only.
  */
-export async function readUnmodified($: EngineInterface, file: ChangedFile, range: { from: number; to: number }): Promise<UnmodifiedLines | null> {
+export async function readUnmodified($: EngineInterface, sides: Sides, file: ChangedFile, range: { from: number; to: number }): Promise<UnmodifiedLines | null> {
   const hunks = file.body.kind === 'hunks' ? file.body.hunks : []
   // After a hunk come unchanged lines, so its last line stands on both sides and tells how far they are apart
   const before = hunks
@@ -35,7 +35,7 @@ export async function readUnmodified($: EngineInterface, file: ChangedFile, rang
   const distance = (before?.old ?? 0) - (before?.new ?? 0)
   let reading = running.get(file)
   if (reading === undefined) {
-    reading = readFile($, file, hunks).finally(() => running.delete(file))
+    reading = readFile($, sides, file, hunks).finally(() => running.delete(file))
     running.set(file, reading)
   }
   const lines = await reading
@@ -43,10 +43,10 @@ export async function readUnmodified($: EngineInterface, file: ChangedFile, rang
 }
 
 /** Reads the new side of a file whole; `null` when it is not the file the diff shows, and then Git is read again. */
-async function readFile($: EngineInterface, file: ChangedFile, hunks: readonly Hunk[]): Promise<string[] | null> {
+async function readFile($: EngineInterface, sides: Sides, file: ChangedFile, hunks: readonly Hunk[]): Promise<string[] | null> {
   const top = await findTop($)
   if (top === null) throw new Error('Not a Git repository')
-  const text = await readText($, top, file.path)
+  const text = await readText($, top, sides, file.path)
   const lines = text.replace(/\n$/, '').split('\n').map(cleanLine)
   const path = `${top}/${file.path}`
   if (isAsRead(lines, file, hunks)) {
@@ -63,10 +63,8 @@ async function readFile($: EngineInterface, file: ChangedFile, hunks: readonly H
 }
 
 /** Reads the new side of a file from where it stands. */
-async function readText($: EngineInterface, top: string, path: string): Promise<string> {
-  const status = getDiffStatus()
-  const sides = status.kind === 'ready' ? status.diff.sides : null
-  if (sides === null || sides.newSide === 'disk') return await $.fs.read(`${top}/${path}`)
+async function readText($: EngineInterface, top: string, sides: Sides, path: string): Promise<string> {
+  if (sides.newSide === 'disk') return await $.fs.read(`${top}/${path}`)
   const { stdout, isCut } = await runGit($, top, fileArguments(sides.newSide, path), { env: sides.env })
   if (isCut) throw new Error('more than 4 MiB')
   return stdout

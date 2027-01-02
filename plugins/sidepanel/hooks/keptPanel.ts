@@ -66,6 +66,8 @@ export async function restorePanel($: EngineInterface, sessionId: string): Promi
 export async function takePanel($: EngineInterface, sessionId: string): Promise<void> {
   const isOpen = await isPaneOpen($)
   await changePanel($, panel => (isOpen ? panel : movePanel(panel, { kind: 'hide' })))
+  // An update of the plugin reloads the mod too, and the version before did not know every field
+  await changeView($, readChangesView)
   boundSession = sessionId
 }
 

@@ -4,7 +4,7 @@ import type { TestBody } from 'claude-code/testing'
 import { adoptDiff } from '../hooks/changes/adoptDiff'
 import { drawChanges } from '../hooks/changes/drawChanges'
 import { registerChanges } from '../hooks/changes/registerChanges'
-import type { ChangedFile, Diff, DiffLine, Hunk } from '../hooks/changes/types'
+import type { ChangedFile, Diff, DiffLine, DiffStatus, Hunk } from '../hooks/changes/types'
 import { FIRST_VIEW } from '../hooks/changes/viewState'
 import { cellsOf } from '../hooks/utils/cellsOf'
 import { charactersOf } from '../hooks/utils/charactersOf'
@@ -169,6 +169,8 @@ export function changesWorld(room: Room, view: Partial<ChangesView> = {}, disk: 
         await settle()
       }
     },
+    /** Shows what Git told, or that it could not. */
+    show: async (status: DiffStatus) => await adoptDiff($, status),
     /** Shows a new reading of Git. */
     read: async (diff: Diff) => {
       await adoptDiff($, { kind: 'ready', diff, isRefreshing: false, error: null })

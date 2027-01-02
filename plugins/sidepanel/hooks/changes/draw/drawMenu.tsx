@@ -11,7 +11,7 @@ import type { Commit } from '../types'
 import { changeView } from '../viewState'
 
 /** An entry that can be picked. */
-type Choice = { isPicked: boolean } & ({ kind: 'scope'; scope: Scope } | { kind: 'base'; base: string } | { kind: 'commit'; commit: Commit })
+type Choice = { isPicked: boolean } & ({ kind: 'scope'; scope: Scope } | { kind: 'base'; base: string } | { kind: 'commit'; commit: Commit; isNewest: boolean })
 
 /** An entry of a menu, or words in the place of all entries. */
 export type MenuEntry = Choice | { kind: 'words'; text: string }
@@ -30,7 +30,8 @@ function choiceOf(entry: Choice): Partial<ChangesView> {
     case 'base':
       return { base: entry.base }
     case 'commit':
-      return { commit: entry.commit.hash }
+      // The newest one is the newest one tomorrow too
+      return { commit: entry.isNewest ? null : entry.commit.hash }
   }
 }
 

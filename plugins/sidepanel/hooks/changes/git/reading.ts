@@ -72,12 +72,16 @@ export function isReadingDue(): boolean {
 }
 
 /**
- * Tells whether a reading was left out because nobody saw the panel, and none is due yet; the drawing of Changes asks.
+ * Starts the reading that was left out because nobody saw the panel, if there is one; each drawing of Changes calls it.
  *
- * @returns True from then until {@link scheduleReading}, and again when the panel is still covered 300 ms later.
+ * @param $ - The engine interface of the drawing.
  */
-export function isReadingOwed(): boolean {
-  return isOwed && timer === null
+export async function readOwed($: EngineInterface): Promise<void> {
+  // A drawing under the other pane starts nothing, or the two would follow each other for ever
+  if (!isOwed || !(await isPaneShown($))) return
+  // When the panel is covered again before the reading begins, it is owed anew, and the panel changes again
+  isOwed = false
+  scheduleReading($)
 }
 
 /**
@@ -118,7 +122,7 @@ async function startReading($: EngineInterface): Promise<void> {
 
 /** Leaves a reading to the next drawing. Claude Code does not draw a pane that is covered, and one that comes back only when something in it changed. */
 async function oweReading($: EngineInterface): Promise<void> {
-  // One change is enough, and a drawing under the other pane starts no circle
+  // One change is enough until the panel has shown
   if (isOwed) return
   isOwed = true
   await changeView($, view => ({ ...view, revision: view.revision + 1 }))

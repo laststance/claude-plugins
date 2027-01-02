@@ -11,6 +11,7 @@ import { scrollChanges } from '../hooks/changes/scrollChanges'
 import type { ChangedFile, Commit, Diff, DiffStatus } from '../hooks/changes/types'
 import { changeView, FIRST_VIEW } from '../hooks/changes/viewState'
 import { viewToKeep } from '../hooks/changes/viewToKeep'
+import { takePanel } from '../hooks/keptPanel'
 import type { ChangesView } from '../types'
 import { changed, changesWorld, clientKeysOf, diffOf, hunk, mountChanges, raise } from './changesWorld'
 
@@ -352,6 +353,112 @@ describe('the commit in the scope row', () => {
       '╰───────────────────────────────────────╯',
     ])
     expect([world.view().commit, world.view().menu]).toEqual([OLDER.hash, null])
+  })
+
+  test('the wheel over the menu brings the commits that do not fit, up to the last one', async ($, on) => {
+    // Arrange: 50 commits, and room for five of them
+    const world = changesWorld({ columns: 58, rows: 8 }, { scope: 'commit' })
+    const commits = Array.from({ length: 50 }, (_, index) => ({ hash: `${index + 10}`.repeat(20), name: `commit ${index + 1}` }))
+    world.answerGit('log', listOf(...commits))
+    await world.start()
+    await world.read(ofCommit(NEWEST))
+    const ui = await mountChanges($, on, world)
+    await ui.screen()
+    await ui.press({ key: 'commit menu' })
+    await ui.screen()
+    const shownCommits = async () => (await ui.screen()).flatMap(row => row.match(/commit \d+/g) ?? [])
+
+    // Act
+    const first = await shownCommits()
+    await scrollChanges(world.$, { by: 3, pointer: { column: 20, row: 4 } })
+    const next = await shownCommits()
+    await scrollChanges(world.$, { by: 100, pointer: { column: 20, row: 4 } })
+
+    // Assert
+    expect([first, next, await shownCommits()]).toEqual([
+      ['commit 1', 'commit 2', 'commit 3', 'commit 4', 'commit 5'],
+      ['commit 4', 'commit 5', 'commit 6', 'commit 7', 'commit 8'],
+      ['commit 46', 'commit 47', 'commit 48', 'commit 49', 'commit 50'],
+    ])
+  })
+
+  test('a press on the newest commit shows the newest one from then on, not that one for good', async ($, on) => {
+    // Arrange
+    const world = changesWorld({ columns: 58, rows: 8 }, { scope: 'commit', commit: OLDER.hash })
+    world.answerGit('log', listOf(NEWEST, OLDER))
+    await world.start()
+    await world.read(ofCommit(OLDER))
+    const ui = await mountChanges($, on, world)
+    await ui.screen()
+
+    // Act
+    await ui.press({ key: 'commit menu' })
+    await ui.screen()
+    await ui.press({ key: `pick ${NEWEST.name}` })
+
+    // Assert
+    expect(world.view().commit).toBe(null)
+  })
+
+  test('a commit that could not be read keeps its menu, so that another one can be picked', async ($, on) => {
+    // Arrange
+    const world = changesWorld({ columns: 58, rows: 8 }, { scope: 'commit', commit: OLDER.hash })
+    world.answerGit('log', listOf(NEWEST, OLDER))
+    await world.start()
+    await world.show({ kind: 'failed', error: 'Too many changed files' })
+    const ui = await mountChanges($, on, world)
+    const row = (await ui.screen())[0]
+
+    // Act
+    await ui.press({ key: 'commit menu' })
+    await ui.screen()
+    await ui.press({ key: `pick ${NEWEST.name}` })
+
+    // Assert
+    expect(row).toContain('Commit⌄ 2222222⌄')
+    expect([world.view().commit, world.view().menu]).toEqual([null, null])
+  })
+
+  test('another commit begins at its first file, also when both changed a file further down', async ($, on) => {
+    // Arrange: the person reads `package.json` in the one
+    const world = changesWorld({ columns: 58, rows: 6 }, { scope: 'commit' })
+    const withFirst = (commit: Commit, first: string) => ({ ...ofCommit(commit), files: [longFile(first, 30), longFile('package.json', 30)] })
+    await world.start()
+    await world.read(withFirst(NEWEST, 'a.ts'))
+    const ui = await mountChanges($, on, world)
+    await ui.screen()
+    await scrollChanges(world.$, { by: 40 * 5, pointer: { column: 5, row: 4 } })
+    const before = (await ui.screen())[1]
+
+    // Act
+    await world.read(withFirst(OLDER, 'b.ts'))
+
+    // Assert
+    expect(before).toMatch(/^JS package.json|^JN package.json|package.json/)
+    expect((await ui.screen())[1]).toContain('b.ts')
+    expect(world.view().diffTop).toBe(0)
+  })
+
+  test('a commit that Claude makes while the menu of the commits is open shows when the menu is closed', async ($, on) => {
+    // Arrange
+    const world = changesWorld({ columns: 58, rows: 8 }, { scope: 'commit' })
+    world.answerGit('log', listOf(OLDER))
+    await world.start()
+    await world.read(ofCommit(OLDER))
+    const ui = await mountChanges($, on, world)
+    await ui.screen()
+    await ui.press({ key: 'commit menu' })
+    await ui.screen()
+
+    // Act
+    await world.read(ofCommit(NEWEST))
+    const whileOpen = (await ui.screen())[0]
+    await ui.press({ key: 'commit menu' })
+    await ui.screen()
+
+    // Assert
+    expect(whileOpen).toContain('2222222')
+    expect((await ui.screen())[0]).toContain('1111111')
   })
 
   test('the menu says why Git could not list the commits, and asks again when it is opened again', async ($, on) => {
@@ -1314,6 +1421,17 @@ describe('what was kept of Changes', () => {
     const expected: ChangesView = { ...FIRST_VIEW, style: 'split', closedFolders: ['app'], filter: 'ab', filterField: 'ab' }
     expect(view).toEqual(expected)
     expect(readChangesView('broken')).toEqual(FIRST_VIEW)
+  })
+
+  test('a view that an older version left in the running session gets what is new in this one', async () => {
+    // Arrange: 0.1.1 knew no commit
+    const world = changesWorld({ columns: 58, rows: 6 }, { style: 'split', commit: undefined as never })
+
+    // Act
+    await takePanel(world.$, 'session-a')
+
+    // Assert
+    expect([world.view().style, world.view().commit]).toEqual(['split', null])
   })
 
   test('a picked commit comes back, and nothing else that stands in its place, since Git gets it as an argument', () => {

@@ -14,7 +14,7 @@ import { drawWords } from './draw/drawWords'
 import { fitWidth } from './fitWidth'
 import { findMissing, getLists } from './folderState'
 import type { ListFailure, ListId } from './folderState'
-import { isReadingOwed, scheduleReading } from './git/reading'
+import { readOwed } from './git/reading'
 import { giveFilterField } from './giveFilterField'
 import { isCovered } from './isCovered'
 import { layoutScope } from './layout/layoutScope'
@@ -58,6 +58,7 @@ export async function drawChanges($: EngineInterface, elements: Elements['termin
   const isRowWaiting = status.kind === 'loading' && kept.diffTop > 0
   if (view !== kept && !isRowWaiting) afterDrawing($, () => changeView($, now => fitWidth(now, room.columns)))
 
+  await readOwed($)
   if (status.kind === 'no-repository') return drawWords($, elements, NO_REPOSITORY, room.columns)
 
   const diff = diffIn(reading)
@@ -75,7 +76,9 @@ export async function drawChanges($: EngineInterface, elements: Elements['termin
   const treeTop = clampTop(view.treeTop, tree.length, treeRows)
   const treeDrawing = { rows: tree, top: treeTop, height: treeRows, marked: view.markedFile, isFiltered: view.filter.trim() !== '' }
 
-  const input = scopeInput(view.scope, diff, reading.changedNow, isWide)
+  // One that could not be read has no name yet, and its menu is the way to another one
+  const unreadCommit = status.kind === 'failed' ? (view.commit?.slice(0, 7) ?? 'HEAD') : null
+  const input = scopeInput(view.scope, diff, reading.changedNow, isWide, unreadCommit)
   const scope = layoutScope(room.columns - margin, input)
   const entries = entriesOf(view, diff)
   const menu = view.menu === null ? null : placeMenu(entries, room, margin + (view.menu === 'scope' ? 0 : scope.baseLeft))
@@ -83,10 +86,10 @@ export async function drawChanges($: EngineInterface, elements: Elements['termin
   // After a reload of the mod nobody knows whether the filter field is a new one
   if (getPlace() === null) afterDrawing($, () => giveFilterField($))
   setPlace({ bodyTop, bodyRows, treeRows, coverRows: isTreeOver ? treeRows + COVER_FRAME : 0, menu })
-  if (isReadingOwed()) scheduleReading($)
   if (hasHeldDiff() && !isCovered(view)) afterDrawing($, () => adoptHeldDiff($))
   const bars = findUnsearched(rows.slice(Math.max(0, top - bodyRows), top + 2 * bodyRows), reading.memories)
-  if (bars.length > 0) afterDrawing($, () => locateContexts($, bars))
+  const sides = diff?.sides ?? null
+  if (bars.length > 0 && sides !== null) afterDrawing($, () => locateContexts($, sides, bars))
   const lists = findMissing(shownLists(view, isTreeOver || treeColumns > 0 ? tree : []), diff)
   if (lists.length > 0) afterDrawing($, () => loadLists($, lists))
 
@@ -133,14 +136,14 @@ function entriesOf(view: ChangesView, diff: Diff | null): MenuEntry[] {
     case 'base':
       return choicesOf(bases, 'branches', base => ({ kind: 'base', base, isPicked: base === diff?.base }))
     case 'commit':
-      return choicesOf(commits, 'commits', commit => ({ kind: 'commit', commit, isPicked: commit.hash === diff?.commit?.hash }))
+      return choicesOf(commits, 'commits', (commit, index) => ({ kind: 'commit', commit, isNewest: index === 0, isPicked: commit.hash === diff?.commit?.hash }))
     default:
       return SCOPES.map(scope => ({ kind: 'scope', scope, isPicked: scope === view.scope }))
   }
 }
 
 /** Makes the entries of a list that Git gives, or the words in their place. */
-function choicesOf<Item>(list: readonly Item[] | ListFailure | null, name: string, choiceOf: (item: Item) => MenuEntry): MenuEntry[] {
+function choicesOf<Item>(list: readonly Item[] | ListFailure | null, name: string, choiceOf: (item: Item, index: number) => MenuEntry): MenuEntry[] {
   if (list === null) return [{ kind: 'words', text: 'Loading…' }]
   if ('reason' in list) return [{ kind: 'words', text: `Could not read the ${name}: ${visibleName(list.reason)}` }]
   return list.length === 0 ? [{ kind: 'words', text: `No ${name}` }] : list.map(choiceOf)
