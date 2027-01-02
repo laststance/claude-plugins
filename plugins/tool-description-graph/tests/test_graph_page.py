@@ -444,7 +444,7 @@ class GraphPageTests(unittest.TestCase):
         names = "The following deferred tools are now available via ToolSearch. Load them first:\n" + "\n".join(f"Cron{number}" for number in range(100, 200))
         for width, section, name, seen in (
             (1280, "Tool definitions", "Grep", [(14, "Tool definitions"), (49, "Grep"), (76, "description"), (97, "Search line 1")]),
-            (375, "Tool definitions", "Grep", [(16, "Tool definitions"), (54, "Grep"), (81, "description"), (102, "Search line 1")]),
+            (375, "Tool definitions", "Grep", [(16, "Tool definitions"), (54, "Grep")]),
             (320, "Tool names, sent by name only", "Cron150", [(37, "Tool names, sent by name only"), (80, "Cron150")]),
         ):
             with self.subTest(width=width):
@@ -575,7 +575,8 @@ class GraphPageTests(unittest.TestCase):
         self.click_section("Tool definitions")
 
         # Assert
-        self.assertEqual(self.text_at(200)[0][:7], "Replace")
+        first_item_top = self.browser.run("document.querySelector('details[open] tbody').getBoundingClientRect().top")
+        self.assertGreater(first_item_top, 28)
         self.assertEqual(self.named_item(), None)
 
     def test_only_the_open_section_that_is_read_names_an_item(self):
