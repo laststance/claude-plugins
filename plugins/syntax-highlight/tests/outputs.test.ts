@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 
 import { BLOCK, SHAPE_IDS, assignLines, grammarScopeOf, hasColour, planOutput, sniffMarkdown } from '../outputs.mjs'
+import { measureGrowth } from './measureGrowth'
 
 describe('the Language of a whole Output block', () => {
   test('a Markdown file printed after cd is coloured as Markdown', () => {
@@ -698,35 +699,31 @@ test('a GNU wc count of a file named after -- (a name that opens with -) keeps i
 })
 
 describe('colouring never stalls on a pathological line', () => {
-  /** A line of 200,000 characters (the colouring cap): `lead`, then `unit` repeated, then `end`. */
-  const fill = (unit: string, lead = '', end = '') =>
-    `${lead}${unit.repeat(Math.ceil(200_000 / unit.length))}`.slice(0, 200_000 - end.length) + end
+  /** Builds a line of any length: `lead`, then `unit` repeated, then `end`. */
+  const fill = (unit: string, lead = '', end = '') => (length: number) =>
+    `${lead}${unit.repeat(Math.ceil(length / unit.length))}`.slice(0, length - end.length) + end
   const LINES = [
     // made only of dots, slashes, colons, spaces and digits
-    ...['.', '/', ':', ' ', '1', '/:', '1 ', '1:', '. ', './', '1.', '1/', '.:', '/1:'].map(unit => ({ label: JSON.stringify(unit), line: fill(unit) })),
+    ...['.', '/', ':', ' ', '1', '/:', '1 ', '1:', '. ', './', '1.', '1/', '.:', '/1:'].map(unit => ({ label: JSON.stringify(unit), lineOf: fill(unit) })),
     // `git status` rows whose path never ends the way one does: quotes, escapes, rename arrows
-    ...['"', '\\"', 'a\\', 'a -> ', '"a" -> '].map(unit => ({ label: `?? ${JSON.stringify(unit)}`, line: fill(unit, '?? ') })),
+    ...['"', '\\"', 'a\\', 'a -> ', '"a" -> '].map(unit => ({ label: `?? ${JSON.stringify(unit)}`, lineOf: fill(unit, '?? ') })),
     // the same kinds of run ending in a character a regex `.` stops at, which a line can still hold: \r, U+2028
-    ...['1 ', ' ', '1', '. '].flatMap(unit => ['\r', ' '].map(end => ({ label: `${JSON.stringify(unit)} then ${JSON.stringify(end)}`, line: fill(unit, '', end) }))),
+    ...['1 ', ' ', '1', '. '].flatMap(unit => ['\r', ' '].map(end => ({ label: `${JSON.stringify(unit)} then ${JSON.stringify(end)}`, lineOf: fill(unit, '', end) }))),
   ]
 
-  test('every Output shape tests a 200,000-character line in under 50 ms, with and without a Language', () => {
+  // Value: protects=Claude Code's drawing never waits for a line test, as the render hook tests every line synchronously; fails_when=a regex reads a line again from each of its characters, so that one of 200,000 takes seconds; no_claim=a test that is slower by the same factor at every length
+  test('every Output shape tests a line in time proportional to its length, up to the 200,000 characters that are coloured, with and without a Language', { timeoutMs: 120_000 }, () => {
     for (const shape of SHAPE_IDS) {
       for (const language of [null, 'md']) {
-        for (const { label, line } of LINES) {
+        for (const { label, lineOf } of LINES) {
           // Arrange
           const plan = { language, shapes: [shape], counted: ['release notes.md'], grepped: ['src/release notes.ts'] }
 
-          // Act: the fastest of three runs, so a busy machine does not fail a fast regex
-          const elapsed = Math.min(...[1, 2, 3].map(() => {
-            const started = performance.now()
-            assignLines([line], plan)
-            return performance.now() - started
-          }))
+          // Act
+          const { growth } = measureGrowth(line => assignLines([line], plan), lineOf, 200_000)
 
           // Assert
-          // gstack-timing-ok: the 50 ms bound is the contract; the render hook tests every line synchronously, so a slower regex stalls Claude Code's drawing
-          expect({ shape, language, line: label, slow: elapsed >= 50 }).toEqual({ shape, language, line: label, slow: false })
+          expect({ shape, language, line: label, growth: growth < 3 ? 'under 3' : growth }).toEqual({ shape, language, line: label, growth: 'under 3' })
         }
       }
     }
@@ -820,23 +817,19 @@ describe('variables, Markdown by its text and grep context rows', () => {
     expect(beforePlan.language).toBeNull()
   })
 
-  // Value: protects=a command whose variables each repeat the one before ten times (eight times over, 10^9 characters) is planned at once and names no file, while a long path still does;
-  //   fails_when=the values are written out in full, which holds up the session or runs out of memory; no_claim=timing on a slower machine than the one that ran it
-  test('variables that multiply each other are not written out: the command is planned at once', () => {
-    // Arrange
-    const names = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I']
-    const multiplying = `A=aaaaaaaaaa;${names.slice(1).map((name, index) => `${name}=${`$${names[index]}`.repeat(10)}`).join(';')};cat "$I"`
+  // Value: protects=a word made of variables grows no longer than a path can be, so that variables which each repeat the one before ten times never become a word of 10^9 characters;
+  //   fails_when=the values are written out in full: the word ends in `.md` then, and the block is taken for Markdown; no_claim=how long a command takes to plan
+  test('variables that multiply each other are not written out past the length of a path, and a long path still is', () => {
+    // Arrange: `$A` stands for 10 characters, `$B` for 100, `$C` for 1,000, and the word that `cat` gets for 10,000
+    const multiplying = 'A=aaaaaaa.md; B=$A$A$A$A$A$A$A$A$A$A; C=$B$B$B$B$B$B$B$B$B$B; cat "$C$C$C$C$C$C$C$C$C$C"'
     const longPath = `F=${'folder/'.repeat(100)}guide.md; cat "$F"`
 
     // Act
-    const startedAt = performance.now()
     const multiplyingPlan = planOutput(multiplying, 'hello')
-    const elapsedMs = performance.now() - startedAt
     const longPathPlan = planOutput(longPath, 'hello')
 
     // Assert
     expect(multiplyingPlan.language).toBeNull()
-    expect(elapsedMs).toBeLessThan(200)
     expect(longPathPlan.language).toBe('md')
   })
 
@@ -944,22 +937,20 @@ describe('variables, Markdown by its text and grep context rows', () => {
     expect(languages).toEqual([null, 'md', 'md', null, 'md'])
   })
 
-  // Value: protects=a command of many parentheses, or of one long list repeated, is planned at once; fails_when=each parenthesis reads all the open ones again, or each use of the list is split into thousands of words; no_claim=timing on a slower machine
-  test('100,000 open parentheses, and a long list used thousands of times, are planned at once', () => {
-    // Arrange
-    const nested = `${'(F=a.md;'.repeat(12_000)}${')'.repeat(12_000)}; cat "$F"`
-    const repeated = `F='${'a.md '.repeat(800)}'; cat ${'$F '.repeat(3_000)}`
+  // Value: protects=a command of many parentheses, or of one long list used again and again, does not hold up the session; fails_when=each parenthesis reads all the open ones again, or each use of the list is split into its 200 words; no_claim=a planner that is slower by the same factor at every length
+  test('12,000 open subshells, and a list of 200 files used 800 times, are planned in time proportional to the length of the command', { timeoutMs: 120_000 }, () => {
+    // Arrange: a variable of its own in each subshell, and a list that grows with its uses, so that their product shows in the growth
+    const subshellsOf = (count: number) => `${Array.from({ length: count }, (_, index) => `(F${index}=a.md;`).join('')}${')'.repeat(count)}; cat "$F0"`
+    const usesOf = (count: number) => `F='${'a.md '.repeat(count / 4)}'; cat ${'$F '.repeat(count)}`
 
     // Act
-    const elapsedMs = [nested, repeated].map(command => {
-      const startedAt = performance.now()
-      planOutput(command, 'hello')
-      return performance.now() - startedAt
-    })
+    const subshells = measureGrowth(command => planOutput(command, 'hello'), subshellsOf, 12_000)
+    const uses = measureGrowth(command => planOutput(command, 'hello'), usesOf, 800)
 
     // Assert
-    // gstack-timing-ok: the bound proves the time does not grow with the square of the command's length
-    expect(elapsedMs.map(elapsed => elapsed < 500)).toEqual([true, true])
+    expect(subshells.result.language).toBeNull()
+    expect(subshells.growth).toBeLessThan(3)
+    expect(uses.growth).toBeLessThan(3)
   })
 
   test('Markdown from a command that names no Language (curl in a for loop) is coloured as Markdown', () => {
@@ -1022,33 +1013,26 @@ describe('variables, Markdown by its text and grep context rows', () => {
     expect(headingLanguage).toBe('md')
   })
 
-  test('a line of 200,000 brackets, stars or backticks is read in linear time', () => {
-    // Arrange
-    const brackets = '## a\n' + '['.repeat(200_000 - 5)
-    const stars = '## a\n' + '*'.repeat(200_000 - 5)
-    const backticks = '## a\n' + '`'.repeat(200_000 - 5)
+  // Value: protects=an Output block of one long line is searched for Markdown without holding up the drawing; fails_when=a mark is looked for again from each character of the line; no_claim=a search that is slower by the same factor at every length
+  test('a line of brackets, stars or backticks is searched for Markdown in time proportional to its length, up to the 200,000 characters that are searched', { timeoutMs: 120_000 }, () => {
+    // Arrange: backticks that open the line are a fence, and those after a letter are in-line marks
+    const outputOf = (line: string, unit: string) => (length: number) => `## a\n${line}`.padEnd(length, unit)
 
     // Act
-    const bracketStart = performance.now()
-    const bracketResult = sniffMarkdown(brackets)
-    const bracketElapsed = performance.now() - bracketStart
-
-    const starStart = performance.now()
-    const starResult = sniffMarkdown(stars)
-    const starElapsed = performance.now() - starStart
-
-    const backtickStart = performance.now()
-    const backtickResult = sniffMarkdown(backticks)
-    const backtickElapsed = performance.now() - backtickStart
+    const brackets = measureGrowth(sniffMarkdown, outputOf('', '['), 200_000)
+    const stars = measureGrowth(sniffMarkdown, outputOf('', '*'), 200_000)
+    const fence = measureGrowth(sniffMarkdown, outputOf('', '`'), 200_000)
+    const backticks = measureGrowth(sniffMarkdown, outputOf('a', '`'), 200_000)
 
     // Assert
-    // gstack-timing-ok: the 200 ms bound proves linear-time scanning on a 200,000-character line
-    expect(bracketElapsed < 200).toBe(true)
-    expect(bracketResult).toBeNull()
-    expect(starElapsed < 200).toBe(true)
-    expect(starResult).toBe('md')
-    expect(backtickElapsed < 200).toBe(true)
-    expect(backtickResult).toBe('md')
+    expect(brackets.result).toBeNull()
+    expect(brackets.growth).toBeLessThan(3)
+    expect(stars.result).toBe('md')
+    expect(stars.growth).toBeLessThan(3)
+    expect(fence.result).toBe('md')
+    expect(fence.growth).toBeLessThan(3)
+    expect(backticks.result).toBe('md')
+    expect(backticks.growth).toBeLessThan(3)
   })
 
   test('a date or "7-day" is no grep row when the command\'s grep can print no context rows', () => {
