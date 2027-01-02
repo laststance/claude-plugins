@@ -1,27 +1,56 @@
-import type { On } from 'claude-code'
+import type { EngineInterface, On } from 'claude-code'
 
+import { getView } from '../viewState'
 import { scheduleReading } from './reading'
+import { endTurn, holdForStart, restartTurn, startTurn } from './turnRecord'
 
 /** Tools that change no file. Any other one may, tools of MCP servers included. */
 const READ_ONLY_TOOLS = new Set(['Read', 'Grep', 'Glob', 'WebFetch', 'WebSearch'])
+
+/** Whether the prompt that starts the next turn came from Claude Code, because a background task ended. */
+let isFromTask = false
 
 /**
  * Adds the hooks that tell Changes to read Git again: a tool call that may have written, the end of a turn, and a move to
  * another folder. None of them waits for the reading.
  *
+ * They also record the files at both ends of each turn of the main chat, for Last turn, and do so while Changes is closed too.
+ * Only a tool call that may write waits for that.
+ *
  * @param on - Adds a hook beneath the engine's behaviour.
  */
 export function registerGit(on: On): void {
+  on('prompt.submit', async ($, e, next) => {
+    // A prompt with the id of a turn enters that one and starts none
+    if (e.turnId === undefined) isFromTask = e.origin.kind === 'task-notification'
+    return next(e)
+  })
+
+  on('turn.start', async ($, e, next) => {
+    if (e.agentId === undefined) {
+      void readAfter($, startTurn($, e.turnId, isFromTask))
+      isFromTask = false
+    }
+    return next(e)
+  })
+
   on('tool.call', async ($, e, next) => {
+    if (READ_ONLY_TOOLS.has(e.tool)) return next(e)
+    await holdForStart($)
+    const root = await $.session.root()
     try {
       return await next(e)
     } finally {
       // A call that failed can have written before it did
-      if (!READ_ONLY_TOOLS.has(e.tool)) scheduleReading($)
+      scheduleReading($)
+      // The worktree tools take the session to other files in the middle of a turn
+      if ((await $.session.root()) !== root) void readAfter($, restartTurn($))
     }
   })
 
   on('turn.complete', async ($, e, next) => {
+    // The end of a subagent is not the end of the turn
+    if (e.agentId === undefined) void endTurn($, e.turnId)
     const completed = await next(e)
     scheduleReading($)
     return completed
@@ -33,4 +62,10 @@ export function registerGit(on: On): void {
     scheduleReading($)
     return moved
   })
+}
+
+/** Empties Last turn on the screen once the new turn has its record. */
+async function readAfter($: EngineInterface, recorded: Promise<void>): Promise<void> {
+  await recorded
+  if ((await getView($)).scope === 'last-turn') scheduleReading($)
 }

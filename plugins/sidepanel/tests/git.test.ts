@@ -7,9 +7,10 @@ import { listBases } from '../hooks/changes/git/listBases'
 import { listCommits } from '../hooks/changes/git/listCommits'
 import { listFolder, listKnownFiles } from '../hooks/changes/git/listFiles'
 import { readDiff } from '../hooks/changes/git/readDiff'
+import { endTurn, holdForStart, startTurn } from '../hooks/changes/git/turnRecord'
 import { RECORDINGS } from './fixtures/gitRecordings'
 import type { Recording } from './fixtures/gitRecordings'
-import { recorded, standIn } from './fixtures/standIn'
+import { recorded, recordedTurn, standIn } from './fixtures/standIn'
 import type { Ran, World } from './fixtures/standIn'
 
 type Asked = { base?: string | null; commit?: string | null; root?: string; shownLargeFiles?: string[]; markedFile?: string }
@@ -162,9 +163,10 @@ describe('the files of each entry of the menu', () => {
     expect(namesOf(diff)).toEqual(['A a.ts +1 -0'])
   })
 
-  test('only Git commands that read are run', () => {
+  test('only Git commands that read are run, but for the record of a turn', () => {
     // Arrange
-    const commands = Object.values(RECORDINGS).flatMap(recording => Object.keys(recording.runs).map(run => run.replace(/^.*?> /, '')))
+    const recordings = Object.entries(RECORDINGS).filter(([name]) => !name.startsWith('a turn'))
+    const commands = recordings.flatMap(([, recording]) => Object.keys(recording.runs).map(run => run.replace(/^.*?> /, '')))
 
     // Act
     const kinds = new Set(commands.map(command => command.replace(/^git (-c \S+ )*/, '').split(' ')[0]))
@@ -309,6 +311,107 @@ describe('Commit', () => {
     expect(namesOf(diffs[1] as Diff)).toEqual(['A committed.ts +1 -0'])
     expect(diffs[1]).toEqual(diffs[0] as Diff)
     expect(lists[1]).toEqual(lists[0] as { hash: string; name: string }[])
+  })
+})
+
+describe('Last turn', () => {
+  /** Runs a turn that calls a tool which may write, and reads what it changed. */
+  async function lastTurnOf(name: Parameters<typeof recordedTurn>[0]) {
+    const world = recordedTurn(name)
+    const commands: { command: string; env: Readonly<Record<string, string>> }[] = []
+    const { $ } = standIn({
+      ...world,
+      run: (argv, cwd, env) => {
+        commands.push({ command: argv.join(' '), env })
+        return world.run(argv, cwd, env)
+      },
+    })
+    await startTurn($, 'turn-1', false)
+    await holdForStart($)
+    world.act()
+    await endTurn($, 'turn-1')
+    const steps: Diff[] = []
+    for await (const diff of readDiff($, '/repo', { scope: 'last-turn', base: null, commit: null, shownLargeFiles: [], markedFile: null })) steps.push(diff)
+    return { diff: steps.at(-1) as Diff, commands }
+  }
+
+  test('lists what the turn changed by any means, committed or not, and nothing that was changed before it', async () => {
+    // Act
+    const { diff } = await lastTurnOf('a turn')
+
+    // Assert: `dirty.txt`, `untracked.txt`, `large-untouched.bin`, `nested` and `ignored-later.txt` were there before, and
+    // `locked.txt` may not be read
+    expect([diff.scope, diff.base, diff.commit, diff.moreUntracked]).toEqual(['last-turn', null, null, 0])
+    expect(namesOf(diff)).toEqual([
+      'A .gitignore +1 -0',
+      'M committed.txt +1 -0',
+      'D deleted.txt +0 -1',
+      'M dirtier.txt +1 -0',
+      'M edited.txt +1 -1',
+      'M grown.txt +0 -0',
+      'M large.bin +0 -0',
+      'A new folder/cloned +0 -0',
+      'A new folder/設定.ts +1 -0',
+      'R renamed-before.txt → renamed.txt +0 -0',
+    ])
+  })
+
+  test('a file that was changed before the turn and in it shows the lines of the turn only', async () => {
+    // Act
+    const { diff } = await lastTurnOf('a turn')
+
+    // Assert
+    expect(underHeader(diff, 'dirtier.txt')).toEqual(['@ 1 1', '1 1  a', '2 2  before', '. 3 +in the turn'])
+    expect(underHeader(diff, 'edited.txt')).toEqual(['@ 17 17', '17 17  17', '18 18  18', '19 19  19', '20 . -20', '. 20 +twenty', '21 21  21', '22 22  22', '23 23  23'])
+    expect(fileIn(diff, 'edited.txt').lineCount).toBe(30)
+  })
+
+  test('a file over 4 MiB and a repository inside this one are not copied, and say so', async () => {
+    // Act
+    const { diff, commands } = await lastTurnOf('a turn')
+
+    // Assert
+    expect(['grown.txt', 'large.bin', 'new folder/cloned'].map(path => underHeader(diff, path))).toEqual(['Too large to show', 'Too large to show', 'Git repository'])
+    expect(commands.filter(({ command }) => command.includes(' add ')).map(({ command }) => command.replace(/^.* -- \. /, ''))).toEqual([
+      ':(exclude,literal)large-untouched.bin :(exclude,literal)large.bin :(exclude,literal)nested',
+      ':(exclude,literal)large-untouched.bin :(exclude,literal)large.bin :(exclude,literal)grown.txt :(exclude,literal)nested :(exclude,literal)new folder/cloned',
+    ])
+  })
+
+  test('a turn that changed nothing has no files', async () => {
+    // Act
+    const { diff } = await lastTurnOf('a turn that changed nothing')
+
+    // Assert
+    expect([diff.files, diff.sides === null]).toEqual([[], false])
+  })
+
+  test('before the first commit it shows what the turn added', async () => {
+    // Act
+    const { diff } = await lastTurnOf('a turn before the first commit')
+
+    // Assert
+    expect(namesOf(diff)).toEqual(['A b.ts +1 -0'])
+  })
+
+  test("a person's own Git settings change nothing: core.safecrlf, core.splitIndex, and a file outside a sparse checkout", async () => {
+    // Act
+    const { diff } = await lastTurnOf('a turn, own settings')
+
+    // Assert
+    expect(namesOf(diff)).toEqual(['M inside/a.ts +1 -0', 'A outside/new.ts +1 -0'])
+  })
+
+  test("no command of the record gets the repository's own index or objects to write to", async () => {
+    // Act
+    const { commands } = await lastTurnOf('a turn')
+
+    // Assert
+    const writing = commands.filter(({ command }) => /^git (-c \S+ )*(add|update-index|write-tree) /.test(command))
+    expect(writing.length).toBe(6)
+    for (const { env } of writing) expect([env.GIT_INDEX_FILE, env.GIT_OBJECT_DIRECTORY, env.GIT_ALTERNATE_OBJECT_DIRECTORIES]).toEqual(['/record/index', '/record', '"/repo/.git/objects"'])
+    const others = commands.filter(({ command }) => !command.startsWith('git ')).map(({ command }) => command)
+    expect(others).toEqual(['mktemp -d', 'cp -p /repo/.git/index /record/index'])
   })
 })
 
@@ -700,7 +803,7 @@ describe('more than can be shown at once', () => {
     const names = Array.from({ length: 700 }, (_, index) => ({ path: `f${1000 + index}.ts`, size: 5, lines: 1 }))
     const world = madeUp([], names)
     const run = (argv: readonly string[], cwd: string) =>
-      argv.includes('ls-files') ? { stdout: `${names.map(({ path }) => `${path}\0`).join('')}f17`, isStdoutTruncated: true } : world.run(argv, cwd)
+      argv.includes('ls-files') ? { stdout: `${names.map(({ path }) => `${path}\0`).join('')}f17`, isStdoutTruncated: true } : world.run(argv, cwd, {})
 
     // Act
     const cut = await diffOf({ ...world, run }, 'unstaged')
@@ -771,7 +874,7 @@ describe('more than can be shown at once', () => {
   test('a list of files over 4 MiB is an error, not a diff without counts', async () => {
     // Arrange
     const world = madeUp([])
-    const run = (argv: readonly string[], cwd: string) => (argv.includes('--raw') ? { stdout: ':100644 1', isStdoutTruncated: true } : world.run(argv, cwd))
+    const run = (argv: readonly string[], cwd: string) => (argv.includes('--raw') ? { stdout: ':100644 1', isStdoutTruncated: true } : world.run(argv, cwd, {}))
 
     // Act
     const reading = diffOf({ ...world, run }, 'staged')

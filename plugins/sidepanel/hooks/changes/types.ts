@@ -52,9 +52,11 @@ export type NewSide = 'disk' | 'index' | { tree: string }
 
 /** What is compared, so that whatever reads more of a file need not know the entries of the menu. */
 export type Sides = {
-  /** What `git diff` gets: `--cached` for `HEAD` with the index, `--ours` for the index with the disk, a commit for it with the disk, or two commits. */
+  /** What `git diff` gets: `--cached` for `HEAD` with the index, `--ours` for the index with the disk, a commit for it with the disk, or two commits or trees. */
   compared: readonly string[]
   newSide: NewSide
+  /** What Git needs in its environment to find them; empty but for the trees of a turn, which are not in the repository. */
+  env: Readonly<Record<string, string>>
 }
 
 /** What changed, as Git told it in one reading. */
@@ -63,7 +65,7 @@ export type Diff = {
   scope: Scope
   /** Names what was compared. Two readings with the same one compare the same things. */
   comparison: string
-  /** `null` while there is nothing to compare: no commit yet. */
+  /** `null` while there is nothing to compare: no commit yet, or no turn. */
   sides: Sides | null
   /** True when `branch` was asked for and there is no base to compare with. */
   isBaseMissing: boolean

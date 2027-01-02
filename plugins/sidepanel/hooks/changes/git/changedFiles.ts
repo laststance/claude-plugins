@@ -67,9 +67,10 @@ export function changedFiles(listed: readonly ListedFile[], untracked: readonly 
 }
 
 /** Says what stands under the header of a file Git tracks, as far as the list alone tells. */
-function bodyOfListed({ state, oldMode, newMode, added, removed, isBinary }: ListedFile): FileBody {
+function bodyOfListed({ state, oldMode, newMode, added, removed, isBinary, note }: ListedFile): FileBody {
   const hasLines = added + removed > 0
   if (state === 'D') return { kind: 'none' }
+  if (note !== null) return { kind: 'note', text: note }
   // Git gives no lines for `staged`, since the index holds the sides and no result, nor for a file that one side deleted
   if (state === 'U' && !hasLines) return { kind: 'note', text: 'Conflict' }
   if (isBinary) return { kind: 'note', text: 'Binary file' }

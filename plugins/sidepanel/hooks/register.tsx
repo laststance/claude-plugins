@@ -3,6 +3,7 @@ import type { Elements, EngineInterface, Register } from 'claude-code'
 import type { Tab, ToolId } from '../types'
 import { drawChanges } from './changes/drawChanges'
 import { setChangesShown } from './changes/git/setChangesShown'
+import { forgetTurn } from './changes/git/turnRecord'
 import { giveFilterField } from './changes/giveFilterField'
 import { registerChanges } from './changes/registerChanges'
 import { isPanelBound, keepPanel, partWithPanel, restorePanel, startKeeping, takePanel } from './keptPanel'
@@ -258,6 +259,7 @@ export const register: Register = on => {
     await partWithPanel($)
     // The plugin can be turned off while its panel has the whole window
     await leaveWholeWindow($)
+    await forgetTurn($)
     return next(e)
   })
 

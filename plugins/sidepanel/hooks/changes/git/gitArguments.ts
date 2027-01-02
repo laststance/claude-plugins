@@ -58,6 +58,18 @@ export const BRANCHES_ARGUMENTS = [
   'refs/remotes',
 ]
 
+/** What a command on a record needs, or it would write a part of the index into a repository that splits its own. */
+const RECORD = ['-c', 'core.splitIndex=false']
+
+/** Where a repository has its index and its objects, each on a line of its own; in a worktree the two stand apart. */
+export const PLACES_ARGUMENTS = ['rev-parse', '--path-format=absolute', '--git-path', 'index', '--git-path', 'objects']
+
+/** What differs from the index: changed, deleted and untracked files. A repository inside this one is one entry that ends in `/`. */
+export const UNRECORDED_ARGUMENTS = ['ls-files', '--modified', '--others', '--exclude-standard', '--deduplicate', '-z']
+
+/** Makes a tree of the index and prints its hash. In a partial clone some of its files are not there. */
+export const WRITE_TREE_ARGUMENTS = [...RECORD, 'write-tree', '--missing-ok']
+
 /** The newest commits of `HEAD`, each as its full hash, a blank, and its name; an empty answer before the first commit. */
 export const COMMITS_ARGUMENTS = [...LOG, '--ignore-missing', `--max-count=${MAX_COMMITS}`, '--format=%H %h %s', 'HEAD', '--']
 
@@ -92,6 +104,47 @@ export function refsArguments(refs: readonly string[]): string[] {
  */
 export function mergeBaseArguments(ref: string): string[] {
   return ['merge-base', 'HEAD', ref]
+}
+
+/**
+ * Takes files out of the index of a record.
+ *
+ * @param paths - The files. One that is not in it is passed over.
+ * @returns Git's arguments.
+ */
+export function leaveOutArguments(paths: readonly string[]): string[] {
+  return [...RECORD, 'update-index', '--force-remove', '--', ...paths]
+}
+
+/**
+ * Brings the index of a record to the state of the working files.
+ *
+ * @param leftOut - The files and repositories that stay out.
+ * @returns Git's arguments; exit code 1 when a file could not be read, and the others are in.
+ */
+export function addAllArguments(leftOut: readonly string[]): string[] {
+  return [
+    ...RECORD,
+    // It would refuse files with two kinds of line ends
+    '-c',
+    'core.safecrlf=false',
+    '-c',
+    'core.hooksPath=/dev/null',
+    // The objects are gone with the next turn
+    '-c',
+    'core.compression=0',
+    // All files go into one pack. A file for each takes ten times as long for 10,000
+    '-c',
+    'core.bigFileThreshold=1',
+    'add',
+    '--all',
+    // Files outside a sparse checkout are files of the turn too
+    '--sparse',
+    '--ignore-errors',
+    '--',
+    '.',
+    ...leftOut.map(path => `:(exclude,literal)${path}`),
+  ]
 }
 
 /**

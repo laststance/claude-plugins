@@ -9,12 +9,13 @@ import { findTop } from './findTop'
 import { forgetPullRequest, readPullRequest } from './pullRequest'
 import { readDiff } from './readDiff'
 import { reasonOf } from './reasonOf'
+import { getTurn } from './turnState'
 
 /** How long after the last trigger a reading starts, so that several edits in a row are read once. */
 const WAIT_MS = 300
 
 /** What a reading answers. When the person or the session has moved on to another one, its result is thrown away. */
-type Question = Pick<ChangesView, 'scope' | 'base' | 'commit'> & { root: string }
+type Question = Pick<ChangesView, 'scope' | 'base' | 'commit'> & { root: string; record: string | null }
 
 let isShown = false
 /** Starts the next reading; `null` when none is due. */
@@ -142,7 +143,10 @@ async function getShown($: EngineInterface): Promise<DiffStatus> {
 /** What the person wants to see now. */
 async function askNow($: EngineInterface): Promise<Question> {
   const { scope, base, commit } = await getView($)
-  return { root: await $.session.root(), scope, base, commit }
+  // A new turn is another question only for the entry that shows it
+  const turn = scope === 'last-turn' ? await getTurn($) : null
+  const record = turn?.kind === 'recorded' ? turn.folder : (turn?.id ?? null)
+  return { root: await $.session.root(), scope, base, commit, record }
 }
 
 /** Tells whether a reading's result is still wanted. */
@@ -153,5 +157,5 @@ async function isStillAsked($: EngineInterface, question: Question): Promise<boo
 
 /** Compares two questions. */
 function isSame(left: Question | null, right: Question): boolean {
-  return left !== null && left.root === right.root && left.scope === right.scope && left.base === right.base && left.commit === right.commit
+  return left !== null && (['root', 'scope', 'base', 'commit', 'record'] as const).every(part => left[part] === right[part])
 }

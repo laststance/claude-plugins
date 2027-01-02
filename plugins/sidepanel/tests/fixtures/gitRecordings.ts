@@ -5,6 +5,8 @@ export type Recording = {
   runs: Record<string, [exitCode: number, stdout: string, stderr: string]>
   folders: Record<string, { name: string; kind: string; size: number; mtimeMs: number; isLink: boolean }[]>
   files: Record<string, string>
+  /** Repositories inside the recorded one, as a turn's record looks them up. */
+  stats?: Record<string, { kind: string; size: number; mtimeMs: number; isLink: boolean }>
 }
 
 export const RECORDINGS = {
@@ -1401,6 +1403,715 @@ export const RECORDINGS = {
       ]
     },
     "folders": {},
+    "files": {}
+  },
+  "a turn": {
+    "runs": {
+      "/repo> git rev-parse --show-toplevel": [
+        0,
+        "/repo\n",
+        ""
+      ],
+      "/repo> git rev-parse --path-format=absolute --git-path index --git-path objects": [
+        0,
+        "/repo/.git/index\n/repo/.git/objects\n",
+        ""
+      ],
+      "/repo> mktemp -d": [
+        0,
+        "/record\n",
+        ""
+      ],
+      "/repo> cp -p /repo/.git/index /record/index": [
+        0,
+        "",
+        ""
+      ],
+      "/repo> git ls-files --modified --others --exclude-standard --deduplicate -z": [
+        0,
+        "ignored-later.txt\u0000large-untouched.bin\u0000large.bin\u0000locked.txt\u0000nested/\u0000untracked.txt\u0000dirtier.txt\u0000dirty.txt\u0000",
+        ""
+      ],
+      "/repo> git -c core.splitIndex=false update-index --force-remove -- large-untouched.bin large.bin nested": [
+        0,
+        "",
+        ""
+      ],
+      "/repo> git -c core.splitIndex=false -c core.safecrlf=false -c core.hooksPath=/dev/null -c core.compression=0 -c core.bigFileThreshold=1 add --all --sparse --ignore-errors -- . :(exclude,literal)large-untouched.bin :(exclude,literal)large.bin :(exclude,literal)nested": [
+        1,
+        "",
+        "error: open(\"locked.txt\"): Permission denied\nerror: unable to index file 'locked.txt'\n"
+      ],
+      "/repo> git -c core.splitIndex=false write-tree --missing-ok": [
+        0,
+        "46fe6bcee2274308011497d3292ae6617a3e3324\n",
+        ""
+      ]
+    },
+    "folders": {
+      "/repo/": [
+        {
+          "name": ".git",
+          "kind": "dir",
+          "size": 0,
+          "mtimeMs": 0,
+          "isLink": false
+        },
+        {
+          "name": "committed.txt",
+          "kind": "file",
+          "size": 4,
+          "mtimeMs": 0,
+          "isLink": false
+        },
+        {
+          "name": "deleted.txt",
+          "kind": "file",
+          "size": 5,
+          "mtimeMs": 0,
+          "isLink": false
+        },
+        {
+          "name": "dirtier.txt",
+          "kind": "file",
+          "size": 9,
+          "mtimeMs": 0,
+          "isLink": false
+        },
+        {
+          "name": "dirty.txt",
+          "kind": "file",
+          "size": 9,
+          "mtimeMs": 0,
+          "isLink": false
+        },
+        {
+          "name": "edited.txt",
+          "kind": "file",
+          "size": 81,
+          "mtimeMs": 0,
+          "isLink": false
+        },
+        {
+          "name": "grown.txt",
+          "kind": "file",
+          "size": 6,
+          "mtimeMs": 0,
+          "isLink": false
+        },
+        {
+          "name": "ignored-later.txt",
+          "kind": "file",
+          "size": 7,
+          "mtimeMs": 0,
+          "isLink": false
+        },
+        {
+          "name": "large-untouched.bin",
+          "kind": "file",
+          "size": 5242880,
+          "mtimeMs": 0,
+          "isLink": false
+        },
+        {
+          "name": "large.bin",
+          "kind": "file",
+          "size": 5242880,
+          "mtimeMs": 0,
+          "isLink": false
+        },
+        {
+          "name": "locked.txt",
+          "kind": "file",
+          "size": 7,
+          "mtimeMs": 0,
+          "isLink": false
+        },
+        {
+          "name": "nested",
+          "kind": "dir",
+          "size": 0,
+          "mtimeMs": 0,
+          "isLink": false
+        },
+        {
+          "name": "renamed-before.txt",
+          "kind": "file",
+          "size": 51,
+          "mtimeMs": 0,
+          "isLink": false
+        },
+        {
+          "name": "untracked.txt",
+          "kind": "file",
+          "size": 7,
+          "mtimeMs": 0,
+          "isLink": false
+        }
+      ]
+    },
+    "files": {},
+    "stats": {
+      "/repo/nested/": {
+        "kind": "dir",
+        "size": 0,
+        "mtimeMs": 0,
+        "isLink": false
+      }
+    }
+  },
+  "a turn, ended": {
+    "runs": {
+      "/repo> git ls-files --modified --others --exclude-standard --deduplicate -z": [
+        0,
+        ".gitignore\u0000large-untouched.bin\u0000large.bin\u0000locked.txt\u0000nested/\u0000new folder/cloned/\u0000new folder/設定.ts\u0000renamed.txt\u0000committed.txt\u0000deleted.txt\u0000dirtier.txt\u0000edited.txt\u0000grown.txt\u0000renamed-before.txt\u0000",
+        ""
+      ],
+      "/repo> git -c core.splitIndex=false update-index --force-remove -- large-untouched.bin large.bin grown.txt nested new folder/cloned": [
+        0,
+        "",
+        ""
+      ],
+      "/repo> git -c core.splitIndex=false -c core.safecrlf=false -c core.hooksPath=/dev/null -c core.compression=0 -c core.bigFileThreshold=1 add --all --sparse --ignore-errors -- . :(exclude,literal)large-untouched.bin :(exclude,literal)large.bin :(exclude,literal)grown.txt :(exclude,literal)nested :(exclude,literal)new folder/cloned": [
+        1,
+        "",
+        "error: open(\"locked.txt\"): Permission denied\nerror: unable to index file 'locked.txt'\n"
+      ],
+      "/repo> git -c core.splitIndex=false write-tree --missing-ok": [
+        0,
+        "7c0c9b26dc9894fe7beff5a2871e9082af2b3ef1\n",
+        ""
+      ],
+      "/repo> git rev-parse --show-toplevel": [
+        0,
+        "/repo\n",
+        ""
+      ],
+      "/repo> git symbolic-ref --quiet --short HEAD": [
+        0,
+        "main\n",
+        ""
+      ],
+      "/repo> git rev-parse --verify --quiet --short HEAD": [
+        0,
+        "2218f9b\n",
+        ""
+      ],
+      "/repo> git -c core.quotePath=false -c diff.autoRefreshIndex=true diff --no-color --no-ext-diff --no-textconv --no-relative --src-prefix=a/ --dst-prefix=b/ --submodule=short -M --raw --numstat -z 46fe6bcee2274308011497d3292ae6617a3e3324 7c0c9b26dc9894fe7beff5a2871e9082af2b3ef1 --": [
+        0,
+        ":000000 100644 0000000 c76861a A\u0000.gitignore\u0000:100644 100644 5626abf 814f4a4 M\u0000committed.txt\u0000:100644 000000 286c5f5 0000000 D\u0000deleted.txt\u0000:100644 100644 68fc337 8f86ecb M\u0000dirtier.txt\u0000:100644 100644 e8823e1 39dc28f M\u0000edited.txt\u0000:100644 000000 ac79041 0000000 D\u0000grown.txt\u0000:000000 100644 0000000 3e75765 A\u0000new folder/設定.ts\u0000:100644 100644 0ff3bbb 0ff3bbb R100\u0000renamed-before.txt\u0000renamed.txt\u00001\t0\t.gitignore\u00001\t0\tcommitted.txt\u00000\t1\tdeleted.txt\u00001\t0\tdirtier.txt\u00001\t1\tedited.txt\u00000\t1\tgrown.txt\u00001\t0\tnew folder/設定.ts\u00000\t0\t\u0000renamed-before.txt\u0000renamed.txt\u0000",
+        ""
+      ],
+      "/repo> git -c core.quotePath=false -c diff.autoRefreshIndex=true diff --no-color --no-ext-diff --no-textconv --no-relative --src-prefix=a/ --dst-prefix=b/ --submodule=short -M --patch -U3 --inter-hunk-context=0 46fe6bcee2274308011497d3292ae6617a3e3324 7c0c9b26dc9894fe7beff5a2871e9082af2b3ef1 -- .gitignore committed.txt dirtier.txt edited.txt new folder/設定.ts": [
+        0,
+        "diff --git a/.gitignore b/.gitignore\nnew file mode 100644\nindex 0000000..c76861a\n--- /dev/null\n+++ b/.gitignore\n@@ -0,0 +1 @@\n+ignored-later.txt\ndiff --git a/committed.txt b/committed.txt\nindex 5626abf..814f4a4 100644\n--- a/committed.txt\n+++ b/committed.txt\n@@ -1 +1,2 @@\n one\n+two\ndiff --git a/dirtier.txt b/dirtier.txt\nindex 68fc337..8f86ecb 100644\n--- a/dirtier.txt\n+++ b/dirtier.txt\n@@ -1,2 +1,3 @@\n a\n before\n+in the turn\ndiff --git a/edited.txt b/edited.txt\nindex e8823e1..39dc28f 100644\n--- a/edited.txt\n+++ b/edited.txt\n@@ -17,7 +17,7 @@\n 17\n 18\n 19\n-20\n+twenty\n 21\n 22\n 23\ndiff --git a/new folder/設定.ts b/new folder/設定.ts\nnew file mode 100644\nindex 0000000..3e75765\n--- /dev/null\n+++ b/new folder/設定.ts\t\n@@ -0,0 +1 @@\n+new\n",
+        ""
+      ],
+      "/repo> git grep --no-color --no-recurse-submodules --count -z -I -e  7c0c9b26dc9894fe7beff5a2871e9082af2b3ef1 -- .gitignore committed.txt dirtier.txt edited.txt new folder/設定.ts": [
+        0,
+        "7c0c9b26dc9894fe7beff5a2871e9082af2b3ef1:.gitignore\u00001\n7c0c9b26dc9894fe7beff5a2871e9082af2b3ef1:committed.txt\u00002\n7c0c9b26dc9894fe7beff5a2871e9082af2b3ef1:dirtier.txt\u00003\n7c0c9b26dc9894fe7beff5a2871e9082af2b3ef1:edited.txt\u000030\n7c0c9b26dc9894fe7beff5a2871e9082af2b3ef1:new folder/設定.ts\u00001\n",
+        ""
+      ],
+      "/repo> rm -rf /record": [
+        0,
+        "",
+        ""
+      ]
+    },
+    "folders": {
+      "/repo/": [
+        {
+          "name": ".git",
+          "kind": "dir",
+          "size": 0,
+          "mtimeMs": 0,
+          "isLink": false
+        },
+        {
+          "name": ".gitignore",
+          "kind": "file",
+          "size": 18,
+          "mtimeMs": 0,
+          "isLink": false
+        },
+        {
+          "name": "committed.txt",
+          "kind": "file",
+          "size": 8,
+          "mtimeMs": 1,
+          "isLink": false
+        },
+        {
+          "name": "dirtier.txt",
+          "kind": "file",
+          "size": 21,
+          "mtimeMs": 1,
+          "isLink": false
+        },
+        {
+          "name": "dirty.txt",
+          "kind": "file",
+          "size": 9,
+          "mtimeMs": 0,
+          "isLink": false
+        },
+        {
+          "name": "edited.txt",
+          "kind": "file",
+          "size": 85,
+          "mtimeMs": 1,
+          "isLink": false
+        },
+        {
+          "name": "grown.txt",
+          "kind": "file",
+          "size": 5242880,
+          "mtimeMs": 1,
+          "isLink": false
+        },
+        {
+          "name": "ignored-later.txt",
+          "kind": "file",
+          "size": 7,
+          "mtimeMs": 0,
+          "isLink": false
+        },
+        {
+          "name": "large-untouched.bin",
+          "kind": "file",
+          "size": 5242880,
+          "mtimeMs": 0,
+          "isLink": false
+        },
+        {
+          "name": "large.bin",
+          "kind": "file",
+          "size": 5242881,
+          "mtimeMs": 1,
+          "isLink": false
+        },
+        {
+          "name": "locked.txt",
+          "kind": "file",
+          "size": 7,
+          "mtimeMs": 0,
+          "isLink": false
+        },
+        {
+          "name": "nested",
+          "kind": "dir",
+          "size": 0,
+          "mtimeMs": 0,
+          "isLink": false
+        },
+        {
+          "name": "new folder",
+          "kind": "dir",
+          "size": 0,
+          "mtimeMs": 0,
+          "isLink": false
+        },
+        {
+          "name": "renamed.txt",
+          "kind": "file",
+          "size": 51,
+          "mtimeMs": 0,
+          "isLink": false
+        },
+        {
+          "name": "untracked.txt",
+          "kind": "file",
+          "size": 7,
+          "mtimeMs": 0,
+          "isLink": false
+        }
+      ],
+      "/repo/new folder/": [
+        {
+          "name": "cloned",
+          "kind": "dir",
+          "size": 0,
+          "mtimeMs": 0,
+          "isLink": false
+        },
+        {
+          "name": "設定.ts",
+          "kind": "file",
+          "size": 4,
+          "mtimeMs": 0,
+          "isLink": false
+        }
+      ]
+    },
+    "files": {},
+    "stats": {
+      "/repo/nested/": {
+        "kind": "dir",
+        "size": 0,
+        "mtimeMs": 0,
+        "isLink": false
+      },
+      "/repo/new folder/cloned/": {
+        "kind": "dir",
+        "size": 0,
+        "mtimeMs": 0,
+        "isLink": false
+      }
+    }
+  },
+  "a turn that changed nothing": {
+    "runs": {
+      "/repo> git rev-parse --show-toplevel": [
+        0,
+        "/repo\n",
+        ""
+      ],
+      "/repo> git rev-parse --path-format=absolute --git-path index --git-path objects": [
+        0,
+        "/repo/.git/index\n/repo/.git/objects\n",
+        ""
+      ],
+      "/repo> mktemp -d": [
+        0,
+        "/record\n",
+        ""
+      ],
+      "/repo> cp -p /repo/.git/index /record/index": [
+        0,
+        "",
+        ""
+      ],
+      "/repo> git ls-files --modified --others --exclude-standard --deduplicate -z": [
+        0,
+        "a.ts\u0000",
+        ""
+      ],
+      "/repo> git -c core.splitIndex=false -c core.safecrlf=false -c core.hooksPath=/dev/null -c core.compression=0 -c core.bigFileThreshold=1 add --all --sparse --ignore-errors -- .": [
+        0,
+        "",
+        ""
+      ],
+      "/repo> git -c core.splitIndex=false write-tree --missing-ok": [
+        0,
+        "a4a30be367084bad0613b8fef486c48fe39f84d6\n",
+        ""
+      ]
+    },
+    "folders": {
+      "/repo/": [
+        {
+          "name": ".git",
+          "kind": "dir",
+          "size": 0,
+          "mtimeMs": 0,
+          "isLink": false
+        },
+        {
+          "name": "a.ts",
+          "kind": "file",
+          "size": 4,
+          "mtimeMs": 0,
+          "isLink": false
+        }
+      ]
+    },
+    "files": {}
+  },
+  "a turn that changed nothing, ended": {
+    "runs": {
+      "/repo> git ls-files --modified --others --exclude-standard --deduplicate -z": [
+        0,
+        "",
+        ""
+      ],
+      "/repo> git -c core.splitIndex=false write-tree --missing-ok": [
+        0,
+        "a4a30be367084bad0613b8fef486c48fe39f84d6\n",
+        ""
+      ],
+      "/repo> git rev-parse --show-toplevel": [
+        0,
+        "/repo\n",
+        ""
+      ],
+      "/repo> git symbolic-ref --quiet --short HEAD": [
+        0,
+        "main\n",
+        ""
+      ],
+      "/repo> git rev-parse --verify --quiet --short HEAD": [
+        0,
+        "627bb14\n",
+        ""
+      ],
+      "/repo> git -c core.quotePath=false -c diff.autoRefreshIndex=true diff --no-color --no-ext-diff --no-textconv --no-relative --src-prefix=a/ --dst-prefix=b/ --submodule=short -M --raw --numstat -z a4a30be367084bad0613b8fef486c48fe39f84d6 a4a30be367084bad0613b8fef486c48fe39f84d6 --": [
+        0,
+        "",
+        ""
+      ],
+      "/repo> rm -rf /record": [
+        0,
+        "",
+        ""
+      ]
+    },
+    "folders": {},
+    "files": {}
+  },
+  "a turn before the first commit": {
+    "runs": {
+      "/repo> git rev-parse --show-toplevel": [
+        0,
+        "/repo\n",
+        ""
+      ],
+      "/repo> git rev-parse --path-format=absolute --git-path index --git-path objects": [
+        0,
+        "/repo/.git/index\n/repo/.git/objects\n",
+        ""
+      ],
+      "/repo> mktemp -d": [
+        0,
+        "/record\n",
+        ""
+      ],
+      "/repo> cp -p /repo/.git/index /record/index": [
+        1,
+        "",
+        "cp: /repo/.git/index: No such file or directory\n"
+      ],
+      "/repo> git ls-files --modified --others --exclude-standard --deduplicate -z": [
+        0,
+        "a.ts\u0000",
+        ""
+      ],
+      "/repo> git -c core.splitIndex=false -c core.safecrlf=false -c core.hooksPath=/dev/null -c core.compression=0 -c core.bigFileThreshold=1 add --all --sparse --ignore-errors -- .": [
+        0,
+        "",
+        ""
+      ],
+      "/repo> git -c core.splitIndex=false write-tree --missing-ok": [
+        0,
+        "fa7e4766c476d1b99e22d60e48dbedd6e824c60b\n",
+        ""
+      ]
+    },
+    "folders": {
+      "/repo/": [
+        {
+          "name": ".git",
+          "kind": "dir",
+          "size": 0,
+          "mtimeMs": 0,
+          "isLink": false
+        },
+        {
+          "name": "a.ts",
+          "kind": "file",
+          "size": 2,
+          "mtimeMs": 0,
+          "isLink": false
+        }
+      ]
+    },
+    "files": {}
+  },
+  "a turn before the first commit, ended": {
+    "runs": {
+      "/repo> git ls-files --modified --others --exclude-standard --deduplicate -z": [
+        0,
+        "b.ts\u0000",
+        ""
+      ],
+      "/repo> git -c core.splitIndex=false -c core.safecrlf=false -c core.hooksPath=/dev/null -c core.compression=0 -c core.bigFileThreshold=1 add --all --sparse --ignore-errors -- .": [
+        0,
+        "",
+        ""
+      ],
+      "/repo> git -c core.splitIndex=false write-tree --missing-ok": [
+        0,
+        "e45f60a2f62cd9abe24d8b80abd6b1cf9c5ec368\n",
+        ""
+      ],
+      "/repo> git rev-parse --show-toplevel": [
+        0,
+        "/repo\n",
+        ""
+      ],
+      "/repo> git symbolic-ref --quiet --short HEAD": [
+        0,
+        "main\n",
+        ""
+      ],
+      "/repo> git rev-parse --verify --quiet --short HEAD": [
+        1,
+        "",
+        ""
+      ],
+      "/repo> git -c core.quotePath=false -c diff.autoRefreshIndex=true diff --no-color --no-ext-diff --no-textconv --no-relative --src-prefix=a/ --dst-prefix=b/ --submodule=short -M --raw --numstat -z fa7e4766c476d1b99e22d60e48dbedd6e824c60b e45f60a2f62cd9abe24d8b80abd6b1cf9c5ec368 --": [
+        0,
+        ":000000 100644 0000000 6178079 A\u0000b.ts\u00001\t0\tb.ts\u0000",
+        ""
+      ],
+      "/repo> git -c core.quotePath=false -c diff.autoRefreshIndex=true diff --no-color --no-ext-diff --no-textconv --no-relative --src-prefix=a/ --dst-prefix=b/ --submodule=short -M --patch -U3 --inter-hunk-context=0 fa7e4766c476d1b99e22d60e48dbedd6e824c60b e45f60a2f62cd9abe24d8b80abd6b1cf9c5ec368 -- b.ts": [
+        0,
+        "diff --git a/b.ts b/b.ts\nnew file mode 100644\nindex 0000000..6178079\n--- /dev/null\n+++ b/b.ts\n@@ -0,0 +1 @@\n+b\n",
+        ""
+      ],
+      "/repo> git grep --no-color --no-recurse-submodules --count -z -I -e  e45f60a2f62cd9abe24d8b80abd6b1cf9c5ec368 -- b.ts": [
+        0,
+        "e45f60a2f62cd9abe24d8b80abd6b1cf9c5ec368:b.ts\u00001\n",
+        ""
+      ],
+      "/repo> rm -rf /record": [
+        0,
+        "",
+        ""
+      ]
+    },
+    "folders": {
+      "/repo/": [
+        {
+          "name": ".git",
+          "kind": "dir",
+          "size": 0,
+          "mtimeMs": 0,
+          "isLink": false
+        },
+        {
+          "name": "a.ts",
+          "kind": "file",
+          "size": 2,
+          "mtimeMs": 0,
+          "isLink": false
+        },
+        {
+          "name": "b.ts",
+          "kind": "file",
+          "size": 2,
+          "mtimeMs": 0,
+          "isLink": false
+        }
+      ]
+    },
+    "files": {}
+  },
+  "a turn, own settings": {
+    "runs": {
+      "/repo> git rev-parse --show-toplevel": [
+        0,
+        "/repo\n",
+        ""
+      ],
+      "/repo> git rev-parse --path-format=absolute --git-path index --git-path objects": [
+        0,
+        "/repo/.git/index\n/repo/.git/objects\n",
+        ""
+      ],
+      "/repo> mktemp -d": [
+        0,
+        "/record\n",
+        ""
+      ],
+      "/repo> cp -p /repo/.git/index /record/index": [
+        0,
+        "",
+        ""
+      ],
+      "/repo> git ls-files --modified --others --exclude-standard --deduplicate -z": [
+        0,
+        "",
+        ""
+      ],
+      "/repo> git -c core.splitIndex=false write-tree --missing-ok": [
+        0,
+        "728f652b240f342ac2c9fee9706bd27f0a57abd0\n",
+        ""
+      ]
+    },
+    "folders": {},
+    "files": {}
+  },
+  "a turn, own settings, ended": {
+    "runs": {
+      "/repo> git ls-files --modified --others --exclude-standard --deduplicate -z": [
+        0,
+        "outside/new.ts\u0000inside/a.ts\u0000",
+        ""
+      ],
+      "/repo> git -c core.splitIndex=false -c core.safecrlf=false -c core.hooksPath=/dev/null -c core.compression=0 -c core.bigFileThreshold=1 add --all --sparse --ignore-errors -- .": [
+        0,
+        "",
+        ""
+      ],
+      "/repo> git -c core.splitIndex=false write-tree --missing-ok": [
+        0,
+        "5f4f5132966e520d601865b85a05ffe81cf1e2ea\n",
+        ""
+      ],
+      "/repo> git rev-parse --show-toplevel": [
+        0,
+        "/repo\n",
+        ""
+      ],
+      "/repo> git symbolic-ref --quiet --short HEAD": [
+        0,
+        "main\n",
+        ""
+      ],
+      "/repo> git rev-parse --verify --quiet --short HEAD": [
+        0,
+        "b9372ff\n",
+        ""
+      ],
+      "/repo> git -c core.quotePath=false -c diff.autoRefreshIndex=true diff --no-color --no-ext-diff --no-textconv --no-relative --src-prefix=a/ --dst-prefix=b/ --submodule=short -M --raw --numstat -z 728f652b240f342ac2c9fee9706bd27f0a57abd0 5f4f5132966e520d601865b85a05ffe81cf1e2ea --": [
+        0,
+        ":100644 100644 7898192 8f291bc M\u0000inside/a.ts\u0000:000000 100644 0000000 06d10a5 A\u0000outside/new.ts\u00001\t0\tinside/a.ts\u00001\t0\toutside/new.ts\u0000",
+        ""
+      ],
+      "/repo> git -c core.quotePath=false -c diff.autoRefreshIndex=true diff --no-color --no-ext-diff --no-textconv --no-relative --src-prefix=a/ --dst-prefix=b/ --submodule=short -M --patch -U3 --inter-hunk-context=0 728f652b240f342ac2c9fee9706bd27f0a57abd0 5f4f5132966e520d601865b85a05ffe81cf1e2ea -- inside/a.ts outside/new.ts": [
+        0,
+        "diff --git a/inside/a.ts b/inside/a.ts\nindex 7898192..8f291bc 100644\n--- a/inside/a.ts\n+++ b/inside/a.ts\n@@ -1 +1,2 @@\n a\n+both\ndiff --git a/outside/new.ts b/outside/new.ts\nnew file mode 100644\nindex 0000000..06d10a5\n--- /dev/null\n+++ b/outside/new.ts\n@@ -0,0 +1 @@\n+outside\n",
+        ""
+      ],
+      "/repo> git grep --no-color --no-recurse-submodules --count -z -I -e  5f4f5132966e520d601865b85a05ffe81cf1e2ea -- inside/a.ts outside/new.ts": [
+        0,
+        "5f4f5132966e520d601865b85a05ffe81cf1e2ea:inside/a.ts\u00002\n5f4f5132966e520d601865b85a05ffe81cf1e2ea:outside/new.ts\u00001\n",
+        ""
+      ],
+      "/repo> rm -rf /record": [
+        0,
+        "",
+        ""
+      ]
+    },
+    "folders": {
+      "/repo/outside/": [
+        {
+          "name": "new.ts",
+          "kind": "file",
+          "size": 8,
+          "mtimeMs": 0,
+          "isLink": false
+        }
+      ],
+      "/repo/inside/": [
+        {
+          "name": "a.ts",
+          "kind": "file",
+          "size": 8,
+          "mtimeMs": 0,
+          "isLink": false
+        },
+        {
+          "name": "new.ts",
+          "kind": "file",
+          "size": 4,
+          "mtimeMs": 0,
+          "isLink": false
+        }
+      ]
+    },
     "files": {}
   }
 } satisfies Record<string, unknown>

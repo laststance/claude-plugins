@@ -27,7 +27,7 @@ export async function findBase($: EngineInterface, top: string, picked: string |
   const ref = [...pickedRefs, ...defaults].find(candidate => existing.has(candidate))
   if (ref === undefined) return null
 
-  const { exitCode, stdout: commit } = await runGit($, top, mergeBaseArguments(ref), [0, 1])
+  const { exitCode, stdout: commit } = await runGit($, top, mergeBaseArguments(ref), { answers: [0, 1] })
   if (exitCode === 1) return null
   return { name: (existing.get(ref) || ref).replace(/^refs\/(heads|remotes)\//, ''), commit: commit.trim() }
 }

@@ -2,6 +2,7 @@ import type { EngineInterface } from 'claude-code'
 
 import type { ChangesView } from '../../../types'
 import type { Diff } from '../types'
+import { addLeftOut } from './addLeftOut'
 import { changedFiles } from './changedFiles'
 import { findSides } from './findSides'
 import { BRANCH_ARGUMENTS, HEAD_ARGUMENTS, listArguments, UNMERGED_ARGUMENTS } from './gitArguments'
@@ -28,9 +29,10 @@ export async function* readDiff(
   top: string,
   view: Pick<ChangesView, 'scope' | 'base' | 'commit' | 'shownLargeFiles' | 'markedFile'>,
 ): AsyncGenerator<Diff> {
-  const [branchName, head] = await Promise.all([runGit($, top, BRANCH_ARGUMENTS, [0, 1]), runGit($, top, HEAD_ARGUMENTS, [0, 1])])
+  const answers = [0, 1]
+  const [branchName, head] = await Promise.all([runGit($, top, BRANCH_ARGUMENTS, { answers }), runGit($, top, HEAD_ARGUMENTS, { answers })])
   const branch = (branchName.stdout || head.stdout).trim()
-  const comparison = await findSides($, top, view, { branch, hasCommit: head.exitCode === 0 })
+  const { leftOut, ...comparison } = await findSides($, top, view, { branch, hasCommit: head.exitCode === 0 })
   const { scope, sides } = comparison
   if (sides === null) {
     yield { ...comparison, branch, files: [], moreUntracked: 0, isUntrackedCut: false }
@@ -38,14 +40,14 @@ export async function* readDiff(
   }
 
   const [list, unmerged, untracked] = await Promise.all([
-    runGit($, top, listArguments(sides.compared)),
+    runGit($, top, listArguments(sides.compared), { env: sides.env }),
     // Against a commit Git lists a file in conflict as modified
     scope === 'branch' ? listUnmerged($, top) : new Set<string>(),
     sides.newSide === 'disk' ? listUntracked($, top) : { files: [], more: 0, isCut: false },
   ])
   // The counts come after all the names, so a list that was cut has none
   if (list.isCut) throw new Error('Too many changed files')
-  const listed = parseList(list.stdout).map(file => (unmerged.has(file.path) ? { ...file, state: 'U' as const } : file))
+  const listed = addLeftOut(parseList(list.stdout), leftOut.start, leftOut.end).map(file => (unmerged.has(file.path) ? { ...file, state: 'U' as const } : file))
 
   let diff: Diff = {
     ...comparison,

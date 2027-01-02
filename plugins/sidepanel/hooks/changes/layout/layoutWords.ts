@@ -36,6 +36,7 @@ export function layoutWords(status: Exclude<DiffStatus, { kind: 'no-repository' 
         unstaged: 'No unstaged changes',
         staged: 'No staged changes',
         commit: diff.sides === null ? 'No commits yet' : 'No changes in this commit',
+        'last-turn': diff.sides === null ? 'No turn yet' : 'No changes in the last turn',
       }
       return { above, instead: plain(nothing[diff.scope]) }
     }

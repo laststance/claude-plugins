@@ -12,13 +12,20 @@ export type GitAnswer = { exitCode: number; stdout: string; isCut: boolean }
  * @param $ - The engine interface.
  * @param folder - Where Git runs: the top folder of the repository, or the session's folder while that is looked for.
  * @param args - The command and its arguments, without `git`.
- * @param answers - The exit codes that are an answer. 1 is one only where Git's page says so, since a killed Git ends in 1 too.
+ * @param options - `answers`: the exit codes that are an answer. 1 is one only where Git's page says so, since a killed Git ends
+ * in 1 too. `env`: what differs from the environment every command gets. `timeoutMs`: how long Git may take, 30 seconds when
+ * left out.
  * @returns What Git wrote.
  * @throws With the line of Git's error output that says why, such as `fatal: bad object HEAD`, else with its last one. Also when
  * there is no Git, or it runs out of time.
  */
-export async function runGit($: EngineInterface, folder: string, args: readonly string[], answers: readonly number[] = [0]): Promise<GitAnswer> {
-  const { exitCode, stdout, stderr, isStdoutTruncated } = await $.process.run(['git', ...args], { cwd: folder, env: ENVIRONMENT })
+export async function runGit(
+  $: EngineInterface,
+  folder: string,
+  args: readonly string[],
+  { answers = [0], env = {}, timeoutMs }: { answers?: readonly number[]; env?: Readonly<Record<string, string>>; timeoutMs?: number } = {},
+): Promise<GitAnswer> {
+  const { exitCode, stdout, stderr, isStdoutTruncated } = await $.process.run(['git', ...args], { cwd: folder, env: { ...ENVIRONMENT, ...env }, timeoutMs })
   if (!answers.includes(exitCode)) {
     const lines = stderr.trim().split('\n')
     // Warnings can stand before the reason, and advice after it

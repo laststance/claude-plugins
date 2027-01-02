@@ -65,9 +65,9 @@ async function readFile($: EngineInterface, file: ChangedFile, hunks: readonly H
 /** Reads the new side of a file from where it stands. */
 async function readText($: EngineInterface, top: string, path: string): Promise<string> {
   const status = getDiffStatus()
-  const newSide = (status.kind === 'ready' ? status.diff.sides?.newSide : undefined) ?? 'disk'
-  if (newSide === 'disk') return await $.fs.read(`${top}/${path}`)
-  const { stdout, isCut } = await runGit($, top, fileArguments(newSide, path))
+  const sides = status.kind === 'ready' ? status.diff.sides : null
+  if (sides === null || sides.newSide === 'disk') return await $.fs.read(`${top}/${path}`)
+  const { stdout, isCut } = await runGit($, top, fileArguments(sides.newSide, path), { env: sides.env })
   if (isCut) throw new Error('more than 4 MiB')
   return stdout
 }
