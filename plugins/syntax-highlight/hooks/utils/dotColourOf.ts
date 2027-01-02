@@ -3,8 +3,7 @@
  * `inactive` (grey) until the call has a result and `success` (green) once it has one.
  *
  * Read from the result, as Claude Code reads it (seen on 2.1.350), not from `isRunning`: a call with no result yet is grey
- * whether it runs or not. Called by the `ToolUse` hook for a standalone row and a `show_code` panel, and for each grouped
- * row.
+ * whether it runs or not. Called by the `ToolUse` hook for a standalone row, and for each grouped row.
  *
  * @param props - The row's props.
  * @returns the theme colour of the dot

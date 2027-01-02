@@ -62,7 +62,7 @@ const standInForWorker = (on: On, verdictFor: (text: string, attempt: number) =>
   })
   on('process.run', (_, e) => {
     const asked = JSON.parse(String(e.init?.stdin ?? '{}')) as Record<string, unknown>
-    const text = String(asked.output ?? asked.code ?? asked.command ?? '')
+    const text = String(asked.output ?? asked.command ?? '')
     const attempt = (attempts.get(text) ?? 0) + 1
     attempts.set(text, attempt)
     seen.runs.push(text)

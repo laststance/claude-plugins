@@ -6,7 +6,7 @@ A Claude Code mod that syntax-highlights the commands Claude runs **and what the
 
 ![Bash commands and their output, coloured](docs/syntax-highlight.png)
 
-It is a fork of [syntax-cmd](https://github.com/Lucasbk38/claude-syntax-cmd) by Lucasbk38, which colours the commands; this fork adds the output. Everything syntax-cmd does is kept.
+It is a fork of [syntax-cmd](https://github.com/Lucasbk38/claude-syntax-cmd) by Lucasbk38, which colours the commands; this fork adds the output. Everything syntax-cmd does is kept, except its `show_code` tool. This mod gives Claude no tool and adds nothing to what is sent to the model.
 
 ## Install
 
@@ -28,7 +28,7 @@ Requires `node` on the PATH and Claude Code 2.1.330 or later (tested with 2.1.33
 
 ## What gets coloured
 
-**Commands** (the `Bash(...)` row), as syntax-cmd does: the shell, kept dim, and code inside it in its own language (`node -e`, `python -c`, heredocs, `cat > file.py <<EOF`). Claude can also show you a snippet in full colour with the `show_code` tool. The row is drawn in Claude Code's own layout: lines after the first, and the rows a long line wraps into, start under the bracket. It waits for its colours, at most 1.5 s, before it is first drawn, so a command taller than the screen is coloured from its first row; the command itself is not held. Why: [docs/adr/0005](docs/adr/0005-a-command-row-waits-for-its-colours.md).
+**Commands** (the `Bash(...)` row), as syntax-cmd does: the shell, kept dim, and code inside it in its own language (`node -e`, `python -c`, heredocs, `cat > file.py <<EOF`). The row is drawn in Claude Code's own layout: lines after the first, and the rows a long line wraps into, start under the bracket. It waits for its colours, at most 1.5 s, before it is first drawn, so a command taller than the screen is coloured from its first row; the command itself is not held. Why: [docs/adr/0005](docs/adr/0005-a-command-row-waits-for-its-colours.md).
 
 **Output** (the block under the row, after `⎿`). Characters are never changed, only coloured. How a block is read:
 
@@ -75,7 +75,6 @@ In Claude Code: `/config`, then the `syntax-highlight` rows.
 | `theme` | empty | theme name override (e.g. `One Dark Pro`) |
 | `strength` | `0.55` | colour strength of Bash commands (0 grey, 1 full) |
 | `outputStrength` | `0.75` | same for what a command prints; uncoloured text stays as it is |
-| `codeStrength` | `1` | same for `show_code` output |
 | `collapsedLines` | `3` | lines of a long command shown before "ctrl+o to expand" |
 
 `editor: auto` picks the IDE Claude Code is connected to, else `$VISUAL`/`$EDITOR`, else the first editor found. `editor: bundled` reads no editor on this machine: it draws with the grammars and themes that ship with the mod (Dark+, or the bundled theme `theme` names), so the colours are the same on every machine.

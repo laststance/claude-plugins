@@ -7,8 +7,6 @@ declare function setTimeout(callback: () => void, ms: number): unknown
 declare function clearTimeout(handle: unknown): void
 
 const PLUGIN = 'syntax-highlight'
-// the tool the mod registers for Claude to show a snippet, as Claude Code names it
-const SHOW_CODE = 'mcp__syntax-highlight__show_code'
 const CLAUDE_CODE_DRAWS = 'claude code draws this row'
 const CWD_NOTICE = '\nShell cwd was reset to /Users/me/project'
 const MEMORY_COMMAND = 'cd /Users/me/.claude/projects/app/memory; cat deploy-lock.md'
@@ -42,7 +40,7 @@ const standInForClaudeCode = (on: On): Seen => {
   on('process.run', (_, e) => {
     const asked = JSON.parse(String(e.init?.stdin ?? '{}')) as Record<string, unknown>
     seen.workerInputs.push(asked)
-    const text = String(asked.output ?? asked.code ?? asked.command ?? '')
+    const text = String(asked.output ?? asked.command ?? '')
     const lines = text.split('\n').map(t => (t === '' ? [] : [{ t, fg: '#ff0000', b: false, i: false, u: false }]))
 
     return {
@@ -622,62 +620,6 @@ test('an expanded block whose empty rows bring its text past what one drawing sh
   expect((await block.findAll({ type: 'Text' })).map(t => t.text)).toEqual([CLAUDE_CODE_DRAWS])
   expect(seen.drawnByClaudeCode.at(-1)).toEqual(output)
   for (const handle of [block, row]) await handle.unmount()
-})
-
-test('a show_code panel whose colours 200 newer commands pushed out of the cache is coloured again when drawn', { timeoutMs: 60_000 }, async ($, on) => {
-  // Arrange: a worker answering at once, and a count of the redraws asked as each colouring is kept
-  const asked: string[] = []
-  let kept = 0
-  let wanted = 0
-  let onKept: () => void = () => {}
-  const colouringsKept = (count: number) =>
-    new Promise<void>(resolve => {
-      wanted = count
-      onKept = resolve
-      if (kept >= wanted) resolve()
-    })
-  on('ui.render', ($, e) => {
-    const { Text } = $.ui.resolve(e)
-
-    return <Text>{CLAUDE_CODE_DRAWS}</Text>
-  })
-  on('process.run', (_, e) => {
-    const input = JSON.parse(String(e.init?.stdin ?? '{}')) as Record<string, unknown>
-    const text = String(input.code ?? input.command ?? '')
-    asked.push(text)
-    const lines = [[{ t: text, fg: '#ff0000', b: false, i: false, u: false }]]
-
-    return { value: { exitCode: 0, stdout: JSON.stringify({ editor: 'test', theme: 'test', lines }), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
-  })
-  on('ui.invalidate', (_, e, next) => {
-    kept++
-    if (kept >= wanted) onKept()
-
-    return next(e)
-  })
-  const snippet = {
-    plugin: PLUGIN,
-    surface: 'terminal',
-    component: 'ToolUse',
-    requestId: 'call-56',
-    props: { tool_use_id: 'call-56', tool: SHOW_CODE, input: { code: 'const deploy = 1', language: 'ts' }, isRunning: false, isErrored: false, isInterrupted: false, isExpanded: true },
-  } as const
-  const panel = await $.ui.mount(snippet)
-  await colouringsKept(1)
-  await panel.redraw()
-  const rows: Array<{ unmount: () => Promise<void> }> = []
-  for (let n = 0; n < 200; n++) rows.push(await $.ui.mount(commandRow(`call-push-${n}`, `cat push-${n}.md`)))
-  await colouringsKept(201)
-
-  // Act: the panel is drawn again, and once more when its colours are back
-  await panel.redraw()
-  await colouringsKept(202)
-  await panel.redraw()
-
-  // Assert: the snippet went to a worker again, and the panel is the mod's
-  expect(asked.filter(text => text === 'const deploy = 1')).toHaveLength(2)
-  expect((await panel.findAll({ type: 'Text' })).map(t => t.text)).not.toContain(CLAUDE_CODE_DRAWS)
-  for (const handle of [panel, ...rows]) await handle.unmount()
 })
 
 test('a diff -u that exits 1 because the files differ has its diff coloured', async ($, on) => {
@@ -1934,7 +1876,6 @@ test('a resumed call\'s row is not waited for', async ($, on) => {
     return next(e)
   })
   on('session.messages', () => ({ value: conversation }))
-  on('tool.register', (_, e) => ({ value: { tool: e.name } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   await $.session.start({ cwd: '/Users/me/project', surface: 'terminal', isInteractive: true })
   await workerAsked
@@ -1989,7 +1930,6 @@ test('a resumed Command row taller than the main screen stays as Claude Code dre
     return next(e)
   })
   on('session.messages', () => ({ value: conversation }))
-  on('tool.register', (_, e) => ({ value: { tool: e.name } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   await $.session.start({ cwd: '/Users/me/project', surface: 'terminal', isInteractive: true })
   await bothKept
@@ -2006,6 +1946,26 @@ test('a resumed Command row taller than the main screen stays as Claude Code dre
   expect(await textsOf(tallInFullscreen)).toContainEqual({ text: 'echo step 39', color: COMMAND_RED })
   expect(await textsOf(shortRow)).toContainEqual({ text: 'echo short', color: COMMAND_RED })
   for (const handle of [tallInFullscreen, shortRow, tallRow]) await handle.unmount()
+})
+
+// Value: protects=no tool of the mod is in what Claude Code sends to the model, so the mod takes no tokens of a request; fails_when=the session start registers a tool with Claude Code, as 0.1.6 did with show_code;
+//   no_claim=the request itself: the kit sends none
+test('a session started with the mod gives Claude no tool of the mod, so none is sent to the model', async ($, on) => {
+  // Arrange: a new conversation, and a note of each tool Claude Code is asked to add
+  const toolsRegistered: string[] = []
+  on('tool.register', (_, e) => {
+    toolsRegistered.push(e.name)
+
+    return { value: { tool: e.name } }
+  })
+  on('session.messages', () => ({ value: [] }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+
+  // Act
+  await $.session.start({ cwd: '/Users/me/project', surface: 'terminal', isInteractive: true })
+
+  // Assert
+  expect(toolsRegistered).toEqual([])
 })
 
 // Value: protects=the dot of a standalone and of a grouped row follows the call's result and its errors, not isRunning; fails_when=a call with no result has a green dot;
