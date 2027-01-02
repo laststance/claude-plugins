@@ -19,8 +19,16 @@ type Shown = { view: ChangesView; reading: Reading }
  * @returns The new `diffTop`.
  */
 export function topAfter(before: Shown, after: Shown): number {
+  if (isOtherChange(before, after)) return 0
   const rows = rowsOf(before.view, before.reading)
   return keepPlace(rows, drawnTop(before, rows), rowsOf(after.view, after.reading))
+}
+
+/** Whether another commit or turn shows now. It has files of its own, and a file both have is no place to begin. */
+function isOtherChange(before: Shown, after: Shown): boolean {
+  const [left, right] = [diffIn(before.reading), diffIn(after.reading)]
+  if (left === null || right === null || left.comparison === right.comparison) return false
+  return [left.scope, right.scope].some(scope => scope === 'commit' || scope === 'last-turn')
 }
 
 /** Gives the first row as it is drawn, which is another one than `diffTop` where the list has too few rows below that. */

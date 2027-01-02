@@ -2,6 +2,7 @@ import { describe, expect, mock, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 
 import type { ChangesView, Scope } from '../types'
+import { adoptDiff } from '../hooks/changes/adoptDiff'
 import { getDiffStatus, getReading } from '../hooks/changes/diffState'
 import { getPullRequest, openPullRequest } from '../hooks/changes/git/pullRequest'
 import { readUnmodified } from '../hooks/changes/git/readUnmodified'
@@ -10,7 +11,7 @@ import { setChangesShown } from '../hooks/changes/git/setChangesShown'
 import { findUnsearched, locateContexts } from '../hooks/changes/locateContexts'
 import { openLines } from '../hooks/changes/openLines'
 import { rowsOf } from '../hooks/changes/rowsOf'
-import type { ChangedFile } from '../hooks/changes/types'
+import type { ChangedFile, Sides } from '../hooks/changes/types'
 import { changeView, getView } from '../hooks/changes/viewState'
 import { changed, changesWorld, diffOf, mountChanges } from './changesWorld'
 import { recorded, standIn } from './fixtures/standIn'
@@ -28,6 +29,8 @@ type SmallRepository = {
   changed: { staged: string; unstaged: string }
   /** How many lines of it are new. */
   added: number
+  /** Whether the folder is no repository. */
+  isGone: boolean
   /** When set, `git diff` fails with it. */
   error: string | null
   /** When set, the list waits for it. */
@@ -38,12 +41,13 @@ type SmallRepository = {
 
 /** Makes a repository for one test. Each has a folder of its own, since the mod remembers what it read of the last one. */
 function smallRepository(top: string): SmallRepository {
-  return { top, branch: 'main', changed: { staged: 'staged.ts', unstaged: 'unstaged.ts' }, added: 1, error: null, hold: null, pullRequest: { exitCode: 1 } }
+  return { top, branch: 'main', changed: { staged: 'staged.ts', unstaged: 'unstaged.ts' }, added: 1, isGone: false, error: null, hold: null, pullRequest: { exitCode: 1 } }
 }
 
 /** Answers as Git, `gh` and `open` would. */
 async function answer(repository: SmallRepository, argv: readonly string[]): Promise<Ran> {
   if (argv[0] === 'gh') return repository.pullRequest
+  if (repository.isGone) return { exitCode: 128, stderr: 'fatal: not a git repository (or any of the parent directories): .git\n' }
   if (argv.includes('--show-toplevel')) return { stdout: `${repository.top}\n` }
   if (argv.includes('symbolic-ref')) return { stdout: `${repository.branch}\n` }
   const path = repository.changed[argv.includes('--cached') ? 'staged' : 'unstaged']
@@ -66,6 +70,13 @@ function shown(): string {
   return `${status.diff.scope}: ${files}${status.isRefreshing ? ', refreshing' : ''}${status.error === null ? '' : `, error: ${status.error}`}`
 }
 
+/** What the diff that shows compares. */
+function sidesNow(): Sides {
+  const status = getDiffStatus()
+  if (status.kind !== 'ready' || status.diff.sides === null) throw new Error('nothing is compared')
+  return status.diff.sides
+}
+
 /** Opens Changes on a repository, with the clock where the reading has not started yet. */
 async function openOn(repository: SmallRepository, scope: Scope = 'staged') {
   const world = standIn({ run: argv => answer(repository, argv), read: () => 'x\n' }, repository.top)
@@ -80,6 +91,8 @@ async function openPanel($: Engine, on: On) {
   const clock = mock.clock(on)
   const repository = smallRepository('/repo')
   const commands: string[] = []
+  /** Where the panel stands: whether the tab of another plugin's pane covers it, and how often something in it has changed. */
+  const seat = { isOpen: false, isCovered: false, changes: 0 }
   mock.store(on)
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.surfaces', () => ({ value: ['terminal'] }))
@@ -89,7 +102,15 @@ async function openPanel($: Engine, on: On) {
   on('command.run', () => ({ text: 'moved' }))
   on('tool.call', () => ({ result: 'done' }) as never)
   on('turn.complete', (_, e) => ({ text: e.answer }))
-  on('ui.open', () => ({ value: { isPlaced: true } }) as never)
+  on('ui.open', () => {
+    seat.isOpen = true
+    return { value: { isPlaced: true } }
+  })
+  on('ui.panes', () => ({ value: seat.isOpen ? [{ id: 'sidepanel', title: 'Side panel', isShown: !seat.isCovered, isFocused: false, isPlaced: true }] : [] }))
+  on('state.set', { plugin: 'sidepanel' }, (_, e, next) => {
+    seat.changes += 1
+    return next(e)
+  })
   on('process.run', async (_, { argv }) => {
     commands.push(argv.join(' '))
     return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false, ...(await answer(repository, argv)) } }
@@ -105,7 +126,7 @@ async function openPanel($: Engine, on: On) {
   } as never)
   await panel.press({ key: 'open-changes' })
   await clock.advance(300)
-  return { clock, panel, repository, commands, lists: () => commands.filter(command => command.includes('--raw')).length }
+  return { clock, panel, repository, commands, seat, lists: () => commands.filter(command => command.includes('--raw')).length }
 }
 
 describe('what Changes shows while it reads', () => {
@@ -190,6 +211,30 @@ describe('what Changes shows while it reads', () => {
     refreshDiff($)
     await advance(300)
     expect(shown()).toBe('staged: staged.ts hunks')
+  })
+
+  test('a refresh that failed while a menu lay over the diff still says why when the rows that waited under the menu show', async ($, on) => {
+    // Arrange: the first edit gives a second line, which waits under the menu, and Git fails at the second edit
+    const { clock, panel, repository } = await openPanel($, on)
+    const edit = async () => {
+      await $.tool.call({ tool: 'Bash', command: 'make' } as never)
+      await clock.advance(300)
+    }
+    await panel.press({ key: 'scope menu' })
+    repository.added = 2
+    await edit()
+    repository.error = 'fatal: index file corrupt'
+    await edit()
+
+    // Act
+    await panel.press({ key: 'scope menu' })
+    await clock.advance(100)
+    await panel.redraw()
+
+    // Assert
+    const texts = (await panel.findAll({ type: 'Text' })).map(({ text }) => text)
+    expect(texts).toContain('+2')
+    expect(texts).toContain('Could not refresh: fatal: index file corrupt')
   })
 
   test('without Git on the computer the words name it', async () => {
@@ -550,6 +595,133 @@ describe('when Changes reads', () => {
     expect(whileHidden).toBe(before)
     expect(lists()).toBe(2)
   })
+
+  test('nothing is read while the pane of another plugin covers the panel, not by gh on a new branch either, and the panel that comes back reads once', async ($, on) => {
+    // Arrange
+    const { clock, panel, lists, commands, repository, seat } = await openPanel($, on)
+    const before = commands.length
+    const changesBefore = seat.changes
+
+    // Act
+    seat.isCovered = true
+    repository.branch = 'feature'
+    for (let call = 0; call < 3; call += 1) {
+      await $.tool.call({ tool: 'Edit', file_path: '/repo/a.ts', old_string: 'a', new_string: 'b' } as never)
+      await clock.advance(1_000)
+      // A drawing under the other pane, should one come, starts nothing
+      await panel.redraw()
+      await clock.advance(1_000)
+    }
+    const whileCovered = commands.length
+    const changesWhileCovered = seat.changes - changesBefore
+    seat.isCovered = false
+    await panel.redraw()
+    await clock.advance(1_000)
+
+    // Assert
+    expect(whileCovered).toBe(before)
+    // Claude Code draws a pane that comes back only when something it shows has changed
+    expect(changesWhileCovered).toBe(1)
+    expect(lists()).toBe(2)
+    expect(commands.filter(command => command.startsWith('gh'))).toHaveLength(2)
+  })
+})
+
+describe('a panel that another plugin\'s pane covered', () => {
+  const edit = async ($: Engine, clock: { advance: (ms: number) => Promise<void> }) => {
+    await $.tool.call({ tool: 'Bash', command: 'make' } as never)
+    await clock.advance(1_000)
+  }
+
+  test('a look too short for a reading leaves it due, and changes the panel again so that the next look draws it', async ($, on) => {
+    // Arrange: a reading is due, and the panel shows for a moment
+    const { clock, panel, lists, seat } = await openPanel($, on)
+    seat.isCovered = true
+    await edit($, clock)
+    seat.isCovered = false
+    await panel.redraw()
+    const changesBefore = seat.changes
+
+    // Act
+    seat.isCovered = true
+    await clock.advance(1_000)
+    const changesSince = seat.changes - changesBefore
+    const listsThen = lists()
+    seat.isCovered = false
+    await panel.redraw()
+    await clock.advance(300)
+
+    // Assert
+    expect([changesSince, listsThen, lists()]).toEqual([1, 1, 2])
+  })
+
+  test('a folder that became a repository under the cover shows its changes', async ($, on) => {
+    // Arrange
+    const { clock, panel, repository, seat } = await openPanel($, on)
+    repository.isGone = true
+    await edit($, clock)
+    await panel.redraw()
+    const before = (await panel.findAll({ type: 'Text' })).map(({ text }) => text)
+    seat.isCovered = true
+    repository.isGone = false
+    await edit($, clock)
+
+    // Act
+    seat.isCovered = false
+    await panel.redraw()
+    await clock.advance(300)
+    await panel.redraw()
+
+    // Assert
+    expect(before).toContain('Not a Git repository')
+    expect((await panel.findAll({ type: 'Text' })).map(({ text }) => text)).not.toContain('Not a Git repository')
+  })
+})
+
+describe('the commit that shows', () => {
+  /** A repository whose commits each change a file named after them; `commits` is its branch, newest first. */
+  function committed(top: string) {
+    const repository = { commits: ['b', 'a'], kept: ['b', 'a'] }
+    const run = (argv: readonly string[]): Ran => {
+      if (argv.includes('--show-toplevel')) return { stdout: `${top}\n` }
+      if (argv.includes('--no-walk=unsorted')) {
+        const asked = [argv.at(-3)?.charAt(0), repository.commits[0]].filter(commit => commit !== undefined && repository.kept.includes(commit))
+        return { stdout: asked.map(commit => `${commit?.repeat(40)}\n${'0'.repeat(40)}\n${commit} subject\n`).join('') }
+      }
+      if (argv.includes('--raw')) return { stdout: `:000000 100644 0 1 A\0${argv.at(-2)?.charAt(0)}.ts\0` + `0\t0\t${argv.at(-2)?.charAt(0)}.ts\0` }
+      return {}
+    }
+    return { repository, world: standIn({ run }, top) }
+  }
+
+  test('is the newest one, also after a new one was made, and a picked one stays until Git no longer has it', async () => {
+    // Arrange
+    const { repository, world } = committed('/commits')
+    const { $, advance } = world
+    await setChangesShown($, false)
+    await changeView($, view => ({ ...view, scope: 'commit' }))
+    await setChangesShown($, true)
+    const readAgain = async () => {
+      refreshDiff($)
+      await advance(300)
+      return shown()
+    }
+
+    // Act
+    const first = await readAgain()
+    Object.assign(repository, { commits: ['c', 'b', 'a'], kept: ['c', 'b', 'a'] })
+    const afterANewOne = await readAgain()
+    await changeView($, view => ({ ...view, commit: 'b'.repeat(40) }))
+    const picked = await readAgain()
+    // An amend took `b` and `c` off the branch
+    Object.assign(repository, { commits: ['d', 'a'], kept: ['d', 'c', 'b', 'a'] })
+    const offTheBranch = await readAgain()
+    repository.kept = ['d', 'a']
+    const gone = await readAgain()
+
+    // Assert
+    expect([first, afterANewOne, picked, offTheBranch, gone]).toEqual(['commit: b.ts note', 'commit: c.ts note', 'commit: b.ts note', 'commit: b.ts note', 'commit: d.ts note'])
+  })
 })
 
 describe('Open PR', () => {
@@ -731,8 +903,8 @@ describe('opening unmodified lines', () => {
     const { $ } = await openWith('/gap', 'unstaged', () => text)
 
     // Act
-    const above = await readUnmodified($, file, { from: 1, to: 2 })
-    const below = await readUnmodified($, file, { from: 20, to: 21 })
+    const above = await readUnmodified($, sidesNow(), file, { from: 1, to: 2 })
+    const below = await readUnmodified($, sidesNow(), file, { from: 20, to: 21 })
 
     // Assert
     expect(above).toEqual({ old: 1, new: 1, lines: ['line 1', 'line 2'] })
@@ -744,7 +916,7 @@ describe('opening unmodified lines', () => {
     const { $ } = await openWith('/gap-staged', 'staged', () => 'edited since\n', text)
 
     // Act
-    const lines = await readUnmodified($, file, { from: 1, to: 1 })
+    const lines = await readUnmodified($, sidesNow(), file, { from: 1, to: 1 })
 
     // Assert
     expect(lines).toEqual({ old: 1, new: 1, lines: ['line 1'] })
@@ -762,10 +934,49 @@ describe('opening unmodified lines', () => {
     if (notes === undefined) throw new Error('not in the diff')
 
     // Act
-    const lines = await readUnmodified($, notes, { from: 1, to: 2 })
+    const lines = await readUnmodified($, sidesNow(), notes, { from: 1, to: 2 })
 
     // Assert
     expect([notes.path, lines]).toEqual(['1:notes.txt', { old: 1, new: 1, lines: ['1', '2'] }])
+  })
+
+  test('in Commit they come from the commit, not from the file on disk', async () => {
+    // Arrange: on disk the file has one other line
+    const { $, advance } = standIn(recorded('commits'))
+    await setChangesShown($, false)
+    await changeView($, view => ({ ...view, scope: 'commit', commit: '5e74178581eaf737720c6c4b6ce0aabe1bf178ee' }))
+    await setChangesShown($, true)
+    await advance(300)
+    const status = getDiffStatus()
+    const app = status.kind === 'ready' ? status.diff.files.find(({ path }) => path === 'src/app.ts') : undefined
+    if (app === undefined) throw new Error('not in the diff')
+
+    // Act
+    const lines = await readUnmodified($, sidesNow(), app, { from: 1, to: 3 })
+
+    // Assert
+    expect(lines).toEqual({ old: 1, new: 1, lines: ['function main() {', '1', '2'] })
+  })
+
+  test('they come from the commit the file was read in, also when another entry shows by then', async () => {
+    // Arrange: on disk the file has one other line
+    const { $, advance } = standIn(recorded('commits'))
+    await setChangesShown($, false)
+    await changeView($, view => ({ ...view, scope: 'commit', commit: '5e74178581eaf737720c6c4b6ce0aabe1bf178ee' }))
+    await setChangesShown($, true)
+    await advance(300)
+    const ofCommit = getDiffStatus()
+    if (ofCommit.kind !== 'ready' || ofCommit.diff.sides === null) throw new Error('not read')
+    const { files, sides } = ofCommit.diff
+    const app = files.find(({ path }) => path === 'src/app.ts')
+    if (app === undefined) throw new Error('not in the diff')
+
+    // Act
+    await adoptDiff($, { kind: 'ready', diff: diffOf([]), isRefreshing: false, error: null })
+    const lines = await readUnmodified($, sides, app, { from: 1, to: 3 })
+
+    // Assert
+    expect(lines).toEqual({ old: 1, new: 1, lines: ['function main() {', '1', '2'] })
   })
 
   test('a file that changed since gives no lines, and Git is read again', async () => {
@@ -778,7 +989,7 @@ describe('opening unmodified lines', () => {
       const { $, advance, lists } = await openWith(top, 'unstaged', () => changed)
 
       // Act
-      const lines = await readUnmodified($, file, { from: 1, to: 2 })
+      const lines = await readUnmodified($, sidesNow(), file, { from: 1, to: 2 })
       await advance(300)
 
       // Assert
@@ -822,7 +1033,7 @@ describe('a press on a bar whose lines cannot be had', () => {
       git,
       lists: () => commands.filter(command => command.includes('--raw')).length,
       /** Looks for the lines of enclosing functions, as a drawing of the rows does. */
-      draw: async () => locateContexts($, findUnsearched(await rows(), (await reading()).memories)),
+      draw: async () => locateContexts($, sidesNow(), findUnsearched(await rows(), (await reading()).memories)),
       /** Presses the bar under the last changed line. */
       press: async () => {
         const bar = (await rows()).findLast(row => row.kind === 'bar')

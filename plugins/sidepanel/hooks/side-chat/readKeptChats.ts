@@ -1,7 +1,10 @@
 import type { ChatTurn, TurnEnd } from '../../types'
 
-/** What the store keeps of a question: everything but the answer and the steps, which the side agent's record has. */
-export type KeptTurn = Pick<ChatTurn, 'question' | 'askedAt' | 'end'>
+/**
+ * What the store keeps of a question: everything but the answer and the steps, which the side agent's record has. `answer` is there
+ * when the agent was compacted since, and empty when there was none or no room for it.
+ */
+export type KeptTurn = Pick<ChatTurn, 'question' | 'askedAt' | 'end'> & { answer?: string }
 
 /** What the store keeps of a side chat. `draft` begins with the questions that waited. */
 export type KeptChat = { agentId: string | null; turns: KeptTurn[]; draft: string }
@@ -34,9 +37,9 @@ export function readKeptChats(value: unknown): Record<string, KeptChat> {
 
 /** Reads one question; an unusable one is left out. */
 function readTurn(value: unknown): KeptTurn[] {
-  const { question, askedAt, end } = fieldsOf(value)
+  const { question, askedAt, end, answer } = fieldsOf(value)
   if ((typeof question !== 'string' && question !== null) || typeof askedAt !== 'number') return []
-  return [{ question, askedAt, end: readEnd(end) }]
+  return [{ question, askedAt, end: readEnd(end), ...(typeof answer === 'string' ? { answer } : {}) }]
 }
 
 /** Reads how a question ended. Without an end Claude Code was left during the answer, and nothing runs any more. */

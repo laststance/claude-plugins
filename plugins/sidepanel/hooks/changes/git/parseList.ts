@@ -12,6 +12,8 @@ export type ListedFile = {
   added: number
   removed: number
   isBinary: boolean
+  /** What stands under the header in the place of lines, `null` where the patch tells. */
+  note: string | null
 }
 
 /** Git's letters that are not a file's letter in the tree: `T` is a file that became a link, or the other way round. */
@@ -47,6 +49,7 @@ export function parseList(output: string): ListedFile[] {
       added: 0,
       removed: 0,
       isBinary: false,
+      note: null,
     })
     at += isRenamed ? 3 : 2
   }

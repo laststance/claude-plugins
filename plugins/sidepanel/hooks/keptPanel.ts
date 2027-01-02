@@ -8,7 +8,7 @@ import { isPaneOpen } from './panel/isPaneOpen'
 import { movePanel } from './panel/movePanel'
 import { changePanel, getPanel } from './panel/panelState'
 import { readPanel } from './panel/readPanel'
-import { getChats } from './side-chat/chatState'
+import { getChats, getLive } from './side-chat/chatState'
 import { chatsToKeep, restoreChats } from './side-chat/keptChats'
 import { bytesOf } from './utils/bytesOf'
 import { takeChange } from './utils/changeMark'
@@ -66,6 +66,8 @@ export async function restorePanel($: EngineInterface, sessionId: string): Promi
 export async function takePanel($: EngineInterface, sessionId: string): Promise<void> {
   const isOpen = await isPaneOpen($)
   await changePanel($, panel => (isOpen ? panel : movePanel(panel, { kind: 'hide' })))
+  // An update of the plugin reloads the mod too, and the version before did not know every field
+  await changeView($, readChangesView)
   boundSession = sessionId
 }
 
@@ -104,7 +106,7 @@ export async function keepPanel($: EngineInterface): Promise<void> {
     savedAt: await $.clock.now(),
     tabs: panel,
     changes: await viewToKeep($),
-    chats: chatsToKeep(await getChats($)),
+    chats: chatsToKeep(await getChats($), await getLive($)),
   }
   // Another session can have begun while this one was read, and then the two are mixed
   if (boundSession !== sessionId) return

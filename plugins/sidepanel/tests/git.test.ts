@@ -4,20 +4,23 @@ import type { Scope } from '../types'
 import type { ChangedFile, Diff } from '../hooks/changes/types'
 import { findTop } from '../hooks/changes/git/findTop'
 import { listBases } from '../hooks/changes/git/listBases'
+import { listCommits } from '../hooks/changes/git/listCommits'
 import { listFolder, listKnownFiles } from '../hooks/changes/git/listFiles'
 import { readDiff } from '../hooks/changes/git/readDiff'
+import { endTurn, holdForStart, noteWritten, startTurn } from '../hooks/changes/git/turnRecord'
+import { changeTurn } from '../hooks/changes/git/turnState'
 import { RECORDINGS } from './fixtures/gitRecordings'
 import type { Recording } from './fixtures/gitRecordings'
-import { recorded, standIn } from './fixtures/standIn'
+import { recorded, recordedTurn, standIn } from './fixtures/standIn'
 import type { Ran, World } from './fixtures/standIn'
 
-type Asked = { base?: string | null; root?: string; shownLargeFiles?: string[]; markedFile?: string }
+type Asked = { base?: string | null; commit?: string | null; root?: string; shownLargeFiles?: string[]; markedFile?: string }
 
 /** Reads a diff and gives what was known after each step. */
-async function stepsOf(world: World, scope: Scope, { base = null, root, shownLargeFiles = [], markedFile }: Asked = {}): Promise<Diff[]> {
+async function stepsOf(world: World, scope: Scope, { base = null, commit = null, root, shownLargeFiles = [], markedFile }: Asked = {}): Promise<Diff[]> {
   const { $ } = standIn(world, root)
   const steps: Diff[] = []
-  for await (const diff of readDiff($, (await findTop($)) ?? '', { scope, base, shownLargeFiles, markedFile: markedFile ?? null })) steps.push(diff)
+  for await (const diff of readDiff($, (await findTop($)) ?? '', { scope, base, commit, shownLargeFiles, markedFile: markedFile ?? null })) steps.push(diff)
   return steps
 }
 
@@ -161,17 +164,289 @@ describe('the files of each entry of the menu', () => {
     expect(namesOf(diff)).toEqual(['A a.ts +1 -0'])
   })
 
-  test('only Git commands that read are run', () => {
+  test('only Git commands that read are run, but for the record of a turn', () => {
     // Arrange
-    const commands = Object.values(RECORDINGS).flatMap(recording => Object.keys(recording.runs).map(run => run.replace(/^.*?> /, '')))
+    const recordings = Object.entries(RECORDINGS).filter(([name]) => !name.startsWith('a turn'))
+    const commands = recordings.flatMap(([, recording]) => Object.keys(recording.runs).map(run => run.replace(/^.*?> /, '')))
 
     // Act
     const kinds = new Set(commands.map(command => command.replace(/^git (-c \S+ )*/, '').split(' ')[0]))
 
     // Assert
-    expect([...kinds].sort()).toEqual(['diff', 'for-each-ref', 'grep', 'ls-files', 'merge-base', 'rev-parse', 'show', 'symbolic-ref'])
+    expect([...kinds].sort()).toEqual(['cat-file', 'diff', 'for-each-ref', 'grep', 'hash-object', 'log', 'ls-files', 'merge-base', 'rev-parse', 'show', 'symbolic-ref'])
     // With a second name this one would move a branch
     expect(commands.filter(command => command.startsWith('git symbolic-ref')).every(command => command === 'git symbolic-ref --quiet --short HEAD')).toBe(true)
+    // With `-w` this one would write
+    expect(commands.filter(command => command.startsWith('git hash-object')).every(command => command === 'git hash-object -t tree /dev/null')).toBe(true)
+  })
+})
+
+describe('Commit', () => {
+  /** The commits of the recording, by their subjects. */
+  const COMMITS = {
+    nothing: 'f55d01de35fcc9121076543675b39bbd19b2b238',
+    merge: '7c90efb6d6cd385589c90ab1a98969c440feb48f',
+    every: '5e74178581eaf737720c6c4b6ce0aabe1bf178ee',
+    base: 'c4cdabffb63e8dc4feb93ffac757e002a4a32893',
+    gone: '0123456789012345678901234567890123456789',
+  }
+
+  test('a picked commit shows what it changed against its parent, and neither edits made since nor untracked files', async () => {
+    // Act
+    const diff = await diffOf(recorded('commits'), 'commit', { commit: COMMITS.every })
+
+    // Assert
+    expect([diff.scope, diff.commit?.name, diff.base, diff.moreUntracked]).toEqual(['commit', '5e74178 Every "kind" of\tchange 設定', null, 0])
+    expect(namesOf(diff)).toEqual([
+      'M :a "b"\t\\\u0001\u007f.txt +1 -0',
+      'M app/[id]/page.tsx +1 -0',
+      'M app/i/page.tsx +1 -0',
+      'M becomes-link.txt +1 -2',
+      'M blank.txt +1 -1',
+      'M dashes.sql +0 -1',
+      'D deleted.txt +0 -1',
+      'A docs/が.md +1 -0',
+      'M docs/仕様 書.md +1 -0',
+      'R edited-before.txt → edited.txt +1 -1',
+      'A empty.ts +0 -0',
+      'M image.png +0 -0',
+      'M library +1 -1',
+      'M line-ends.txt +1 -1',
+      'M mode.sh +0 -0',
+      'A new.png +0 -0',
+      'A new.ts +2 -0',
+      'M no-newline.txt +1 -1',
+      'A outside +1 -0',
+      'R renamed-before.txt → renamed.txt +0 -0',
+      'A say "hi"\tnow\\.txt +1 -0',
+      'M src/app.ts +1 -1',
+      'A staged.ts +1 -0',
+      'M two-places.txt +2 -2',
+      'M windows.txt +1 -1',
+      'A 日本 語.md +1 -0',
+    ])
+  })
+
+  test('its files have the same rows as in the other entries, with the number of lines they had in the commit', async () => {
+    // Act
+    const diff = await diffOf(recorded('commits'), 'commit', { commit: COMMITS.every })
+
+    // Assert
+    expect(underHeader(diff, 'src/app.ts')).toEqual([
+      '@ 18 18 function main() {',
+      '18 18  17',
+      '19 19  18',
+      '20 20  19',
+      '21 . -20',
+      '. 21 +twenty',
+      '22 22  21',
+      '23 23  22',
+      '24 24  23',
+    ])
+    // On disk the file has one line by now
+    expect(fileIn(diff, 'src/app.ts').lineCount).toBe(32)
+    expect(['deleted.txt', 'image.png', 'mode.sh', 'empty.ts'].map(path => underHeader(diff, path))).toEqual(['none', 'Binary file', 'Mode 100644 → 100755', 'Empty file'])
+  })
+
+  test('the first commit shows all its files as added', async () => {
+    // Act
+    const diff = await diffOf(recorded('commits'), 'commit', { commit: COMMITS.base })
+
+    // Assert
+    expect(diff.commit?.name).toBe('c4cdabf base')
+    expect(new Set(diff.files.map(({ state }) => state))).toEqual(new Set(['A']))
+    expect(underHeader(diff, 'dashes.sql')).toEqual(['@ 0 1', '. 1 +-- a comment', '. 2 +select 1'])
+  })
+
+  test('a merge shows what it brought into the branch', async () => {
+    // Act
+    const diff = await diffOf(recorded('commits'), 'commit', { commit: COMMITS.merge })
+
+    // Assert
+    expect([diff.commit?.name, ...namesOf(diff)]).toEqual(["7c90efb Merge branch 'side' into feature", 'A side.ts +1 -0'])
+  })
+
+  test('without a picked one the newest commit shows, and so it does when Git no longer has the picked one', async () => {
+    // Act
+    const unpicked = await diffOf(recorded('commits'), 'commit')
+    const gone = await diffOf(recorded('commits'), 'commit', { commit: COMMITS.gone })
+
+    // Assert
+    expect([unpicked.commit?.name, unpicked.files]).toEqual(['f55d01d nothing', []])
+    expect(gone).toEqual(unpicked)
+  })
+
+  test('before the first commit there is none', async () => {
+    // Act
+    const diff = await diffOf(recorded('no commit yet'), 'commit')
+
+    // Assert
+    expect([diff.scope, diff.branch, diff.commit, diff.sides, diff.files]).toEqual(['commit', 'main', null, null, []])
+  })
+
+  test('the menu has the commits of the branch, newest first, by their short hash and subject', async () => {
+    // Act
+    const commits = await listCommits(standIn(recorded('commits')).$)
+    const beforeTheFirst = await listCommits(standIn(recorded('no commit yet')).$)
+
+    // Assert
+    expect(commits.map(({ name }) => name)).toEqual([
+      'f55d01d nothing',
+      "7c90efb Merge branch 'side' into feature",
+      '5e74178 Every "kind" of\tchange 設定',
+      'f5d7dae side',
+      'b7fcefc feature',
+      '7db4952 submodule',
+      'c4cdabf base',
+    ])
+    expect(commits[2]?.hash).toBe(COMMITS.every)
+    expect(beforeTheFirst).toEqual([])
+  })
+
+  test("a person's own Git settings, such as log.showSignature, format.pretty and color.ui, change nothing", async () => {
+    // Act
+    const diffs = await Promise.all((['many kinds', 'many kinds, own settings'] as const).map(name => diffOf(recorded(name), 'commit')))
+    const lists = await Promise.all((['many kinds', 'many kinds, own settings'] as const).map(name => listCommits(standIn(recorded(name)).$)))
+
+    // Assert
+    expect(namesOf(diffs[1] as Diff)).toEqual(['A committed.ts +1 -0'])
+    expect(diffs[1]).toEqual(diffs[0] as Diff)
+    expect(lists[1]).toEqual(lists[0] as { hash: string; name: string }[])
+  })
+})
+
+describe('the oldest commit of a shallow clone', () => {
+  test('says that the one before it is missing, and does not show the whole repository as added', async () => {
+    // Act, Assert
+    await expect(diffOf(recorded('a shallow clone'), 'commit')).rejects.toThrow('The commit before it is not in this shallow clone')
+  })
+
+  test('shows what it changed when the one before it was fetched on its own', async () => {
+    // Act
+    const diff = await diffOf(recorded('a shallow clone, with the parent fetched on its own'), 'commit')
+
+    // Assert
+    expect(namesOf(diff)).toEqual(['A new.ts +1 -0'])
+  })
+})
+
+describe('Last turn', () => {
+  /** Runs a turn that calls a tool which may write, and reads what it changed. */
+  async function lastTurnOf(name: Parameters<typeof recordedTurn>[0]) {
+    const world = recordedTurn(name)
+    const commands: { command: string; env: Readonly<Record<string, string>> }[] = []
+    const { $ } = standIn({
+      ...world,
+      run: (argv, cwd, env) => {
+        commands.push({ command: argv.join(' '), env })
+        return world.run(argv, cwd, env)
+      },
+    })
+    // The mod runs in one session, and here the turn of the test before is still known
+    await changeTurn($, () => null)
+    await startTurn($, 'turn-1', null)
+    await holdForStart($, 'toolu_1')
+    world.act()
+    noteWritten()
+    await endTurn($, 'turn-1')
+    const steps: Diff[] = []
+    for await (const diff of readDiff($, '/repo', { scope: 'last-turn', base: null, commit: null, shownLargeFiles: [], markedFile: null })) steps.push(diff)
+    return { diff: steps.at(-1) as Diff, commands }
+  }
+
+  test('lists what the turn changed by any means, committed or not, and nothing that was changed before it', async () => {
+    // Act
+    const { diff } = await lastTurnOf('a turn')
+
+    // Assert: `dirty.txt`, `untracked.txt`, `nested`, `ignored-later.txt` and `large-untouched.bin` were there before, the last
+    // two are ignored since the turn, and `locked.txt` may not be read
+    expect([diff.scope, diff.base, diff.commit, diff.moreUntracked]).toEqual(['last-turn', null, null, 0])
+    expect(namesOf(diff)).toEqual([
+      'A .gitignore +2 -0',
+      'M committed.txt +1 -0',
+      'D deleted.txt +0 -1',
+      'M dirtier.txt +1 -0',
+      'M edited.txt +1 -1',
+      'M grown.txt +0 -0',
+      'M large.bin +0 -0',
+      'A new folder/cloned +0 -0',
+      'A new folder/設定.ts +1 -0',
+      'R renamed-before.txt → renamed.txt +0 -0',
+    ])
+  })
+
+  test('a file that was changed before the turn and in it shows the lines of the turn only', async () => {
+    // Act
+    const { diff } = await lastTurnOf('a turn')
+
+    // Assert
+    expect(underHeader(diff, 'dirtier.txt')).toEqual(['@ 1 1', '1 1  a', '2 2  before', '. 3 +in the turn'])
+    expect(underHeader(diff, 'edited.txt')).toEqual(['@ 17 17', '17 17  17', '18 18  18', '19 19  19', '20 . -20', '. 20 +twenty', '21 21  21', '22 22  22', '23 23  23'])
+    expect(fileIn(diff, 'edited.txt').lineCount).toBe(30)
+  })
+
+  test('a file over 4 MiB and a repository inside this one are not copied, and say so', async () => {
+    // Act
+    const { diff, commands } = await lastTurnOf('a turn')
+
+    // Assert
+    expect(['grown.txt', 'large.bin', 'new folder/cloned'].map(path => underHeader(diff, path))).toEqual(['Too large to show', 'Too large to show', 'Git repository'])
+    const excluded = commands.filter(({ command }) => command.includes(' add ')).map(({ command }) => command.split(' :(exclude,literal)').slice(1).sort())
+    expect(excluded).toEqual([
+      ['large-untouched.bin', 'large.bin', 'nested'],
+      ['grown.txt', 'large-untouched.bin', 'large.bin', 'nested', 'new folder/cloned'],
+    ])
+  })
+
+  test('a file that grows over 4 MiB or shrinks below it is not taken for the new name of another one, and a renamed file is', async () => {
+    // Act
+    const { diff } = await lastTurnOf('a turn that saved a file aside')
+
+    // Assert: `app.log` was saved as `app.old.log` and grew, and `small.txt` took the place of the large `dump.bin`
+    expect(namesOf(diff)).toEqual(['M app.log +0 -0', 'A app.old.log +50 -0', 'R plain.txt → constructor +0 -0', 'M dump.bin +0 -0', 'R moved-before.txt → moved.txt +0 -0', 'D small.txt +0 -50'])
+    expect([underHeader(diff, 'app.log'), fileIn(diff, 'app.old.log').body.kind]).toEqual(['Too large to show', 'hunks'])
+  })
+
+  test('a turn that changed nothing has no files', async () => {
+    // Act
+    const { diff } = await lastTurnOf('a turn that changed nothing')
+
+    // Assert
+    expect([diff.files, diff.sides === null]).toEqual([[], false])
+  })
+
+  test('before the first commit it shows what the turn added', async () => {
+    // Act
+    const { diff } = await lastTurnOf('a turn before the first commit')
+
+    // Assert
+    expect(namesOf(diff)).toEqual(['A b.ts +1 -0'])
+  })
+
+  test("a person's own Git settings change nothing: core.safecrlf, core.splitIndex, and a file outside a sparse checkout", async () => {
+    // Act
+    const { diff } = await lastTurnOf('a turn, own settings')
+
+    // Assert
+    expect(namesOf(diff)).toEqual(['M inside/a.ts +1 -0', 'A outside/new.ts +1 -0'])
+  })
+
+  test("no command of the record gets the repository's own index or objects to write to", async () => {
+    // Act
+    const { commands } = await lastTurnOf('a turn')
+
+    // Assert
+    const writing = commands.filter(({ command }) => /^git (-c \S+ )*(add|update-index|write-tree) /.test(command))
+    expect(writing.length).toBe(6)
+    // Else Git would run the person's `post-index-change` hook for an index that is none of theirs
+    for (const { command } of writing) expect(command).toContain('-c core.hooksPath=/dev/null ')
+    // And Git LFS would keep a copy of each changed file in the repository: `ls-files` and `write-tree` ask its filter too
+    const onRecord = commands.filter(({ env }) => env.GIT_INDEX_FILE !== undefined)
+    expect(onRecord.length).toBe(8)
+    for (const { command } of onRecord) expect(command).toContain('-c lfs.storage=/record/lfs ')
+    for (const { env } of writing) expect([env.GIT_INDEX_FILE, env.GIT_OBJECT_DIRECTORY, env.GIT_ALTERNATE_OBJECT_DIRECTORIES]).toEqual(['/record/index', '/record', '"/repo/.git/objects"'])
+    const others = commands.filter(({ command }) => !command.startsWith('git ')).map(({ command }) => command)
+    expect(others).toEqual(['mktemp -d', 'cp -p /repo/.git/index /record/index'])
   })
 })
 
@@ -563,7 +838,7 @@ describe('more than can be shown at once', () => {
     const names = Array.from({ length: 700 }, (_, index) => ({ path: `f${1000 + index}.ts`, size: 5, lines: 1 }))
     const world = madeUp([], names)
     const run = (argv: readonly string[], cwd: string) =>
-      argv.includes('ls-files') ? { stdout: `${names.map(({ path }) => `${path}\0`).join('')}f17`, isStdoutTruncated: true } : world.run(argv, cwd)
+      argv.includes('ls-files') ? { stdout: `${names.map(({ path }) => `${path}\0`).join('')}f17`, isStdoutTruncated: true } : world.run(argv, cwd, {})
 
     // Act
     const cut = await diffOf({ ...world, run }, 'unstaged')
@@ -634,7 +909,7 @@ describe('more than can be shown at once', () => {
   test('a list of files over 4 MiB is an error, not a diff without counts', async () => {
     // Arrange
     const world = madeUp([])
-    const run = (argv: readonly string[], cwd: string) => (argv.includes('--raw') ? { stdout: ':100644 1', isStdoutTruncated: true } : world.run(argv, cwd))
+    const run = (argv: readonly string[], cwd: string) => (argv.includes('--raw') ? { stdout: ':100644 1', isStdoutTruncated: true } : world.run(argv, cwd, {}))
 
     // Act
     const reading = diffOf({ ...world, run }, 'staged')

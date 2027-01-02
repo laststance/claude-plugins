@@ -63,6 +63,8 @@ export type ChatTurn = {
   areStepsShown: boolean
   /** Empty until the turn has ended; what arrives until then is in `live`. */
   answer: string
+  /** Whether the side agent was compacted since the answer began: its record no longer has the answer whole. */
+  isCompacted: boolean
   end: TurnEnd
 }
 
@@ -101,7 +103,7 @@ export type LiveAnswer = {
 export type RunsOn = { model: string; effort: string | null }
 
 /** What Changes compares. */
-export type Scope = 'branch' | 'unstaged' | 'staged'
+export type Scope = 'branch' | 'unstaged' | 'staged' | 'commit' | 'last-turn'
 
 /** How Changes draws the diff. `auto` follows the width. */
 export type DiffStyle = 'auto' | 'unified' | 'split'
@@ -118,18 +120,50 @@ export type ChangesLayout = {
   isSplit: boolean
 }
 
+/** What a record of the files leaves out, by path: files of more than 4 MiB, and repositories inside this one. */
+export type LeftOut = Record<string, { kind: 'file' | 'repository'; size: number; mtimeMs: number }>
+
+/** The files of a repository at one moment. */
+export type FilesRecord = {
+  /** The hash of a Git tree that holds them. */
+  tree: string
+  leftOut: LeftOut
+}
+
+/** The newest turn of the main chat, for Last turn. */
+export type Turn = {
+  /** Of the turn itself, or of the last one that went on with it because a background task had ended. */
+  id: string
+  /** The top folder of the repository it runs in. */
+  top: string
+} & (
+  | {
+      kind: 'recorded'
+      /** A temporary folder with the objects and the index of its records. The next turn deletes it. */
+      folder: string
+      /** The repository's own objects, which the trees use too. */
+      objects: string
+      start: FilesRecord
+      /** `null` while the turn runs. */
+      end: FilesRecord | null
+    }
+  | { kind: 'unrecorded'; reason: string }
+)
+
 /** What the person chose in Changes. The diff itself is read from Git again and never kept. */
 export type ChangesView = {
   scope: Scope
   /** The base the person picked, such as `origin/main`; `null` for the repository's default. */
   base: string | null
+  /** The full hash of the commit the person picked; `null` for the newest. */
+  commit: string | null
   style: DiffStyle
   /** Whether the tree stands beside the diff, where there is room for both. */
   isTreeShown: boolean
   /** Whether the tree lies over the diff, where there is no room for both. */
   isTreeOver: boolean
   /** Which menu is open. */
-  menu: 'scope' | 'base' | null
+  menu: 'scope' | 'base' | 'commit' | null
   /** The first entry of the open menu that shows. */
   menuTop: number
   /** What filters the tree: the text in the filter field. */
@@ -181,6 +215,8 @@ declare module 'claude-code' {
       /** `null` before the first request. */
       runsOn: RunsOn | null
       changes: ChangesView
+      /** `null` before the first turn. */
+      turn: Turn | null
     }
   }
 }

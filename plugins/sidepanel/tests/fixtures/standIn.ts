@@ -8,9 +8,11 @@ export type Ran = Partial<ProcessRunResult>
 
 /** What stands for Git, the disk and every other program. Whatever it throws, the call rejects with. */
 export type World = {
-  run: (argv: readonly string[], cwd: string) => Ran | Promise<Ran>
+  run: (argv: readonly string[], cwd: string, env: Readonly<Record<string, string>>) => Ran | Promise<Ran>
   /** A folder's entries; an empty folder when left out. */
   list?: (folder: string) => { name: string; kind: string; size: number; isLink: boolean }[]
+  /** A folder itself, for a repository inside the one that is recorded. */
+  stat?: (path: string) => { size: number; mtimeMs: number }
   read?: (path: string) => string
 }
 
@@ -32,7 +34,7 @@ export function standIn(world: World, root = '/repo') {
   let timers: { due: number; run: () => void }[] = []
 
   const $ = {
-    session: { root: async () => folder, info: async () => ({ platform: 'macos' }) },
+    session: { root: async () => folder, info: async () => ({ platform: 'macos' }), surfaces: async () => ['terminal'] },
     state: {
       get: async ({ key }: { key: string }) => ({ value: state.get(key), version: state.has(key) ? 1 : 0 }),
       set: async ({ key }: { key: string }, value: unknown) => {
@@ -41,23 +43,31 @@ export function standIn(world: World, root = '/repo') {
       },
     },
     clock: {
+      now: async () => now,
       after: (ms: number, run: () => void) => {
         const timer = { due: now + ms, run }
         timers.push(timer)
         return { cancel: () => (timers = timers.filter(other => other !== timer)) }
       },
     },
-    ui: { toast: (text: string) => toasts.push(text) },
+    ui: {
+      toast: (text: string) => toasts.push(text),
+      panes: async () => [{ id: 'sidepanel', title: 'Side panel', isShown: true, isFocused: false, isPlaced: true }],
+    },
     process: {
       run: async (argv: readonly string[], init: ProcessRunInit = {}): Promise<ProcessRunResult> => {
         commands.push(argv.join(' '))
         // Without it Git takes a lock that a command of the person or of Claude then trips over
         if (argv[0] === 'git' && init.env?.GIT_OPTIONAL_LOCKS !== '0') throw new Error(`may take a lock: ${argv.join(' ')}`)
-        return { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false, ...(await world.run(argv, init.cwd ?? folder)) }
+        return { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false, ...(await world.run(argv, init.cwd ?? folder, init.env ?? {})) }
       },
     },
     fs: {
       list: async (path: string) => world.list?.(path) ?? [],
+      stat: async (path: string) => {
+        if (world.stat === undefined) throw new Error(`nothing at ${path}`)
+        return world.stat(path)
+      },
       read: async (path: string, { length }: { length?: number } = {}) => {
         if (world.read === undefined) throw new Error(`nothing to read at ${path}`)
         return world.read(path).slice(0, length)
@@ -90,7 +100,7 @@ export function standIn(world: World, root = '/repo') {
  * @returns The world. A command that was not recorded fails the test: run `recordGit.mjs` again.
  */
 export function recorded(name: keyof typeof RECORDINGS): World {
-  const { runs, folders, files } = RECORDINGS[name] as unknown as Recording
+  const { runs, folders, files, stats = {} } = RECORDINGS[name] as unknown as Recording
   const found = <Value>(answers: Record<string, Value>, key: string): Value => {
     const answer = answers[key]
     if (answer === undefined) throw new Error(`not recorded: ${key}`)
@@ -102,6 +112,29 @@ export function recorded(name: keyof typeof RECORDINGS): World {
       return { exitCode, stdout, stderr }
     },
     list: folder => found(folders, folder),
+    stat: path => found(stats, path),
     read: path => found(files, path),
+  }
+}
+
+/** The recordings of a whole turn, by their names without `, ended`. */
+type TurnName = { [Name in keyof typeof RECORDINGS]: `${Name}, ended` extends keyof typeof RECORDINGS ? Name : never }[keyof typeof RECORDINGS]
+
+/**
+ * Answers as the real Git did while a turn ran: first as at its start, and after `act` as at its end.
+ *
+ * @param name - The recording.
+ * @returns The world, and `act`, which stands for what Claude did in the turn.
+ */
+export function recordedTurn(name: TurnName): World & { act: () => void } {
+  let now = recorded(name)
+  return {
+    run: (...asked) => now.run(...asked),
+    list: folder => now.list?.(folder) ?? [],
+    stat: path => now.stat?.(path) ?? { size: 0, mtimeMs: 0 },
+    read: path => now.read?.(path) ?? '',
+    act: () => {
+      now = recorded(`${name}, ended`)
+    },
   }
 }

@@ -5,9 +5,12 @@
  * an engine that asks the real Git, so a changed command needs no change here: run it again, on macOS, and look at the diff.
  *
  *   node plugins/sidepanel/tests/fixtures/recordGit.mjs
+ *
+ * It ends with an error when the record of a turn changed a name or a content in `.git`.
  */
 import { execFileSync, spawnSync } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { registerHooks } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -16,19 +19,27 @@ import { fileURLToPath } from 'node:url'
 const HERE = dirname(fileURLToPath(import.meta.url))
 const GIT = '../../hooks/changes/git'
 
-// The mod leaves the ending out of its imports, as Claude Code allows, and Node wants it. `claude-code` is there for a hook only
+// The mod leaves the ending out of its imports, as Claude Code allows, and Node wants it. `claude-code` is there for a hook only,
+// so here `$.state` is a `Map`
+const CLAUDE_CODE = `
+  export const atom = ({ key }, first) => ({ key, first })
+  export const read = async ({ state }, { key, first }) => (state.has(key) ? state.get(key) : first)
+  export const update = async ($, target, change) => void $.state.set(target.key, change(await read($, target)))
+`
 registerHooks({
   resolve: (name, context, next) =>
     name === 'claude-code'
-      ? { url: 'data:text/javascript,export const atom = () => {}, read = async () => ({}), update = async () => {}', shortCircuit: true }
+      ? { url: `data:text/javascript,${encodeURIComponent(CLAUDE_CODE)}`, shortCircuit: true }
       : next(name.startsWith('.') && !/\.\w+$/.test(name) ? `${name}.ts` : name, context),
 })
 const { findTop } = await import(`${GIT}/findTop.ts`)
 const { readDiff } = await import(`${GIT}/readDiff.ts`)
 const { listBases } = await import(`${GIT}/listBases.ts`)
+const { listCommits } = await import(`${GIT}/listCommits.ts`)
 const { listFolder, listKnownFiles } = await import(`${GIT}/listFiles.ts`)
-const { indexFileArguments } = await import(`${GIT}/gitArguments.ts`)
+const { fileArguments } = await import(`${GIT}/gitArguments.ts`)
 const { runGit } = await import(`${GIT}/runGit.ts`)
+const { endTurn, forgetTurn, holdForStart, noteWritten, startTurn } = await import(`${GIT}/turnRecord.ts`)
 
 // Neither the person's settings nor the time may reach a recording
 const ENVIRONMENT = {
@@ -54,16 +65,30 @@ async function record(name, build, read) {
     mkdirSync(dirname(join(top, path)), { recursive: true })
     writeFileSync(join(top, path), text)
   }
-  const recording = { runs: {}, folders: {}, files: {} }
-  recordings[name] = recording
-  const neutral = text => text.replaceAll(top, '/repo')
+  let recording
+  const keepUnder = key => (recordings[key] = recording = { runs: {}, folders: {}, files: {} })
+  keepUnder(name)
+  // The folder of a turn's record has another name each time
+  let recordFolder = null
+  const neutral = text => (recordFolder === null ? text : text.replaceAll(recordFolder, '/record')).replaceAll(top, '/repo')
+  // A time reads as how often it has changed, or no two recordings would be the same
+  const times = new Map()
+  const timeOf = path => {
+    const { mtimeMs } = lstatSync(path)
+    const seen = times.get(path) ?? times.set(path, []).get(path)
+    if (!seen.includes(mtimeMs)) seen.push(mtimeMs)
+    return seen.indexOf(mtimeMs)
+  }
 
   const engineAt = folder => ({
-    session: { root: async () => join(top, folder) },
+    session: { root: async () => join(top, folder), surfaces: async () => ['terminal'] },
+    state: new Map(),
+    clock: { now: async () => 0, after: () => ({ cancel: () => {} }) },
     process: {
-      run: async (argv, { cwd, env }) => {
+      run: async (argv, { cwd = top, env } = {}) => {
         const { status, stdout, stderr } = spawnSync(argv[0], argv.slice(1), { cwd, env: { ...ENVIRONMENT, ...env }, encoding: 'utf8', maxBuffer: 2 ** 26 })
-        recording.runs[`${neutral(cwd)}> ${argv.join(' ')}`] = [status, neutral(stdout), neutral(stderr)]
+        if (argv[0] === 'mktemp') recordFolder = stdout.trim()
+        recording.runs[neutral(`${cwd}> ${argv.join(' ')}`)] = [status, neutral(stdout), neutral(stderr)]
         return { exitCode: status, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false }
       },
     },
@@ -73,12 +98,13 @@ async function record(name, build, read) {
           name: entry.name,
           kind: entry.isFile() ? 'file' : entry.isDirectory() ? 'dir' : 'other',
           size: entry.isFile() ? statSync(join(folder, entry.name)).size : 0,
-          mtimeMs: 0,
+          mtimeMs: entry.isFile() ? timeOf(join(folder, entry.name)) : 0,
           isLink: entry.isSymbolicLink(),
         }))
         recording.folders[neutral(folder)] = entries
         return entries
       },
+      stat: async path => (recording.stats ??= {})[neutral(path)] = { kind: 'dir', size: 0, mtimeMs: timeOf(path), isLink: false },
       read: async (path, { length } = {}) => {
         const bytes = readFileSync(path)
         recording.files[neutral(path)] = bytes.toString('utf8')
@@ -87,15 +113,52 @@ async function record(name, build, read) {
     },
   })
 
-  build({ top, git, tryGit, write })
-  await read(engineAt)
+  const tools = { top, git, tryGit, write }
+  build(tools)
+  await read(engineAt, tools, keepUnder)
   rmSync(top, { recursive: true, force: true })
 }
 
+/** Gives one hash for all names and contents in a folder. */
+function hashOf(folder) {
+  const hash = createHash('sha256')
+  const files = readdirSync(folder, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile())
+  for (const path of files.map(entry => join(entry.parentPath, entry.name)).sort()) hash.update(`${path}\0`).update(readFileSync(path))
+  return hash.digest('hex')
+}
+
+/**
+ * Records a whole turn. Git gets the same commands at its start and at its end, so the answers of the end are kept under a name
+ * of their own, with `, ended` behind it.
+ */
+async function recordTurn(name, build, act) {
+  await record(name, build, async (engineAt, tools, keepUnder) => {
+    const engine = engineAt('')
+    /** Runs a part of the record, which may write to its own folder only. */
+    const unchanged = async work => {
+      const before = hashOf(join(tools.top, '.git'))
+      await work()
+      if (hashOf(join(tools.top, '.git')) !== before) throw new Error(`${name}: the record changed .git`)
+    }
+    await unchanged(async () => {
+      await startTurn(engine, 'turn-1', null)
+      await holdForStart(engine, 'toolu_1')
+    })
+    act(tools)
+    noteWritten()
+    keepUnder(`${name}, ended`)
+    await unchanged(async () => {
+      await endTurn(engine, 'turn-1')
+      await diffs(engine, ['last-turn'])
+      await forgetTurn(engine)
+    })
+  })
+}
+
 /** Asks for the diff of some entries of the menu, to the end. */
-async function diffs(engine, scopes, base = null) {
+async function diffs(engine, scopes, { base = null, commit = null } = {}) {
   const top = await findTop(engine)
-  for (const scope of scopes) for await (const _ of readDiff(engine, top, { scope, base, shownLargeFiles: [], markedFile: null }));
+  for (const scope of scopes) for await (const _ of readDiff(engine, top, { scope, base, commit, shownLargeFiles: [], markedFile: null }));
 }
 
 const numbers = (from, to) => Array.from({ length: to - from + 1 }, (_, index) => `${from + index}\n`).join('')
@@ -170,10 +233,11 @@ function manyKinds({ top, git, write }) {
 }
 
 await record('many kinds', manyKinds, async engineAt => {
-  await diffs(engineAt(''), ['branch', 'unstaged', 'staged'])
+  await diffs(engineAt(''), ['branch', 'unstaged', 'staged', 'commit'])
   await diffs(engineAt('src'), ['unstaged'])
-  await runGit(engineAt(''), await findTop(engineAt('')), indexFileArguments('staged.ts'))
+  await runGit(engineAt(''), await findTop(engineAt('')), fileArguments('index', 'staged.ts'))
   await listBases(engineAt(''))
+  await listCommits(engineAt(''))
   await listKnownFiles(engineAt(''))
   await listFolder(engineAt(''), '')
   await listFolder(engineAt(''), 'src')
@@ -200,6 +264,9 @@ await record(
       'diff.suppressBlankEmpty': 'true',
       'grep.column': 'true',
       'grep.lineNumber': 'true',
+      'format.pretty': 'fuller',
+      'i18n.logOutputEncoding': 'ISO-8859-1',
+      'log.showSignature': 'true',
       'submodule.recurse': 'true',
     }
     for (const [key, value] of Object.entries(settings)) tools.git('config', key, value)
@@ -207,7 +274,63 @@ await record(
     // The same content with a new date
     tools.write('committed.ts', 'committed\n')
   },
-  async engineAt => diffs(engineAt('src'), ['branch', 'unstaged']),
+  async engineAt => {
+    await diffs(engineAt('src'), ['branch', 'unstaged', 'commit'])
+    await listCommits(engineAt(''))
+  },
+)
+
+await record(
+  'commits',
+  tools => {
+    const { top, git, write } = tools
+    manyKinds(tools)
+    // Git cannot commit a repository that has no commit itself
+    rmSync(join(top, 'nested'), { recursive: true })
+    git('add', '-A')
+    git('commit', '-qm', 'Every "kind" of\tchange 設定\n\nMore words')
+    git('checkout', '-qb', 'side', 'HEAD~1')
+    write('side.ts', 'side\n')
+    git('add', 'side.ts')
+    git('commit', '-qm', 'side')
+    git('checkout', '-q', 'feature')
+    git('merge', '-q', '--no-edit', 'side')
+    git('commit', '-q', '--allow-empty', '-m', 'nothing')
+    // Not in any commit, so no commit shows them
+    write('src/app.ts', 'edited since\n')
+    write('untracked.ts', 'new\n')
+  },
+  async engineAt => {
+    const engine = engineAt('')
+    const top = await findTop(engine)
+    const hashOf = async subject => (await listCommits(engine)).find(({ name }) => name.includes(subject)).hash
+    await diffs(engine, ['commit'])
+    for (const subject of ['Merge', 'Every', 'base']) await diffs(engine, ['commit'], { commit: await hashOf(subject) })
+    await diffs(engine, ['commit'], { commit: '0123456789012345678901234567890123456789' })
+    await runGit(engine, top, fileArguments({ tree: await hashOf('Every') }, 'src/app.ts'))
+  },
+)
+
+for (const hasParent of [false, true]) await record(
+  hasParent ? 'a shallow clone, with the parent fetched on its own' : 'a shallow clone',
+  ({ top, git, write }) => {
+    // The clone is the repository, and what it was made of stands in a folder that Git passes over
+    const origin = join(top, '.git-origin')
+    git('init', '-q', '-b', 'main', origin)
+    writeFileSync(join(origin, 'same.ts'), 'same\n')
+    git('-C', origin, 'add', '.')
+    git('-C', origin, 'commit', '-qm', 'base')
+    git('-C', origin, 'branch', 'before')
+    writeFileSync(join(origin, 'new.ts'), 'new\n')
+    git('-C', origin, 'add', '.')
+    git('-C', origin, 'commit', '-qm', 'one file')
+    git('init', '-q', '-b', 'main')
+    git('fetch', '-q', '--depth=1', `file://${origin}`, 'main')
+    git('reset', '-q', '--hard', 'FETCH_HEAD')
+    if (hasParent) git('fetch', '-q', '--depth=1', `file://${origin}`, 'before')
+    write('.git/info/exclude', '.git-origin\n')
+  },
+  async engineAt => await diffs(engineAt(''), ['commit']).catch(() => {}),
 )
 
 await record(
@@ -240,7 +363,10 @@ await record(
     git('add', '.')
     write('new.ts', 'new\n')
   },
-  async engineAt => diffs(engineAt(''), ['branch', 'staged']),
+  async engineAt => {
+    await diffs(engineAt(''), ['branch', 'staged', 'commit'])
+    await listCommits(engineAt(''))
+  },
 )
 
 await record(
@@ -258,8 +384,8 @@ await record(
     const engine = engineAt('')
     // No remote; then a picked base that is there, and one that is gone
     await diffs(engine, ['branch'])
-    await diffs(engine, ['branch'], 'feature')
-    await diffs(engine, ['branch'], 'gone')
+    await diffs(engine, ['branch'], { base: 'feature' })
+    await diffs(engine, ['branch'], { base: 'gone' })
   },
 )
 
@@ -364,7 +490,7 @@ await record(
   },
   async engineAt => {
     await diffs(engineAt(''), ['staged'])
-    await runGit(engineAt(''), await findTop(engineAt('')), indexFileArguments('1:notes.txt'))
+    await runGit(engineAt(''), await findTop(engineAt('')), fileArguments('index', '1:notes.txt'))
   },
 )
 
@@ -372,6 +498,116 @@ await record(
   'no repository',
   ({ write }) => write('a.ts', 'a\n'),
   async engineAt => findTop(engineAt('')),
+)
+
+const MORE_THAN_4_MIB = 5 * 1024 * 1024
+
+await recordTurn(
+  'a turn',
+  ({ top, git, write }) => {
+    git('init', '-q', '-b', 'main')
+    write('edited.txt', numbers(1, 30))
+    write('committed.txt', 'one\n')
+    write('deleted.txt', 'gone\n')
+    write('renamed-before.txt', numbers(1, 20))
+    write('dirty.txt', 'a\n')
+    write('dirtier.txt', 'a\n')
+    write('grown.txt', 'small\n')
+    git('add', '.')
+    git('commit', '-qm', 'base')
+    // All this was there before the turn
+    write('dirty.txt', 'a\nbefore\n')
+    write('dirtier.txt', 'a\nbefore\n')
+    write('untracked.txt', 'before\n')
+    write('ignored-later.txt', 'before\n')
+    write('large.bin', 'x'.repeat(MORE_THAN_4_MIB))
+    write('large-untouched.bin', 'x'.repeat(MORE_THAN_4_MIB))
+    write('locked.txt', 'secret\n')
+    chmodSync(join(top, 'locked.txt'), 0)
+    // With no commit in it Git cannot even add it
+    git('init', '-q', 'nested')
+  },
+  ({ top, git, write }) => {
+    write('edited.txt', numbers(1, 30).replace('20', 'twenty'))
+    write('dirtier.txt', 'a\nbefore\nin the turn\n')
+    write('committed.txt', 'one\ntwo\n')
+    git('add', 'committed.txt')
+    git('commit', '-qm', 'in the turn')
+    rmSync(join(top, 'deleted.txt'))
+    renameSync(join(top, 'renamed-before.txt'), join(top, 'renamed.txt'))
+    write('new folder/設定.ts', 'new\n')
+    write('.gitignore', 'ignored-later.txt\nlarge-untouched.bin\n')
+    write('grown.txt', 'x'.repeat(MORE_THAN_4_MIB))
+    write('large.bin', 'y'.repeat(MORE_THAN_4_MIB + 1))
+    git('init', '-q', 'new folder/cloned')
+  },
+)
+
+await recordTurn(
+  'a turn that saved a file aside',
+  ({ git, write }) => {
+    git('init', '-q', '-b', 'main')
+    write('app.log', numbers(1, 50))
+    write('moved-before.txt', numbers(101, 150))
+    write('small.txt', numbers(201, 250))
+    write('plain.txt', numbers(301, 350))
+    git('add', '.')
+    git('commit', '-qm', 'base')
+    write('dump.bin', 'y'.repeat(MORE_THAN_4_MIB))
+  },
+  ({ top, write }) => {
+    // To Git it looks as if `app.log` had been renamed, since no tree holds what it is now
+    write('app.old.log', numbers(1, 50))
+    write('app.log', 'x'.repeat(MORE_THAN_4_MIB))
+    renameSync(join(top, 'moved-before.txt'), join(top, 'moved.txt'))
+    // Every object of JavaScript has something of this name
+    renameSync(join(top, 'plain.txt'), join(top, 'constructor'))
+    // And this one as if it were new, since no tree holds what it was before
+    renameSync(join(top, 'small.txt'), join(top, 'dump.bin'))
+  },
+)
+
+await recordTurn(
+  'a turn that changed nothing',
+  ({ git, write }) => {
+    git('init', '-q', '-b', 'main')
+    write('a.ts', 'a\n')
+    git('add', '.')
+    git('commit', '-qm', 'base')
+    write('a.ts', 'a\nb\n')
+  },
+  () => {},
+)
+
+await recordTurn(
+  'a turn before the first commit',
+  ({ git, write }) => {
+    git('init', '-q', '-b', 'main')
+    write('a.ts', 'a\n')
+  },
+  ({ write }) => write('b.ts', 'b\n'),
+)
+
+await recordTurn(
+  'a turn, own settings',
+  ({ git, write }) => {
+    git('init', '-q', '-b', 'main')
+    write('inside/a.ts', 'a\n')
+    write('outside/b.ts', 'b\n')
+    git('add', '.')
+    git('commit', '-qm', 'base')
+    git('config', 'core.splitIndex', 'true')
+    git('config', 'core.safecrlf', 'true')
+    git('config', 'core.autocrlf', 'input')
+    git('config', 'color.ui', 'always')
+    git('sparse-checkout', 'set', 'inside')
+    write('inside/new.ts', 'new\n')
+    git('add', 'inside/new.ts')
+  },
+  ({ write }) => {
+    write('inside/a.ts', 'a\nboth\r\n')
+    write('outside/new.ts', 'outside\n')
+  },
 )
 
 writeFileSync(
@@ -383,6 +619,8 @@ export type Recording = {
   runs: Record<string, [exitCode: number, stdout: string, stderr: string]>
   folders: Record<string, { name: string; kind: string; size: number; mtimeMs: number; isLink: boolean }[]>
   files: Record<string, string>
+  /** Repositories inside the recorded one, as a turn's record looks them up. */
+  stats?: Record<string, { kind: string; size: number; mtimeMs: number; isLink: boolean }>
 }
 
 export const RECORDINGS = ${JSON.stringify(recordings, null, 2)} satisfies Record<string, unknown>

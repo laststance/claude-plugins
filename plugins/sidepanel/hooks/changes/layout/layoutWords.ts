@@ -31,7 +31,13 @@ export function layoutWords(status: Exclude<DiffStatus, { kind: 'no-repository' 
       const above: Words[] = error === null ? [] : [{ text: `Could not refresh: ${visibleName(error)}`, color: 'error', hasRetry: true }]
       if (diff.isBaseMissing) above.push(plain('No base to compare with. Showing Unstaged.'))
       if (diff.files.length > 0) return { above, instead: null }
-      const nothing = { branch: `No changes against ${visibleName(diff.base ?? '')}`, unstaged: 'No unstaged changes', staged: 'No staged changes' }
+      const nothing = {
+        branch: `No changes against ${visibleName(diff.base ?? '')}`,
+        unstaged: 'No unstaged changes',
+        staged: 'No staged changes',
+        commit: diff.sides === null ? 'No commits yet' : 'No changes in this commit',
+        'last-turn': diff.sides === null ? 'No turn yet' : 'No changes in the last turn',
+      }
       return { above, instead: plain(nothing[diff.scope]) }
     }
   }

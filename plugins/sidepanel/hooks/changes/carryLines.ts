@@ -16,13 +16,16 @@ import type { ChangedFile, Diff, DiffLine, Hunk } from './types'
  * @returns What is open in the new one. The text of each opened line is read again, since the base can have moved too.
  */
 export async function carryLines($: EngineInterface, next: Diff, memories: LineMemories, near: ReadonlySet<string>): Promise<LineMemories> {
+  const { sides } = next
+  // Nothing is compared, so there is no file
+  if (sides === null) return new Map()
   const carried = await Promise.all(
     next.files.map(async (file): Promise<[string, LineMemory][]> => {
       const memory = memories.get(file.path)
       if (memory === undefined) return []
       const seen = near.has(file.path) ? hunksSeen(file, memory) : []
       // At the same time, so that the file is read once for both
-      const [opened, contexts] = await Promise.all([readOpened($, file, memory.opened), findContexts($, file, seen)])
+      const [opened, contexts] = await Promise.all([readOpened($, sides, file, memory.opened), findContexts($, sides, file, seen)])
       return [[file.path, { opened, contexts, wrapped: findWrapped(file, opened, memory.wrapped) }]]
     }),
   )

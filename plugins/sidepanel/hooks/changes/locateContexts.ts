@@ -7,7 +7,7 @@ import type { BarRow, DiffRow } from './layout/layoutFile'
 import { withLineMemory } from './lineMemory'
 import type { LineMemories } from './lineMemory'
 import { isUnread } from './readLines'
-import type { ChangedFile, Hunk } from './types'
+import type { ChangedFile, Hunk, Sides } from './types'
 
 /** The hunks whose line of the enclosing function was searched. A new reading has new hunks. */
 const asked = new WeakSet<Hunk>()
@@ -39,13 +39,14 @@ export const findUnsearched = (rows: readonly DiffRow[], memories: LineMemories)
  * Shows the lines of enclosing functions between two bars. Until then there is one bar in their place, as in the recording.
  *
  * @param $ - The engine interface.
+ * @param sides - What the diff with these bars compares.
  * @param bars - What {@link findUnsearched} found.
  */
-export async function locateContexts($: EngineInterface, bars: readonly BarRow[]): Promise<void> {
+export async function locateContexts($: EngineInterface, sides: Sides, bars: readonly BarRow[]): Promise<void> {
   const hunks = bars.flatMap(({ next }) => next ?? [])
   for (const hunk of hunks) asked.add(hunk)
   const files = [...new Set(bars.map(bar => bar.file))]
-  const found = await Promise.all(files.map(file => findContexts($, file, bars.flatMap(bar => (bar.file === file && bar.next !== null ? [bar.next] : [])))))
+  const found = await Promise.all(files.map(file => findContexts($, sides, file, bars.flatMap(bar => (bar.file === file && bar.next !== null ? [bar.next] : [])))))
   const contexts = new Map(found.flatMap(lines => [...lines]))
   const searched = new Set(files.filter(isSearched))
   for (const bar of bars) if (bar.next !== null && !contexts.has(bar.next) && searched.has(bar.file)) notFound.add(nameOf(bar))

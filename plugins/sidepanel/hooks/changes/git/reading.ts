@@ -1,20 +1,22 @@
 import type { EngineInterface, Timer } from 'claude-code'
 
 import type { ChangesView } from '../../../types'
+import { isPaneShown } from '../../panel/isPaneShown'
 import { adoptDiff } from '../adoptDiff'
 import { getReading } from '../diffState'
 import type { DiffStatus } from '../types'
-import { getView } from '../viewState'
+import { changeView, getView } from '../viewState'
 import { findTop } from './findTop'
 import { forgetPullRequest, readPullRequest } from './pullRequest'
 import { readDiff } from './readDiff'
 import { reasonOf } from './reasonOf'
+import { getTurn } from './turnState'
 
 /** How long after the last trigger a reading starts, so that several edits in a row are read once. */
 const WAIT_MS = 300
 
 /** What a reading answers. When the person or the session has moved on to another one, its result is thrown away. */
-type Question = Pick<ChangesView, 'scope' | 'base'> & { root: string }
+type Question = Pick<ChangesView, 'scope' | 'base' | 'commit'> & { root: string; record: string | null }
 
 let isShown = false
 /** Starts the next reading; `null` when none is due. */
@@ -23,6 +25,8 @@ let timer: Timer | null = null
 let running: Question | null = null
 /** Whether something happened during a reading, which the reading may have missed. */
 let isAskedAgain = false
+/** Whether a reading was due while the pane of another plugin covered the panel. The drawing that comes with the panel starts it. */
+let isOwed = false
 /** What the status in memory answers; `null` before the first answer. */
 let answered: Question | null = null
 
@@ -38,6 +42,8 @@ export function noteShown(isNowShown: boolean): boolean {
   if (!isShown) {
     timer?.cancel()
     timer = null
+    // It is read anyway when it shows again
+    isOwed = false
   }
   return isOpened
 }
@@ -62,7 +68,20 @@ export async function isAnswered($: EngineInterface): Promise<boolean> {
  * @returns False once nothing is asked for that the newest reading did not see.
  */
 export function isReadingDue(): boolean {
-  return timer !== null || isAskedAgain
+  return timer !== null || isAskedAgain || isOwed
+}
+
+/**
+ * Starts the reading that was left out because nobody saw the panel, if there is one; each drawing of Changes calls it.
+ *
+ * @param $ - The engine interface of the drawing.
+ */
+export async function readOwed($: EngineInterface): Promise<void> {
+  // A drawing under the other pane starts nothing, or the two would follow each other for ever
+  if (!isOwed || !(await isPaneShown($))) return
+  // When the panel is covered again before the reading begins, it is owed anew, and the panel changes again
+  isOwed = false
+  scheduleReading($)
 }
 
 /**
@@ -81,6 +100,8 @@ export function scheduleReading($: EngineInterface): void {
 
 /** Runs one reading at a time. Another question does not wait for the answer to the old one, which ends at its next step. */
 async function startReading($: EngineInterface): Promise<void> {
+  if (!(await isPaneShown($))) return await oweReading($)
+  isOwed = false
   const question = await askNow($)
   if (isSame(running, question)) {
     isAskedAgain = true
@@ -97,6 +118,14 @@ async function startReading($: EngineInterface): Promise<void> {
       if (isAskedAgain) scheduleReading($)
     }
   }
+}
+
+/** Leaves a reading to the next drawing. Claude Code does not draw a pane that is covered, and one that comes back only when something in it changed. */
+async function oweReading($: EngineInterface): Promise<void> {
+  // One change is enough until the panel has shown
+  if (isOwed) return
+  isOwed = true
+  await changeView($, view => ({ ...view, revision: view.revision + 1 }))
 }
 
 /** Reads and shows what Git tells. */
@@ -141,8 +170,11 @@ async function getShown($: EngineInterface): Promise<DiffStatus> {
 
 /** What the person wants to see now. */
 async function askNow($: EngineInterface): Promise<Question> {
-  const { scope, base } = await getView($)
-  return { root: await $.session.root(), scope, base }
+  const { scope, base, commit } = await getView($)
+  // A new turn is another question only for the entry that shows it
+  const turn = scope === 'last-turn' ? await getTurn($) : null
+  const record = turn?.kind === 'recorded' ? turn.folder : (turn?.id ?? null)
+  return { root: await $.session.root(), scope, base, commit, record }
 }
 
 /** Tells whether a reading's result is still wanted. */
@@ -153,5 +185,5 @@ async function isStillAsked($: EngineInterface, question: Question): Promise<boo
 
 /** Compares two questions. */
 function isSame(left: Question | null, right: Question): boolean {
-  return left !== null && left.root === right.root && left.scope === right.scope && left.base === right.base
+  return left !== null && (['root', 'scope', 'base', 'commit', 'record'] as const).every(part => left[part] === right[part])
 }

@@ -4,7 +4,7 @@ import type { TestBody } from 'claude-code/testing'
 import { adoptDiff } from '../hooks/changes/adoptDiff'
 import { drawChanges } from '../hooks/changes/drawChanges'
 import { registerChanges } from '../hooks/changes/registerChanges'
-import type { ChangedFile, Diff, DiffLine, Hunk } from '../hooks/changes/types'
+import type { ChangedFile, Diff, DiffLine, DiffStatus, Hunk } from '../hooks/changes/types'
 import { FIRST_VIEW } from '../hooks/changes/viewState'
 import { cellsOf } from '../hooks/utils/cellsOf'
 import { charactersOf } from '../hooks/utils/charactersOf'
@@ -55,9 +55,13 @@ export function changed(path: string, hunks: Hunk[], rest: Partial<ChangedFile> 
 /** Makes a reading of `main` against `origin/main`. */
 export const diffOf = (files: ChangedFile[], rest: Partial<Diff> = {}): Diff => ({
   scope: 'branch',
+  // Another entry and another base are another comparison
+  comparison: `${rest.scope ?? 'branch'} ${rest.base ?? ''}`,
+  sides: { compared: ['0a1b2c3d4e5f60718293a4b5c6d7e8f901234567'], newSide: 'disk', env: {} },
   isBaseMissing: false,
   branch: 'main',
   base: 'origin/main',
+  commit: null,
   files,
   moreUntracked: 0,
   isUntrackedCut: false,
@@ -165,6 +169,8 @@ export function changesWorld(room: Room, view: Partial<ChangesView> = {}, disk: 
         await settle()
       }
     },
+    /** Shows what Git told, or that it could not. */
+    show: async (status: DiffStatus) => await adoptDiff($, status),
     /** Shows a new reading of Git. */
     read: async (diff: Diff) => {
       await adoptDiff($, { kind: 'ready', diff, isRefreshing: false, error: null })

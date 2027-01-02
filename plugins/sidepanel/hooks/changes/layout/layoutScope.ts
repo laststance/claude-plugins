@@ -9,12 +9,15 @@ const FREE_CELLS = 8
 
 /** What the scope row has to say. */
 export type ScopeInput = {
-  /** `Branch`, `Unstaged` or `Staged`. */
+  /** The entry, such as `Branch`. */
   label: string
   /** `+499 -226`; `null` before the first reading. */
   counts: { added: number; removed: number } | null
-  /** The branch that is checked out, and what it is compared with; `null` where nothing is compared with a base. */
-  branches: { branch: string; base: string } | null
+  /**
+   * The branch that is checked out, and what it is compared with. For a commit no branch, and the commit in the place of the
+   * base. `null` for the entries that have neither.
+   */
+  branches: { branch: string | null; base: string } | null
   /** What `▥` has beside it: the number of files, or what just changed. `name` is the part that can be cut. */
   files: { before: string; name: string; after: string }
   /** Whether `⟳ ◧ ≡ ▥` have a row of their own, as in a wide panel, where the parts stand farther apart too. */
@@ -25,6 +28,7 @@ export type ScopeInput = {
 export type ScopeLayout = {
   /** The branch before `→`; `null` when it went. */
   branch: string | null
+  /** The base, or the commit in its place; `null` when it went. */
   base: string | null
   pullRequest: 'Open PR' | 'PR' | null
   /** What stands beside `▥`. */
@@ -33,7 +37,7 @@ export type ScopeLayout = {
   isCollapseShown: boolean
   /** The cells between both ends of the row. */
   free: number
-  /** Where the name of the base begins, for its menu. */
+  /** Where the name of the base or commit begins, for its menu. */
   baseLeft: number
 }
 

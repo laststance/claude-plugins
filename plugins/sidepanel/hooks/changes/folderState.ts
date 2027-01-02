@@ -1,21 +1,22 @@
 import type { FolderEntry, KnownFiles } from './git/listFiles'
-import type { Diff } from './types'
+import type { Commit, Diff } from './types'
 
 /** Why Git could not give a list; it stands in the place of the list until the next one is there. */
 export type ListFailure = { reason: string }
 
-/** What was read for `All files` and for the menu of the base. */
+/** What was read for `All files` and for the menus of the base and the commit. */
 type Lists = {
   folders: ReadonlyMap<string, readonly FolderEntry[] | ListFailure>
   known: KnownFiles | ListFailure | null
   bases: readonly string[] | ListFailure | null
+  commits: readonly Commit[] | ListFailure | null
 }
 
-/** What one list is asked for under: a folder, every file for the filter, or the bases. */
-export type ListId = `folder ${string}` | 'known' | 'bases'
+/** What one list is asked for under: a folder, every file for the filter, the bases, or the commits. */
+export type ListId = `folder ${string}` | 'known' | 'bases' | 'commits'
 
 /** It stays in memory: a repository can have a hundred thousand files. */
-let lists: Lists = { folders: new Map(), known: null, bases: null }
+let lists: Lists = { folders: new Map(), known: null, bases: null, commits: null }
 
 /** What was asked for since the last reading of Git, so that each drawing does not ask again. */
 const asked = new Set<ListId>()
@@ -54,12 +55,15 @@ export function findMissing(ids: readonly ListId[], diff: Diff | null): ListId[]
 }
 
 /**
- * Has Git asked for the branches again if it could not give them; a press that opens their menu runs it.
+ * Has Git asked for the branches or the commits again if it could not give them; a press that opens their menu runs it.
+ *
+ * @param id - Which of the two the menu lists.
  */
-export function askForBasesAgain(): void {
-  if (lists.bases === null || !('reason' in lists.bases)) return
-  setLists({ bases: null })
-  asked.delete('bases')
+export function askAgain(id: 'bases' | 'commits'): void {
+  const list = lists[id]
+  if (list === null || !('reason' in list)) return
+  setLists({ [id]: null })
+  asked.delete(id)
 }
 
 /**

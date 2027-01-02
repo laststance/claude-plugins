@@ -1,6 +1,6 @@
 import type { EngineInterface } from 'claude-code'
 
-import type { ChangedFile, FileBody, Hunk } from '../types'
+import type { ChangedFile, FileBody, Hunk, Sides } from '../types'
 import { addedHunk } from './addedHunk'
 import type { UntrackedFile } from './changedFiles'
 import { countLines } from './countLines'
@@ -26,7 +26,7 @@ type ReadBody = { body: FileBody; lineCount: number | null } | null
  *
  * @param $ - The engine interface.
  * @param top - The top folder of the repository.
- * @param compared - As in {@link patchArguments}.
+ * @param sides - What is compared.
  * @param batch - The files, tracked or not.
  * @param untracked - What is known of the untracked ones, by path.
  * @returns What was read, by path.
@@ -34,18 +34,19 @@ type ReadBody = { body: FileBody; lineCount: number | null } | null
 export async function readBodies(
   $: EngineInterface,
   top: string,
-  compared: string,
+  sides: Sides,
   batch: readonly ChangedFile[],
   untracked: ReadonlyMap<string, UntrackedFile>,
 ): Promise<Map<string, ReadBody>> {
   const tracked = batch.filter(file => !untracked.has(file.path))
   const [patches, counts, texts] = await Promise.all([
-    readPatches($, top, compared, tracked),
+    readPatches($, top, sides, tracked),
     countLines(
       $,
       top,
-      compared === '--cached' ? '--cached' : null,
+      sides.newSide,
       tracked.map(file => file.path),
+      sides.env,
     ),
     Promise.all(batch.flatMap(file => untracked.get(file.path) ?? []).map(async file => [file.path, await readUntracked($, top, file)] as const)),
   ])
@@ -56,15 +57,15 @@ export async function readBodies(
 }
 
 /** Reads the patches of some tracked files. What does not fit into one answer is read again in halves, and what Git pairs otherwise alone. */
-async function readPatches($: EngineInterface, top: string, compared: string, files: readonly ChangedFile[]): Promise<Map<string, FileBody>> {
+async function readPatches($: EngineInterface, top: string, sides: Sides, files: readonly ChangedFile[]): Promise<Map<string, FileBody>> {
   // Without a path Git would give the whole diff
   if (files.length === 0) return new Map()
-  const { stdout, isCut } = await runGit($, top, patchArguments(compared, files))
+  const { stdout, isCut } = await runGit($, top, patchArguments(sides.compared, files), { env: sides.env })
   if (isCut && files.length === 1) return new Map(files.map(file => [file.path, TOO_LARGE]))
   if (isCut) {
     const half = files.length >> 1
-    const first = await readPatches($, top, compared, files.slice(0, half))
-    return new Map([...first, ...(await readPatches($, top, compared, files.slice(half)))])
+    const first = await readPatches($, top, sides, files.slice(0, half))
+    return new Map([...first, ...(await readPatches($, top, sides, files.slice(half)))])
   }
 
   const hunks: Map<string, Hunk[]> = parsePatch(stdout)
@@ -78,7 +79,7 @@ async function readPatches($: EngineInterface, top: string, compared: string, fi
   // Among fewer files than the list has, Git can take a new file for the renamed one. A file alone, with both its names, leaves
   // no choice. Without a renamed file there is none either: a file without a patch is as it was again since the list was made
   if (files.length > 1 && files.some(file => file.oldPath !== null)) {
-    for (const file of missing) for (const [path, body] of await readPatches($, top, compared, [file])) bodies.set(path, body)
+    for (const file of missing) for (const [path, body] of await readPatches($, top, sides, [file])) bodies.set(path, body)
   }
   return bodies
 }

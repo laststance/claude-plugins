@@ -10,6 +10,7 @@ import { promptFor } from './promptFor'
 import { fieldsOf } from './readKeptChats'
 import { noteScroll } from './readingPlace'
 import { relayStep } from './relayStep'
+import { isForStoppedQuestion } from './stopSideAgent'
 import { summarizeTool } from './summarizeTool'
 import { callWithoutFileChanges, registerWithoutFileChanges } from './withoutFileChanges'
 
@@ -41,6 +42,8 @@ export function registerSideChat(on: On): void {
       return next(e)
     }
     await addSideTasks($, [agentId])
+    // The chat has said `Stopped` under this question, and the turn ends as soon as it can be stopped
+    if (isForStoppedQuestion(agentId, e.text)) return next(e)
     await applyChatEvent($, tabId, { kind: 'started', agentId })
     await applyChatEvent($, tabId, { kind: 'turn began', at: await $.clock.now() })
     return next(e)
@@ -88,6 +91,15 @@ export function registerSideChat(on: On): void {
       await applyChatEvent($, tabId, { kind: 'ended', reason: e.reason, explanation, answer, at: await $.clock.now() })
     }
     return next(e)
+  })
+
+  on('session.compact', { agentId: /./ }, async ($, e, next) => {
+    const tabId = tabOf(await getChats($), e.agentId ?? '')
+    const isAnswerBegun = tabId !== undefined && (await getLive($))[tabId] !== undefined
+    const compacted = await next(e)
+    // `precompute` prepares a later compaction and changes nothing yet
+    if (tabId !== undefined && e.trigger !== 'precompute' && compacted.skip === undefined) await applyChatEvent($, tabId, { kind: 'compacted', isAnswerBegun })
+    return compacted
   })
 
   on('ui.scroll', { component: 'Pane', requestId: PANE_ID }, async ($, e, next) => {

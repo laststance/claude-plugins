@@ -1,5 +1,9 @@
 import type { ChangesLayout, ChangesView } from '../../types'
+import { SCOPES } from './layout/scopeNames'
 import { FIRST_VIEW } from './viewState'
+
+/** A full hash, of SHA-1 or SHA-256. Git gets it as an argument, so nothing else may stand in its place. */
+const HASH = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
 
 /**
  * Checks what was kept of Changes, which a person can edit and another version can have written.
@@ -17,8 +21,9 @@ export function readChangesView(value: unknown): ChangesView {
   const texts = (field: unknown) => (Array.isArray(field) ? field.filter(item => typeof item === 'string') : [])
   const row = (field: unknown) => (Number.isSafeInteger(field) ? Math.max(0, Number(field)) : 0)
   return {
-    scope: oneOf(kept.scope, ['branch', 'unstaged', 'staged'], FIRST_VIEW.scope),
+    scope: oneOf(kept.scope, SCOPES, FIRST_VIEW.scope),
     base: textOrNull(kept.base),
+    commit: typeof kept.commit === 'string' && HASH.test(kept.commit) ? kept.commit : null,
     style: oneOf(kept.style, ['auto', 'unified', 'split'], FIRST_VIEW.style),
     isTreeShown: isTrue(kept.isTreeShown, FIRST_VIEW.isTreeShown),
     isTreeOver: isTrue(kept.isTreeOver, FIRST_VIEW.isTreeOver),

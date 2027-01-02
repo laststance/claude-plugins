@@ -27,7 +27,7 @@ The panel needs [fullscreen rendering](https://code.claude.com/docs/en/fullscree
 /tui fullscreen
 ```
 
-Tested with Claude Code 2.1.358 on macOS.
+Tested with Claude Code 2.1.358 on macOS. `Last turn` needs Git 2.34 or later.
 
 ## Open it
 
@@ -40,12 +40,16 @@ Claude Code gives a panel at most 45% of the terminal's width. Drag its border t
 ## Changes
 
 - `Branch` compares your branch and your uncommitted edits with the base branch, `Unstaged` and `Staged` do what Git calls them. The base is the default branch of `origin`; click it to pick another.
+- `Commit` shows one commit: the newest one until you click it and pick another from the list. `Commit` picked once more in the first menu brings the newest one back.
+- `Last turn` shows what the newest turn of your main chat changed, with whatever tool, commits and subagents included. It knows that also when Changes was closed meanwhile.
 - New rows appear as Claude works, and the line you read stays where it is.
 - Click a bar of `unmodified lines` to open them. Click a line that ends in `…` to see all of it.
 - `⟳` reads again, `◧` switches between unified and split, `≡` collapses all files, `▥` shows and hides the file tree.
 - `Open PR` opens the branch's pull request in your browser. It needs the [GitHub CLI](https://cli.github.com).
 
 Changes only reads: no commit, no staging, no `git fetch`. In a partial clone Git itself downloads the contents of files it needs for the diff, as it does for every `git diff`. Edits made outside Claude Code show after `⟳`.
+
+For `Last turn` the mod records your files at the start of each turn, and again at its end when a tool may have changed something. It copies changed files that are not staged and untracked files, but none that Git ignores, into a temporary folder that only you can read. The next turn, `/clear` and leaving Claude Code delete it. If Claude Code is killed, the system deletes it with its other temporary files. Your repository stays as it is.
 
 ## Side chat
 
@@ -81,6 +85,7 @@ On Linux there is no such lock, so a command that could write is refused. The sa
 ## What it costs
 
 - Changes: no tokens.
+- The record for `Last turn`: a turn does not wait for it, but its first tool call that may write does. That is a few hundredths of a second in a small repository and about 0.6 seconds in one with 60,000 files. After 5 seconds the tool goes on, and that turn has no record.
 - Side chat: each question is a request that carries the main chat's conversation up to the point where the side chat began, and the side chat itself. The title of a chat is one short request to Haiku.
 
 ## Only in the terminal
@@ -90,6 +95,7 @@ The desktop app, VS Code and `claude -p` stay as they are: the mod registers and
 ## Limits
 
 - Claude Code does not wrap the text in the field of a side chat: a long line moves sideways while you type.
+- `Last turn` has no record with more than 10,000 changed and untracked files, with more than 256 MiB of them, or with more than 200 that are over 4 MiB each. The panel says so. An edit deep inside another Git repository in your project does not show. When a command that Claude left in the background ends, your own edits since the turn count too.
 - Unmodified lines do not open in files that Git changes on their way to the disk, as with Git LFS. The panel says so.
 - After `/compact` during an answer the main chat shows a line `Task "" still running in background`. Claude does not get it, only you see it.
 - While a side chat answers, the row under the prompt says `/tasks to see subagents`.

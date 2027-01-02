@@ -1,28 +1,54 @@
 import type { Elements, EngineInterface } from 'claude-code'
 
-import type { Scope } from '../../../types'
+import type { ChangesView, Scope } from '../../../types'
 import { cellsOf } from '../../utils/cellsOf'
 import { cutToCells } from '../../utils/cutToCells'
 import { scheduleReading } from '../git/reading'
 import { SCOPE_NAMES } from '../layout/scopeNames'
 import { visibleName } from '../layout/visibleName'
 import type { Place } from '../placeState'
+import type { Commit } from '../types'
 import { changeView } from '../viewState'
 
 /** An entry that can be picked. */
-type Choice = { kind: 'scope'; scope: Scope; isPicked: boolean } | { kind: 'base'; base: string; isPicked: boolean }
+type Choice = { isPicked: boolean } & ({ kind: 'scope'; scope: Scope } | { kind: 'base'; base: string } | { kind: 'commit'; commit: Commit })
 
 /** An entry of a menu, or words in the place of all entries. */
 export type MenuEntry = Choice | { kind: 'words'; text: string }
 
 /** Picks what Changes compares, and reads Git again. */
 async function pick($: EngineInterface, entry: Choice): Promise<void> {
-  await changeView($, view => ({ ...view, menu: null, ...(entry.kind === 'scope' ? { scope: entry.scope } : { base: entry.base }) }))
+  await changeView($, view => ({ ...view, menu: null, ...choiceOf(entry, view) }))
   scheduleReading($)
 }
 
+/** What a picked entry changes in the view. */
+function choiceOf(entry: Choice, view: ChangesView): Partial<ChangesView> {
+  switch (entry.kind) {
+    case 'scope':
+      // A second press on Commit is the way back from a picked one to the newest
+      return entry.scope === 'commit' && view.scope === 'commit' ? { commit: null } : { scope: entry.scope }
+    case 'base':
+      return { base: entry.base }
+    case 'commit':
+      return { commit: entry.commit.hash }
+  }
+}
+
+/** What an entry is called. */
+function nameOf(entry: Choice): string {
+  switch (entry.kind) {
+    case 'scope':
+      return SCOPE_NAMES[entry.scope]
+    case 'base':
+      return visibleName(entry.base)
+    case 'commit':
+      return visibleName(entry.commit.name)
+  }
+}
+
 /** What an entry reads; the picked one has a check mark. */
-const labelOf = (entry: Choice) => `${entry.isPicked ? '✓' : ' '} ${entry.kind === 'scope' ? SCOPE_NAMES[entry.scope] : visibleName(entry.base)}`
+const labelOf = (entry: Choice) => `${entry.isPicked ? '✓' : ' '} ${nameOf(entry)}`
 
 /**
  * Finds room for a menu under its button.
@@ -68,7 +94,7 @@ export function drawMenu($: EngineInterface, { Box, Button, Text }: Elements['te
         if (entry.kind === 'words') return <Text color="inactive">{entry.text}</Text>
         const label = cutToCells(labelOf(entry), cells)
         return (
-          <Button key={`pick ${labelOf(entry).slice(2)}`} plain onPress={() => pick($, entry)}>
+          <Button key={`pick ${nameOf(entry)}`} plain onPress={() => pick($, entry)}>
             <Text color="text">{label + ' '.repeat(Math.max(0, cells - cellsOf(label)))}</Text>
           </Button>
         )

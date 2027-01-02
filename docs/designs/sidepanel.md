@@ -80,8 +80,9 @@ When the tabs need more room than there is, the active tab, `+` and `⤢` always
 
 | Time | In the recording | In the mod |
 |---|---|---|
-| 0:02 | `Branch ⌄ +499 -226` | Same. Starts on Branch. The recording never opens this menu; the owner chose its entries on 2027-01-01: Branch, Unstaged, Staged |
+| 0:02 | `Branch ⌄ +499 -226` | Same. Starts on Branch. The recording never opens this menu; the owner chose its entries on 2027-01-01: Branch, Unstaged, Staged. Since 0.1.2 also Commit and Last turn, which the Codex docs name |
 | 0:02, 1:45 | `main → origin/main ⌄`; narrow, only `origin/main ⌄` | Same. The menu lists the 50 branches with the newest commits, local and remote |
+| never | The commit, for the entry Commit | `1a2b3c4 Subject ⌄` in the place of the base, cut as the base is. The menu lists the 50 newest commits of the branch, newest first, with a check mark at the one that shows. Nothing picked shows the newest, also after a new one. `Commit` picked once more in the first menu goes back to that. A commit that could not be read has its short hash there, so the menu stays the way to another one |
 | 1:47 | `Open PR` | Opens the pull request in the browser. Dim when there is none |
 | 0:14 | `Refresh` | Same. It reads the files again and never fetches |
 | 0:02 | `Refreshing…`, dim, while it reads again | Same |
@@ -169,12 +170,16 @@ The recording shows none of these. Agreed in `/plan-design-review` on 2027-01-01
 | Case | What you see |
 |---|---|
 | First load | `Loading…` |
-| No changes | `No changes against origin/main`; for the other entries `No unstaged changes`, `No staged changes` |
+| No changes | `No changes against origin/main`; for the other entries `No unstaged changes`, `No staged changes`, `No changes in this commit`, `No changes in the last turn` |
+| Commit before the first one | `No commits yet` |
+| Commit at the oldest commit of a shallow clone | `Could not read the changes: The commit before it is not in this shallow clone  [ Retry ]` |
+| Last turn before the first one, and after Claude Code was started, `/clear`, `/resume` or a move to another repository | `No turn yet` |
+| Last turn, and the turn has no record | `Could not read the changes: ` with `Took too long to record the files`, `Over 10,000 changed files`, `Over 200 changed files of more than 4 MiB`, `Over 256 MiB of changed files` or Git's error, and `[ Retry ]` |
 | Git fails on a refresh | The old rows stay; above them `Could not refresh: <Git's error>  [ Retry ]` |
 | Git fails on the first load, or is not installed | `Could not read the changes: <error>  [ Retry ]` |
 | No base branch, or none with a commit in common | `No base to compare with. Showing Unstaged.` |
 | The list of changed files alone is over 4 MiB | `Could not read the changes: Too many changed files  [ Retry ]` |
-| One file's patch is over 4 MiB, or an untracked file is | The header, then `Too large to show` |
+| One file's patch is over 4 MiB, or an untracked file is, or any file that Last turn compares | The header, then `Too large to show` |
 | Not a repository | `Not a Git repository` |
 | Binary file | The header, then `Binary file` |
 | A new file without content | The header, then `Empty file` |
@@ -188,7 +193,7 @@ The recording shows none of these. Agreed in `/plan-design-review` on 2027-01-01
 | A press on a bar of unmodified lines, and the lines cannot be had | A toast: `Could not read <file>: <reason>` |
 | A file of more than 2,000 changed lines, an untracked file over 1 MiB, or any file after the first 50,000 changed lines | The header, then `8,200 lines  [ Show ]` |
 | The filter finds nothing | `No files match` |
-| The branches cannot be listed | In the menu of the base: `Could not read the branches: <reason>` |
+| The branches or the commits cannot be listed | In their menu: `Could not read the branches: <reason>`, `Could not read the commits: <reason>` |
 | The files cannot be listed | In the tree: `Could not read the files:` and the reason |
 | The list of all files is over 4 MiB, and a filter is set | Over the files found: `Not all files searched` |
 
@@ -236,7 +241,9 @@ The recording shows none of these. Agreed in `/plan-design-review` on 2027-01-01
 |---|---|
 | The answer fails, or the side agent does not start | What has arrived stays; under it `Failed: <reason>  [ Retry ]`, which asks for the answer again |
 | You press stop | What has arrived stays; under it `Stopped`. When Claude Code refuses, a toast says `Could not stop the answer: <reason>` and the answer goes on |
+| You press stop while the question is still on its way to the side agent | `Stopped`, after a second at most. When the question arrives later, its answer is stopped too and adds nothing to the chat, unless you have sent another question since |
 | You send a question while an answer runs | The question stands in the chat, marked `Queued  ×`. It goes out when the answer ends or you press stop. After `Failed` it waits for `Retry`, also when something the side agent had left running brings a text of its own meanwhile. `×` takes it back into the field |
+| You press `×` on the tab, and Claude Code refuses to stop what runs | The tab stays and the answer goes on. The same toast says why, and questions that wait go back into the field |
 | You leave Claude Code, type `/clear` or `/resume`, or turn the plugin off while a question waits | It goes back into the field, over what you typed since. It never goes out by itself later |
 | The chat is longer than 80,000 characters | The newest part; above it `Show earlier`, which puts the part before it in its place |
 | A saved chat cannot be read after `--resume` | `This chat could not be read.` The field starts a new one |
@@ -288,7 +295,6 @@ State never rests on colour alone: changed files have a letter, failed answers h
 The recording shows these and never presses them, so nobody can say from it what they do. Left out of 0.1.0:
 
 - Changes: the `…` tooltip `Changes options`; three unnamed buttons on a file header; the `⋯` beside a hovered line number.
-- Changes: the entries `Commit` and `Last turn`, which only the Codex docs name. `Commit` needs a list of commits, `Last turn` a record of the files at the start of every turn. See #96.
 - Changes: the `Git` menu. It is opened (Create commit, Push code, Switch branch, Open in GitHub), but no entry is pressed.
 - Side chat: the `…` and list buttons at the top right.
 - `New tab` page: the `…` beside `Open`.
@@ -321,7 +327,7 @@ Build one mod, `plugins/sidepanel/`, that draws one pane.
 
 ### What is kept
 
-`$.state` holds what the panel draws, so a reload of the mod loses nothing. `$.store` keeps it past the session, one key for each session id: `{ version: 1, savedAt, tabs, chats, changes }`. A chat holds its `agentId`, its title, the text in its field, and for each question the text, the time, the seconds, and how it ended. Questions that wait are kept as the beginning of the text in the field.
+`$.state` holds what the panel draws, so a reload of the mod loses nothing. `$.store` keeps it past the session, one key for each session id: `{ version: 1, savedAt, tabs, chats, changes }`. A chat holds its `agentId`, its title, the text in its field, and for each question the text, the time, the seconds, and how it ended. The answer is kept only when the side agent's record no longer has it, 1 MiB in all for a session; the oldest go first. 0.1.1 leaves that field out when it reads and writes. Questions that wait are kept as the beginning of the text in the field.
 
 - Written within a second of a change, and at `session.end`. From then until the next session's tabs are there nothing is written, since Claude Code empties `$.state` in between. A session in which the panel was never opened keeps nothing. The newest 100 sessions stay; when the store is over its 4 MiB, the oldest go until 1 MiB is free. A write that fails changes nothing on the screen; the next one tries again.
 - Read at `session.start`, before any other work of the mod, so a side agent is known before its first report. If the store cannot be read then, the session works and keeps nothing, so that it does not write over what is there. A value of another version, or a field of the wrong type, is left out.
@@ -329,6 +335,7 @@ Build one mod, `plugins/sidepanel/`, that draws one pane.
 - **The plugin is turned off:** running answers and subagents stop, and so do commands that side agents left running: the end of one wakes its side agent, and nothing would keep the report out of the main chat.
 - **You leave Claude Code:** the mod stops nothing. Claude Code itself asks what to do with running work.
 - Two sessions never write the same key. One session open in two terminals: the last write stands.
+- The newest turn is in `$.state` alone (key `turn`), so a reload of the mod keeps it, and `/clear` and `/resume` empty it. Its files are in a temporary folder, see **The record of a turn**.
 
 ### Changes
 
@@ -339,17 +346,36 @@ Build one mod, `plugins/sidepanel/`, that draws one pane.
 | Branch | the merge base of `HEAD` and the base, with the files on disk | count as added |
 | Unstaged | the index with the files on disk (`--ours`, so a file in conflict has a normal diff) | count as added |
 | Staged | `HEAD` with the index (`--cached`) | left out |
+| Commit | the first parent of the commit with the commit; the first commit with the empty tree | left out |
+| Last turn | the files when the newest turn began with the files when it ended, or as they are now while it runs | count, and only when the turn changed them |
 
 - Each `git diff` has `GIT_OPTIONAL_LOCKS=0`, `LC_ALL=C`, `-c core.quotePath=false` and `-c diff.autoRefreshIndex=true`, and `--no-color --no-ext-diff --no-textconv --no-relative --src-prefix=a/ --dst-prefix=b/ --submodule=short -M`. Without them a person's own settings change the output. `-U3 --inter-hunk-context=0` go to the patches alone: in the list they would have Git add every patch.
 - **The base** is the one you picked; else `origin/HEAD`, `origin/main`, `origin/master`, `main`, `master`, the first that exists and is not the current branch. A picked base that is gone falls back to this order. On a detached `HEAD` the left name is the short commit.
+- **The commit** is the one you picked, by its full hash, else `HEAD`. A picked one stays when an amend or a rebase took it off the branch. When Git no longer has it, `HEAD` shows. `log.showSignature`, colours and an output encoding of your settings change nothing.
 - **Two steps.** First the list with its counts, then the patches in batches of 200 files, those in view first. A renamed file needs both of its names in the command, or Git calls it new. `$.process.run` hands over 4 MiB at most; a batch that was cut is read again in halves, and a single file that was cut shows its header and `Too large to show`.
 - **Untracked files** come from `git ls-files --others --exclude-standard -z` and are read from disk. A zero byte in the first 8,000 makes a file binary. A symbolic link is not followed: header, then `Symbolic link`. A file that is gone by then is left out.
 - **One entry for each path.** A file in conflict stands twice in Git's list, and a file that became a link has two patches under one name. A file in conflict has the mark `U` in Branch too. A file taken out of the index that is still on disk counts as added.
 - A `\r` at the end of a line is not drawn, unless it is the only change; then it shows as `␍`. `No newline at end of file` is a dim row. A line is kept up to 10,000 characters.
 
-**When it reads.** After each tool call of any agent, MCP tools included, except tools that only read (`Read`, `Grep`, `Glob`, `WebFetch`, `WebSearch`); after each turn; when Changes shows again; and on Refresh. One run at a time, 300 ms after the last trigger, only while Changes shows. No polling. The tool call never waits for it. A result is thrown away when the entry, the base or the folder of the session has changed since it began. After a move to another folder (`/cd`, a worktree) Changes starts again there. `Show` under a large file reads again too.
+**The record of a turn.** Last turn counts what any tool changed, commits, `Bash`, MCP tools and subagents included, and also while Changes is closed. What you edit after the turn does not count, unless a background task of that turn ends later and starts a turn of its own: then the record goes on until the end of that one. So the mod records the files at both ends of each turn of the main chat, as a Git tree.
 
-**Reading on while files change.** After each read the top visible line stays at its height on the screen: the mod finds it again by file, side and text, and sets the offset from there. Opened unmodified lines stay open, closed folders stay closed. While a menu or the tree is open over the diff, new rows wait until it closes. When the line itself is gone, the nearest line above it takes its place; when the whole file is gone from the diff, the next file does.
+- It happens in a folder of its own that `mktemp -d` makes and only you can read: a copy of the index (`GIT_INDEX_FILE`) and new objects (`GIT_OBJECT_DIRECTORY`), with the repository's objects as `GIT_ALTERNATE_OBJECT_DIRECTORIES`. There `git add --all` and `git write-tree` run. No name and no content in `.git` changes, also with `core.splitIndex`. When a file is put back as it was committed, Git sets the time of the tree object anew that the repository already has. `GIT_NO_LAZY_FETCH` keeps Git off the network in a partial clone. A filter you have set up runs for each changed file, as it does for `git diff`. Git LFS is told to keep its copies in the same folder (`lfs.storage`); another filter may keep some of its own.
+- **The start.** `turn.start` begins the record and waits for nothing. The first tool call that may write waits for it, 5 seconds at most. Then it goes on and the turn has no record. In the next turn no tool waits, until a record has taken less than 5 seconds again, so a repository that is too large costs 5 seconds once. `TaskStop` does not wait: it writes nothing, and the panel calls it itself to stop a side agent.
+- **The end.** `turn.complete` takes the second record, only when a tool that may write ran. It goes on with the index of the first one, so it reads only what changed since, and a file that Git was told to ignore in the turn is still compared.
+- **A turn that Claude Code starts because a background task ended** goes on with the record of the turn before: what the task did belongs to the question that started it. The `origin` of `prompt.submit` tells it (`task-notification`), and `turn.start` follows at once. The text names the call that started the task (`<tool-use-id>`). When that one is of an earlier turn, another question came since, and the new turn has a record of its own.
+- **A move to another worktree in the turn** (`EnterWorktree`, `ExitWorktree`) begins the record anew there.
+- **Left out.** Files of more than 4 MiB and repositories inside this one are not copied. The record holds their size and time, and one that differs shows its header with `Too large to show` or `Git repository`. The time of a repository is the one of its folder, so an edit deep inside it does not show. A file that may not be read is not in the record. When Git takes such a file for the old or the new name of another one, the two are read again without renames.
+- **What Git ignores** is not in the record. When the turn takes a line such as `dist/` out of `.gitignore`, all files there count as added, as they do in Unstaged. A file that the turn adds with `git add -f` does not show.
+- **The state in memory counts**, and `$.state` only after a reload of the mod: a record is taken long after the event that asked for it, and all reads of `$.state` in one dispatch give the state of one moment.
+- **No record** for more than 10,000 files that differ from the index, untracked ones included, more than 200 that are left out, more than 256 MiB to copy, or when Git takes longer than 10 seconds. The panel says which.
+- **The folder goes** with the next turn's record, at `session.end`, and when the plugin is turned off. When Claude Code is killed it stays until the system cleans its temporary folders.
+- Only a terminal session records. `claude -p`, the desktop app and VS Code run no Git.
+
+**When it reads.** After each tool call of any agent, MCP tools included, except tools that only read (`Read`, `Grep`, `Glob`, `WebFetch`, `WebSearch`); after each turn; when Changes shows again; and on Refresh. One run at a time, 300 ms after the last trigger, only while Changes shows. No polling. The tool call never waits for it. Last turn is read again too when a new turn has its first record, which empties it. A result is thrown away when the entry, the base, the commit, the turn or the folder of the session has changed since it began. After a move to another folder (`/cd`, a worktree) Changes starts again there. `Show` under a large file reads again too.
+
+**Under another plugin's pane** nobody sees the panel, so nothing is read there and `gh` is not asked: `$.ui.panes()` says `isShown: false`. What was due is read once when the panel comes back. Claude Code does not draw a pane that is covered, and draws one that comes back only when something in it has changed. So the mod raises `revision` once, and the drawing that follows starts the reading. When the panel is covered again before that one begins, the same happens anew.
+
+**Reading on while files change.** After each read the top visible line stays at its height on the screen: the mod finds it again by file, side and text, and sets the offset from there. Opened unmodified lines stay open, closed folders stay closed. While a menu or the tree is open over the diff, new rows wait until it closes, also those of a new commit or a new turn. Another commit or turn begins at its first file. `Refreshing…` and the error of a refresh that fails meanwhile show at once, and stay when the rows that waited show. When the line itself is gone, the nearest line above it takes its place; when the whole file is gone from the diff, the next file does.
 
 **One write.** The rows are not in `$.state`, since a diff can be megabytes long. The view there names its reading by a number, and the row it begins at changes in the same write. So a write that Claude Code refuses changes nothing on the screen.
 
@@ -357,7 +383,7 @@ Build one mod, `plugins/sidepanel/`, that draws one pane.
 
 **Fields.** What you type stays in the field until the mod hands it another `value`. Handing back each letter would undo the ones typed since. So the mod hands a field a text only when the field is new on the screen, or when it should hold another text.
 
-**Unmodified lines** come from disk, for Staged from `git show :0:<path>`. The file may have changed since the last read, so the lines around the gap are compared first; if they differ, Changes reads again and then opens the gap. If the same text differs from the new reading too, it stops there: Git LFS, `ident` and `working-tree-encoding` have another text on disk than Git compares, for good.
+**Unmodified lines** come from disk, for Staged from `git show :0:<path>`, for Commit and Last turn from the commit or tree (`git show <hash>:<path>`). The file may have changed since the last read, so the lines around the gap are compared first; if they differ, Changes reads again and then opens the gap. If the same text differs from the new reading too, it stops there: Git LFS, `ident` and `working-tree-encoding` have another text on disk than Git compares, for good.
 
 **Two parts that scroll in one pane.** A pane has one scrolling part. So Changes draws only the rows in view and keeps its own offsets for diff and tree. A `ui.scroll` hook reads `pointer.column` and moves the one under the pointer. The limit of 100,000 characters counts drawn rows only, so a long diff is no problem.
 
@@ -373,7 +399,7 @@ Build one mod, `plugins/sidepanel/`, that draws one pane.
 4. Later questions go by `$.session.send({ to: { agentId } })`.
 5. An `agent.report` hook answers `{ consumed }` for side agents, so no result enters the main chat. The mod notes the id of everything a side chat starts, at any depth: subagents, commands, monitors, workflows and skills that run as an agent. Reports of their subagents pass, since those go to the side agent.
 6. An `AgentRow` hook passes `isHidden: true` for side agents and for agents below them.
-7. Stop calls `TaskStop`. The chat can go on afterwards. `×` does the same before it closes the tab, also when the answer has ended and only a subagent still works: its row is hidden. Claude Code stops everything below an agent with it. A command alone runs on, as `1 shell` under the prompt.
+7. Stop calls `TaskStop`. The chat can go on afterwards. Until a question has arrived Claude Code finds nothing to stop, so a stop waits up to a second for it, and one that arrives later is stopped then. `×` does the same before it closes the tab, also when the answer has ended and only a subagent still works: its row is hidden. When the stop is refused, the tab stays, or nobody would see the agent run on. Claude Code stops everything below an agent with it. A command alone runs on, as `1 shell` under the prompt.
 8. A `classic.Stop` hook takes side agents, and the commands they left running, out of `background_tasks`, so the main chat's Stop hooks do not think it waits for work. A `TurnDuration` hook does the same for the line that closes a turn, which would say `Waiting for 1 background agent to finish`.
 9. A `prompt.attachment` hook for the type `task_status` answers `{ text: null }` for side agents. Without it a `/compact` during an answer tells the main chat that `Side chat` is running and how to write to it.
 10. The side agent follows the main chat's model and permission mode from question to question. The line under the field shows the main chat's: the model and effort of the last `turn.step`, the mode from Claude Code's own value `mode`; the text of `PromptHint` named the mode before.
@@ -393,9 +419,9 @@ Build one mod, `plugins/sidepanel/`, that draws one pane.
 
 **Retry.** After `error` or `refusal` the question is already in the side agent's conversation, so Retry sends `Answer my last question.` and not the question twice. After no start it sends the question itself.
 
-**A turn without a question.** A command the side agent left running can end later and start a turn. Its text stands under the last answer.
+**A turn without a question.** A command the side agent left running can end later and start a turn. Its text stands under the last answer. Retry moves the failed question behind such a turn, while in the side agent's record the question stays before it. Reading back gives the text to that turn again.
 
-**Reading a chat back.** `$.session.messages({ agentId, as: 'api' })` gives the answers; the other form leaves out the text that begins each later answer. The questions come from `$.store`, since in the agent's record they stand between Claude Code's own words. When a long side chat was compacted, its record begins anew, and the questions before that show without their answers. Rows of the user role that match no kept question (Claude Code's fork rules, notices of ended commands) are not drawn. An answer's row that holds the kept reason of a failure is drawn as `Failed:`. A question without a kept end, since Claude Code was left during the answer, shows `Stopped`.
+**Reading a chat back.** `$.session.messages({ agentId, as: 'api' })` gives the answers; the other form leaves out the text that begins each later answer. The questions come from `$.store`, since in the agent's record they stand between Claude Code's own words. When a long side chat is compacted, its record begins anew with a summary and the last lines before it. So a `session.compact` hook for its `agentId` marks the turns whose answers had begun by then, also the one that runs, and the store keeps the answers of those. They show without their steps. Claude Code can compact between two requests of one answer, or before the first request of a turn; the question of that turn then stands after the summary. A refused compaction and a `precompute` mark nothing. When the same words were asked before the compaction and after it, and the record has them more often than they were asked since, the first ones are those from before. Rows of the user role that match no kept question (Claude Code's fork rules, notices of ended commands) are not drawn. An answer's row that holds the kept reason of a failure is drawn as `Failed:`. A question without a kept end, since Claude Code was left during the answer, shows `Stopped`.
 
 **A side chat changes none of the person's files.** The recording shows `Full access` there; the owner decided otherwise on 2027-01-01. Skills stay usable, and one such as `/learn-html` can save its page. `tool.check` comes for each call in every permission mode, `bypassPermissions` included, and its `isReadOnly` is Claude Code's own mark for a call that only reads.
 
@@ -439,6 +465,8 @@ With `bypassPermissions`, the owner's default, no permission question comes. In 
 - In the desktop app, in VS Code and in `claude -p` the mod draws and registers nothing.
 - No tool, command, subagent, workflow or skill of a side chat changes a file of the project, with `bypassPermissions` too, and the main chat still can. `/learn-html` can save its page.
 - A folder without Git shows `Not a Git repository` in Changes, and Side chat works there.
+- Commit and Last turn show their diff with the same rows as the other entries. Starting a turn does not wait for the record, and a turn that changed nothing says so.
+- A turn that only edits files leaves every name and content in `.git` as it was.
 
 ### Turned down
 
@@ -449,6 +477,8 @@ With `bypassPermissions`, the owner's default, no permission question comes. In 
 - **An agent type without `Edit` and `Write` for the side chat**: only a fork has the main chat's context, and a command could still write.
 - **`$.model.fork` for the side chat**: cheaper, but it has no tools. The recording's side chat runs commands.
 - **A second `claude --resume <id> --fork-session` process**: plugins and MCP servers would start again.
+- **Copies of files before each `Edit` and `Write`, for Last turn**: what `Bash`, an MCP tool or a commit changed would be missing.
+- **`git stash create` or a commit of its own, for Last turn**: both write into the repository.
 - **`$.vcs.diff`, the engine's own reading of changes**: it cuts a file at 400 lines and gives up past 500 files.
 - **`Code` with `format: 'diff'` for the rows**: it draws `+` and `-`, which the recording does not have, and its number column is only as wide as the widest number in that piece, so the columns do not line up.
 - **Keeping the tabs with the conversation (`$.state.set` with `lasts: 'transcript'`)**: a `/rewind` of the main chat would take away side chats opened after that point.
@@ -469,18 +499,22 @@ All on 2027-01-01 with Claude Code 2.1.358 and a throwaway mod in tmux 3.8b. A l
 | Split view from `Code` runs | numbers and rows line up |
 | Fork from the panel's field | the answer streamed into the pane; tools, model and message history equal to the main chat's; system prompt equal but for one header line |
 | Later question, also after Stop and after `--continue` | answered by the same agent; the old chat could be read back |
+| A question held back for 3 seconds and stopped meanwhile (2027-01-02) | `TaskStop` finds the agent in the millisecond in which `$.session.send` resolves, and no request goes out |
 | Side chat before the first main turn | works |
 | Main chat after two side chat answers | its next request held none of their text |
 | Both at once | both answered |
 | `AgentRow` with `isHidden` | no row for the side agent under the prompt |
+| `×` while a `tool.call` hook of a mod, or a `PreToolUse` hook, refuses `TaskStop` (2027-01-02) | the tab stays, and the next `×` after the answer closes it. A `deny` rule for `TaskStop` refuses nothing here: the mod's own call goes through |
 | Cursor while typing Japanese | inside the field |
 | 100 columns | pane above the prompt, as tall as what it holds, 14 rows at most |
 | A click on a `Client` beside the prompt at 132 columns | the pane waits undrawn; a `Button` in `SessionMode` opens it at 132 and at 100 |
 | Classic renderer, 132 columns | pane above the prompt, no mouse reporting |
 | `/diff` while the pane is open | second pane tab, both usable |
+| The panel under another plugin's pane (2027-01-02) | not drawn there, whatever changes in it; drawn when it comes back, unless nothing in it has changed. `isShown` is `true` right after `$.ui.open`, in the whole window and above the prompt |
 | Esc on a main turn | the side chat goes on, and a new question after it is answered |
 | `/clear` during an answer | the side agent runs on by itself; `TaskStop` in `session.end` stops it in 10 ms |
 | `/compact` of the main chat | between answers nothing of the side chat is sent; during an answer the next request names it (`Background agent "Side chat" … is still running`), and a `prompt.attachment` hook takes that line out |
+| A side agent compacted before the first request of a turn, and between two requests of one (2027-01-02) | its record then begins with the summary and the last rows before it; the question of the first case stands after it, that of the second nowhere; after `--resume` all answers show |
 | A failed answer | `turn.complete` says `error` with no text; `classic.StopFailure` carries the reason; the question stays in the side agent's conversation |
 | `/model` and Shift+Tab in the main chat | the next question runs on the new model and in the new permission mode |
 | A command the side agent left running | its end starts a turn without a question |
@@ -496,6 +530,20 @@ All on 2027-01-01 with Claude Code 2.1.358 and a throwaway mod in tmux 3.8b. A l
 | The task-list mod beside it | a side chat cannot change the main chat's list |
 | Git with `diff.external` set | the output is no diff at all unless `--no-ext-diff` is given |
 | `git ls-files` from a subfolder | lists that folder only, while `git diff` lists the whole repository |
+
+On 2027-01-02, for Commit and Last turn, in the same way:
+
+| Checked live | Result |
+|---|---|
+| A turn in which `Bash` edits a file, with the panel closed, then opened | the file, and not the one that was changed before the turn |
+| A hash of all names, contents and times in `.git` before and after such a turn | the same, in three repositories |
+| How long a record takes with 60,000 files, 400 of them changed | 0.6 s at the start, 0.3 s at the end, on a busy machine |
+| The same with 9,990 new files, just under the limit | 1.7 to 2.3 s, and 0.1 s |
+| 9,990 new files with a folder for each | no record; the first tool waits 5 s, the one of the next turn does not |
+| A command in the background that ends after its turn | starts a turn, and its file joins the files of the turn that started it |
+| `EnterWorktree` in the turn; a commit in the turn; `/clear`; `/reload-plugins` | the files of the new worktree; the files of the commit; `No turn yet`; the same files as before |
+| Another mod's pane in front of the panel during a turn | the turn's files show when the panel is back |
+| Leaving, `/clear` and the next turn | the folder of the record is gone |
 
 Read in the types only: `isTerminalOnly`, `$.store`, `$.ui.copy`. Taken from the owner's note: `surfaces()` is empty under `claude -p`.
 
@@ -524,7 +572,6 @@ Read in the types only: `isTerminalOnly`, `$.store`, `$.ui.copy`. Taken from the
 - The pull request page: agreed for 0.2.0.
 - The Git menu and everything that writes to Git: the recording never presses it.
 - Keys of one letter: a letter meant for the main prompt could press a button.
-- `Commit` and `Last turn` in the `Branch` menu.
 - Opening a closed side chat again.
 - Fetching from the remote. In a partial clone `git diff` itself downloads the file contents it lacks.
 - Writing of editors and other programs is not watched: `Refresh` reads it.
@@ -567,10 +614,11 @@ Files: `hooks/side-chat/`. Tests in `tests/side-chat.test.tsx`:
 - a report of a side agent never reaches the main chat: also after a reload, after a restart, when it failed and when it was stopped
 - a report of any other agent, `/subtask` among them, passes unchanged; so does a subagent's report to its side agent
 - each row of `How a turn can end`, with what happens to a queued question
+- a question that arrives after its stop: its answer is stopped and adds nothing to the chat; one that was sent since goes on
 - Retry after an error does not send the question twice; Retry after no start sends it
 - a turn without a question adds its text under the last answer
-- `×`, `/clear`, `/resume` and turning the plugin off stop a running answer
-- reading back shows questions and answers and none of Claude Code's own words; an agent that cannot be read shows `This chat could not be read.`; a question cut off by leaving shows `Stopped`
+- `×`, `/clear`, `/resume` and turning the plugin off stop a running answer; `×` keeps the tab when the stop is refused
+- reading back shows questions and answers, also those from before a compaction, and none of Claude Code's own words; the text of a turn without a question, also when Retry moved the question behind it; an agent that cannot be read shows `This chat could not be read.`; a question cut off by leaving shows `Stopped`
 - 200,000 characters: the newest part and `Show earlier`
 - no row under the prompt for a side agent or its subagent; the main chat's Stop hooks do not hear of it; after `/compact` the main chat is not told of it
 
@@ -578,9 +626,9 @@ Then live in tmux against a local stand-in for the Messages API: after questions
 
 ### 3. Changes: reading
 
-Files: `hooks/changes/`. Tests in `tests/git.test.ts`:
+Files: `hooks/changes/`. Tests in `tests/git.test.ts`, `tests/gitReading.test.ts` and `tests/gitTurn.test.ts`:
 
-- all three entries of the menu; untracked files count in Branch and Unstaged only
+- each entry of the menu; untracked files count in Branch and Unstaged only
 - a start in a subfolder lists the whole repository
 - `diff.external`, `diff.noprefix`, `diff.mnemonicPrefix`, `diff.relative`, `diff.context` and `color.ui=always` change nothing
 - names with Japanese letters, spaces, quotes and tabs
@@ -590,8 +638,11 @@ Files: `hooks/changes/`. Tests in `tests/git.test.ts`:
 - a patch over 4 MiB, a file over 2,000 changed lines, over 50,000 in all, a line of a million characters
 - a folder without Git, no `git` at all, an error on the first load and on a refresh
 - a slow read that ends after a newer one, after another entry was picked and after a move to another folder is thrown away
-- triggers: an edit, an MCP tool and a turn's end read again, a `Read` does not; nothing is read while hidden, and showing reads once; the tool call is answered first
-- no Git command that writes is ever run
+- triggers: an edit, an MCP tool and a turn's end read again, a `Read` does not; nothing is read while hidden or under another plugin's pane, and showing reads once; the tool call is answered first
+- no Git command that writes is ever run, but for the record of a turn, whose commands name the index and the objects of its own folder; `recordGit.mjs` ends with an error when a record changed `.git`
+- Commit: every kind of change, the first commit, a merge, no commit yet, one that Git no longer has
+- Last turn: an edit, a commit, a deleted, renamed and new file, one changed before the turn, one over 4 MiB, a repository inside, one that may not be read, a turn that changed nothing
+- the start of a turn does not wait for the record and a tool that may write does; 5 seconds; a background task, a move, a reload, `/clear`, the next turn
 
 ### 4. Changes: drawing
 

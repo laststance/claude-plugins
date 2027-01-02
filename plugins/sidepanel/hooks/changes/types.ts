@@ -44,16 +44,37 @@ export type ChangedFile = {
   lineCount: number | null
 }
 
+/** A commit: its full hash, and `1a2b3c4 Subject` as the scope row and the menu show it. */
+export type Commit = { hash: string; name: string }
+
+/** Where the new side of a file stands: on disk, in the index, or in a commit or tree, by its hash. */
+export type NewSide = 'disk' | 'index' | { tree: string }
+
+/** What is compared, so that whatever reads more of a file need not know the entries of the menu. */
+export type Sides = {
+  /** What `git diff` gets: `--cached` for `HEAD` with the index, `--ours` for the index with the disk, a commit for it with the disk, or two commits or trees. */
+  compared: readonly string[]
+  newSide: NewSide
+  /** What Git needs in its environment to find them; empty but for the trees of a turn, which are not in the repository. */
+  env: Readonly<Record<string, string>>
+}
+
 /** What changed, as Git told it in one reading. */
 export type Diff = {
   /** What was compared; `unstaged` when `branch` was asked for and there is no base. */
   scope: Scope
+  /** Names what was compared. Two readings with the same one compare the same things. */
+  comparison: string
+  /** `null` while there is nothing to compare: no commit yet, or no turn. */
+  sides: Sides | null
   /** True when `branch` was asked for and there is no base to compare with. */
   isBaseMissing: boolean
   /** The branch that is checked out, or the short commit on a detached `HEAD`. */
   branch: string
   /** What the branch is compared with, such as `origin/main`. */
   base: string | null
+  /** The commit that is compared with its first parent; `null` for the other entries, and before the first commit. */
+  commit: Commit | null
   files: ChangedFile[]
   /** Untracked files past the first 500. */
   moreUntracked: number

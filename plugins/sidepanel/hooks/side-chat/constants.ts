@@ -1,11 +1,17 @@
 /** What Claude Code calls a side agent where it lists agents. */
 export const AGENT_DESCRIPTION = 'Side chat'
 
-/** How long a stop waits for a question on its way, which takes some 10 milliseconds; longer than this it is stuck. */
+/** How long a stop waits for a question on its way, which takes some 10 milliseconds; a later one is stopped when it arrives. */
 export const DELIVERY_MS = 1000
 
 /** What Retry sends when the question is in the side agent's conversation already. */
 export const RETRY_TEXT = 'Answer my last question.'
+
+/**
+ * How much of the answers the store keeps for one session, which takes 4 MiB for all of them. Only answers that a side agent's record
+ * no longer has are kept.
+ */
+export const KEPT_ANSWER_BYTES = 1024 * 1024
 
 /** How often an answer that arrives is drawn at most. */
 export const LIVE_EVERY_MS = 100

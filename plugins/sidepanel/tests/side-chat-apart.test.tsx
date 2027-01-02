@@ -464,6 +464,87 @@ describe('a running answer stops', () => {
   })
 })
 
+describe('× on a chat whose stop Claude Code refuses', () => {
+  test('keeps the tab and the answer that goes on, says why, and puts the question that waits into the field', async ($, on) => {
+    // Arrange
+    const engine = chatWorld($, on)
+    const panel = await openChat($)
+    await ask(panel, 'first')
+    await ask(panel, 'second')
+    await typeText(panel, 'half a third')
+    engine.agents = [{ id: 'agent-1', status: 'running' }]
+    engine.stopRefusal = 'blocked by a rule'
+
+    // Act
+    await panel.press({ key: 'close-tab-1' })
+    await answer($, 'One.')
+
+    // Assert
+    expect(engine.toasts).toEqual(['Could not stop the answer: blocked by a rule'])
+    expect(engine.panel().tabs.map(({ id }) => id)).toEqual(['tab-1'])
+    expect(await chatOf(panel)).toEqual(['first', 'Worked for 0s', 'One.', 'Copy'])
+    expect((await fieldOf(panel)).text).toBe('second\nhalf a third')
+    expect(engine.sent).toEqual([])
+  })
+
+  test('closes it at the next ×, once Claude Code lets it', async ($, on) => {
+    // Arrange
+    const engine = chatWorld($, on)
+    const panel = await openChat($)
+    await ask(panel, 'first')
+    engine.agents = [{ id: 'agent-1', status: 'running' }]
+    engine.stopRefusal = 'blocked by a rule'
+    await panel.press({ key: 'close-tab-1' })
+    engine.stopRefusal = null
+
+    // Act
+    await panel.press({ key: 'close-tab-1' })
+
+    // Assert
+    expect(engine.stopped).toEqual(['agent-1'])
+    expect([engine.chats(), engine.panel().tabs]).toEqual([{}, []])
+  })
+
+  for (const status of ['waiting', 'completed'] as const) test(`keeps the tab also when only a subagent is at work, whose row is hidden, and its side agent is ${status}`, async ($, on) => {
+    // Arrange
+    const engine = chatWorld($, on)
+    const panel = await openChat($)
+    await ask(panel, 'Look around')
+    await answer($, 'Two agents look around.')
+    engine.agents = [
+      { id: 'agent-1', status },
+      { id: 'agent-child', parentId: 'agent-1', status: 'running' },
+    ]
+    engine.stopRefusal = 'blocked by a rule'
+
+    // Act
+    await panel.press({ key: 'close-tab-1' })
+
+    // Assert
+    expect(engine.panel().tabs.map(({ id }) => id)).toEqual(['tab-1'])
+    expect(await chatOf(panel)).toEqual(['Look around', 'Worked for 0s', 'Two agents look around.', 'Copy'])
+  })
+})
+
+test('× on a chat with a question that waits does not send it when the stop ends the answer', async ($, on) => {
+  // Arrange
+  const engine = chatWorld($, on)
+  const panel = await openChat($)
+  await ask(panel, 'first')
+  await ask(panel, 'second')
+  engine.stopMs = 20
+
+  // Act: the end of the answer comes before Claude Code says that it has stopped
+  const pressed = panel.press({ key: 'close-tab-1' })
+  await endTurn($, 'aborted')
+  await engine.clock.advance(20)
+  await pressed
+
+  // Assert
+  expect(engine.sent).toEqual([])
+  expect(engine.panel().tabs).toEqual([])
+})
+
 describe('a subagent that runs on after the answer does not spend tokens unseen', () => {
   /** A chat that has its answer, and the agents that Claude Code lists then. */
   const withAgents = async ($: Engine, on: On, agents: ChatWorld['agents']) => {

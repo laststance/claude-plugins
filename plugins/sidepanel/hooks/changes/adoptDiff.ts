@@ -1,5 +1,6 @@
 import type { EngineInterface } from 'claude-code'
 
+import type { ChangesView } from '../../types'
 import { carryLines } from './carryLines'
 import { changeShown } from './changeShown'
 import { getReading } from './diffState'
@@ -19,7 +20,7 @@ const NOTICE_MS = 5000
 let newest = 0
 
 /** A reading that came while a menu or the tree lay over the diff, with its number; it shows when they are gone. */
-let held: { status: DiffStatus; number: number } | null = null
+let held: { status: Extract<DiffStatus, { kind: 'ready' }>; number: number } | null = null
 
 /**
  * Shows a new reading of Git. Every reading ends here: the rows change, and the line the person reads stays where it is.
@@ -32,23 +33,27 @@ export async function adoptDiff($: EngineInterface, next: DiffStatus, waited?: n
   const shown = getReading(await getView($)).status
   // Only the words `Refreshing…` or an error change
   if (shown.kind === 'ready' && next.kind === 'ready' && shown.diff === next.diff) {
+    // They hold for the reading that waits too, which takes the place of this one later
+    if (held !== null) held = { ...held, status: { ...next, diff: held.status.diff } }
     await changeShown($, () => ({ status: next }))
     return
   }
   // A row of the last session is a row of another file as long as code above it is missing, so `Loading…` stays until then
   if (shown.kind !== 'ready' && (await isMissingAbove($, next))) return
   const number = waited ?? ++newest
-  if (shown.kind !== 'ready' || next.kind !== 'ready' || !isSameComparison(shown.diff, next.diff)) {
+  const view = await getView($)
+  const isOther = shown.kind !== 'ready' || next.kind !== 'ready' || !isSameComparison(shown.diff, next.diff)
+  if (shown.kind === 'ready' && next.kind === 'ready' && isCovered(view) && (!isOther || hasMovedOn(view, shown.diff, next.diff))) {
+    held = { status: next, number }
+    // Git has answered, so only the rows wait
+    await changeShown($, () => ({ status: { ...shown, isRefreshing: next.isRefreshing, error: next.error } }))
+    return
+  }
+  if (isOther) {
     await changeShown($, () => ({ status: next, memories: NOTHING_REMEMBERED, changedNow: null }))
     held = null
     // The filter field is not drawn without a repository, and comes back with it
     if (next.kind === 'no-repository') await giveFilterField($)
-    return
-  }
-  if (isCovered(await getView($))) {
-    held = { status: next, number }
-    // Git has answered, so only the rows wait
-    await changeShown($, () => ({ status: { ...shown, isRefreshing: next.isRefreshing, error: next.error } }))
     return
   }
   const memories = await carryAll($, next.diff)
@@ -81,7 +86,11 @@ export function hasHeldDiff(): boolean {
 }
 
 /** Whether two readings compare the same things; else what was opened in one means nothing in the other. */
-const isSameComparison = (left: Diff, right: Diff) => left.scope === right.scope && left.base === right.base
+const isSameComparison = (left: Diff, right: Diff) => left.comparison === right.comparison
+
+/** Whether another commit or turn shows without a press: the newest one is another one now. What the person picks shows at once. */
+const hasMovedOn = (view: ChangesView, left: Diff, right: Diff) =>
+  left.scope === right.scope && (right.scope === 'last-turn' || (right.scope === 'commit' && view.commit === null))
 
 /** Whether the first row that shows has code above it that Git has not told yet. */
 async function isMissingAbove($: EngineInterface, next: DiffStatus): Promise<boolean> {
