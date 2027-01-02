@@ -349,7 +349,8 @@ Build one mod, `plugins/sidepanel/`, that draws one pane.
 | Commit | the first parent of the commit with the commit; the first commit with the empty tree | left out |
 | Last turn | the files when the newest turn began with the files when it ended, or as they are now while it runs | count, and only when the turn changed them |
 
-- Each `git diff` has `GIT_OPTIONAL_LOCKS=0`, `LC_ALL=C`, `-c core.quotePath=false` and `-c diff.autoRefreshIndex=true`, and `--no-color --no-ext-diff --no-textconv --no-relative --src-prefix=a/ --dst-prefix=b/ --submodule=short -M`. Without them a person's own settings change the output. `-U3 --inter-hunk-context=0` go to the patches alone: in the list they would have Git add every patch.
+- Each `git diff` has `GIT_OPTIONAL_LOCKS=0`, `LC_ALL=C`, `-c core.quotePath=false`, `-c diff.autoRefreshIndex=true`, `-c core.splitIndex=false` and `-c core.hooksPath=/dev/null`, and `--no-color --no-ext-diff --no-textconv --no-relative --src-prefix=a/ --dst-prefix=b/ --submodule=short -M`. Without them a person's own settings change the output. `-U3 --inter-hunk-context=0` go to the patches alone: in the list they would have Git add every patch.
+- **No lock in the repository.** `git diff` writes the new times of files that were only touched into the index, and locks it for that, also with `GIT_OPTIONAL_LOCKS=0`. A `git commit` of that moment would fail. So Branch and Unstaged go by a copy of the index (`GIT_INDEX_FILE`) in a folder that `mktemp -d` makes, and the folder goes with the reading. `diff.autoRefreshIndex=false` would write nothing either, but Git lists touched files then, and a touched picture looks the same there as a changed one. Each reading compares the touched files again, until a Git command of yours notes their times: 1 second for 20,000 of them.
 - **The base** is the one you picked; else `origin/HEAD`, `origin/main`, `origin/master`, `main`, `master`, the first that exists and is not the current branch. A picked base that is gone falls back to this order. On a detached `HEAD` the left name is the short commit.
 - **The commit** is the one you picked, by its full hash, else `HEAD`. A picked one stays when an amend or a rebase took it off the branch. When Git no longer has it, `HEAD` shows. `log.showSignature`, colours and an output encoding of your settings change nothing.
 - **Two steps.** First the list with its counts, then the patches in batches of 200 files, those in view first. A renamed file needs both of its names in the command, or Git calls it new. `$.process.run` hands over 4 MiB at most; a batch that was cut is read again in halves, and a single file that was cut shows its header and `Too large to show`.
@@ -397,9 +398,10 @@ Build one mod, `plugins/sidepanel/`, that draws one pane.
 2. Claude Code tells every fork to report once, in short plain text. The mod's prompt overrides that: answer the person directly, in their language, in Markdown, as long as the question needs, without first repeating the task; more questions will follow; ask in the answer, not with `AskUserQuestion`, whose dialog would cover the main chat.
 3. A `turn.step` hook for that `agentId` passes each chunk on and adds its text to the chat, written to `$.state` at most every 100 ms. Each response holds its final text, which takes the place of the pieces. The live line comes from the agent's `tool.call`. Text of its subagents is not shown.
 4. Later questions go by `$.session.send({ to: { agentId } })`.
-5. An `agent.report` hook answers `{ consumed }` for side agents, so no result enters the main chat. The mod notes the id of everything a side chat starts, at any depth: subagents, commands, monitors, workflows and skills that run as an agent. Reports of their subagents pass, since those go to the side agent.
+5. An `agent.report` hook answers `{ consumed }` for side agents, so no result enters the main chat. The mod notes the id of everything a side chat starts, at any depth: subagents, commands, monitors, workflows and skills that run as an agent. The report of a subagent passes while the agent that started it is at work, since it goes there.
+   When that agent has failed, Claude Code gives the report to the main chat instead. So the mod takes it and sends it to the side agent as a `<task-notification>`, under the warning of auto mode if there is one. The agent can also fail after the report, while Claude Code holds it. Then the report comes as a prompt of the main chat. A `prompt.submit` hook drops that one and sends it on, and the main chat shows `Prompt dropped by a hook: it belongs to a side chat`, a line the model does not get. After a stop or `×` the report wakes nobody.
 6. An `AgentRow` hook passes `isHidden: true` for side agents and for agents below them.
-7. Stop calls `TaskStop`. The chat can go on afterwards. Until a question has arrived Claude Code finds nothing to stop, so a stop waits up to a second for it, and one that arrives later is stopped then. `×` does the same before it closes the tab, also when the answer has ended and only a subagent still works: its row is hidden. When the stop is refused, the tab stays, or nobody would see the agent run on. Claude Code stops everything below an agent with it. A command alone runs on, as `1 shell` under the prompt.
+7. Stop calls `TaskStop`. The chat can go on afterwards. Until a question has arrived Claude Code finds nothing to stop, so a stop waits up to a second for it, and one that arrives later is stopped then. `×` does the same before it closes the tab, also when the answer has ended and only a subagent still works: its row is hidden. When the stop is refused, the tab stays, or nobody would see the agent run on. Claude Code stops what is below an agent that waits, but lets it run on below one that answers or has failed. So the mod stops each agent below the side agent too, at any depth. A command alone runs on, as `1 shell` under the prompt.
 8. A `classic.Stop` hook takes side agents, and the commands they left running, out of `background_tasks`, so the main chat's Stop hooks do not think it waits for work. A `TurnDuration` hook does the same for the line that closes a turn, which would say `Waiting for 1 background agent to finish`.
 9. A `prompt.attachment` hook for the type `task_status` answers `{ text: null }` for side agents. Without it a `/compact` during an answer tells the main chat that `Side chat` is running and how to write to it.
 10. The side agent follows the main chat's model and permission mode from question to question. The line under the field shows the main chat's: the model and effort of the last `turn.step`, the mode from Claude Code's own value `mode`; the text of `PromptHint` named the mode before.
@@ -419,7 +421,7 @@ Build one mod, `plugins/sidepanel/`, that draws one pane.
 
 **Retry.** After `error` or `refusal` the question is already in the side agent's conversation, so Retry sends `Answer my last question.` and not the question twice. After no start it sends the question itself.
 
-**A turn without a question.** A command the side agent left running can end later and start a turn. Its text stands under the last answer. Retry moves the failed question behind such a turn, while in the side agent's record the question stays before it. Reading back gives the text to that turn again.
+**A turn without a question.** A command or a subagent the side agent left running can end later and start a turn. Its text stands under the last answer. Retry moves the failed question behind such a turn, while in the side agent's record the question stays before it. Reading back gives the text to that turn again.
 
 **Reading a chat back.** `$.session.messages({ agentId, as: 'api' })` gives the answers; the other form leaves out the text that begins each later answer. The questions come from `$.store`, since in the agent's record they stand between Claude Code's own words. When a long side chat is compacted, its record begins anew with a summary and the last lines before it. So a `session.compact` hook for its `agentId` marks the turns whose answers had begun by then, also the one that runs, and the store keeps the answers of those. They show without their steps. Claude Code can compact between two requests of one answer, or before the first request of a turn; the question of that turn then stands after the summary. A refused compaction and a `precompute` mark nothing. When the same words were asked before the compaction and after it, and the record has them more often than they were asked since, the first ones are those from before. Rows of the user role that match no kept question (Claude Code's fork rules, notices of ended commands) are not drawn. An answer's row that holds the kept reason of a failure is drawn as `Failed:`. A question without a kept end, since Claude Code was left during the answer, shows `Stopped`.
 
@@ -505,6 +507,9 @@ All on 2027-01-01 with Claude Code 2.1.358 and a throwaway mod in tmux 3.8b. A l
 | Both at once | both answered |
 | `AgentRow` with `isHidden` | no row for the side agent under the prompt |
 | `×` while a `tool.call` hook of a mod, or a `PreToolUse` hook, refuses `TaskStop` (2027-01-02) | the tab stays, and the next `×` after the answer closes it. A `deny` rule for `TaskStop` refuses nothing here: the mod's own call goes through |
+| `TaskStop` on a side agent that answers, and on one that has failed (2027-01-02) | its subagent runs on, until it gets a `TaskStop` of its own |
+| A subagent that ends after its side agent, or the agent between, has failed (2027-01-02) | Claude Code starts a turn of the main chat with the report. With the hook the side chat has that turn, and no request of the main chat holds the report |
+| The same when the side agent fails after the report (2027-01-02) | `prompt.submit` with the origin `task-notification`. Two notices that wait for the main chat come one by one, so its own stays |
 | Cursor while typing Japanese | inside the field |
 | 100 columns | pane above the prompt, as tall as what it holds, 14 rows at most |
 | A click on a `Client` beside the prompt at 132 columns | the pane waits undrawn; a `Button` in `SessionMode` opens it at 132 and at 100 |
@@ -530,6 +535,7 @@ All on 2027-01-01 with Claude Code 2.1.358 and a throwaway mod in tmux 3.8b. A l
 | The task-list mod beside it | a side chat cannot change the main chat's list |
 | Git with `diff.external` set | the output is no diff at all unless `--no-ext-diff` is given |
 | `git ls-files` from a subfolder | lists that folder only, while `git diff` lists the whole repository |
+| Changes on a repository with touched files, a picture among them (2027-01-02) | 0.1.2 wrote `.git/index`; 0.1.3 leaves it as it was and shows the same |
 
 On 2027-01-02, for Commit and Last turn, in the same way:
 
@@ -612,12 +618,14 @@ Files: `hooks/side-chat/`. Tests in `tests/side-chat.test.tsx`:
 
 - first question, later question, answer piece by piece, title, copy; a title request that fails leaves the question's first words
 - a report of a side agent never reaches the main chat: also after a reload, after a restart, when it failed and when it was stopped
-- a report of any other agent, `/subtask` among them, passes unchanged; so does a subagent's report to its side agent
+- a report of any other agent, `/subtask` among them, passes unchanged; so does a subagent's report to its side agent, which waits for it
+- the report of a subagent goes to the side chat when the agent above it has failed, before the report or after it; it wakes nobody after a stop or `×`
 - each row of `How a turn can end`, with what happens to a queued question
 - a question that arrives after its stop: its answer is stopped and adds nothing to the chat; one that was sent since goes on
 - Retry after an error does not send the question twice; Retry after no start sends it
 - a turn without a question adds its text under the last answer
-- `×`, `/clear`, `/resume` and turning the plugin off stop a running answer; `×` keeps the tab when the stop is refused
+- `×`, `/clear`, `/resume` and turning the plugin off stop a running answer; `×` keeps the tab when the stop is refused, and closes a chat that has failed
+- a stop ends the subagents too, at any depth
 - reading back shows questions and answers, also those from before a compaction, and none of Claude Code's own words; the text of a turn without a question, also when Retry moved the question behind it; an agent that cannot be read shows `This chat could not be read.`; a question cut off by leaving shows `Stopped`
 - 200,000 characters: the newest part and `Show earlier`
 - no row under the prompt for a side agent or its subagent; the main chat's Stop hooks do not hear of it; after `/compact` the main chat is not told of it
@@ -639,7 +647,8 @@ Files: `hooks/changes/`. Tests in `tests/git.test.ts`, `tests/gitReading.test.ts
 - a folder without Git, no `git` at all, an error on the first load and on a refresh
 - a slow read that ends after a newer one, after another entry was picked and after a move to another folder is thrown away
 - triggers: an edit, an MCP tool and a turn's end read again, a `Read` does not; nothing is read while hidden or under another plugin's pane, and showing reads once; the tool call is answered first
-- no Git command that writes is ever run, but for the record of a turn, whose commands name the index and the objects of its own folder; `recordGit.mjs` ends with an error when a record changed `.git`
+- no Git command writes in the repository: what compares with the disk has a copy of the index, and the record of a turn also objects of its own; `recordGit.mjs` ends with an error when a reading or a record changed `.git`
+- the copy of the index goes with the reading, also when Git fails or another entry was picked; a copy that fails says why
 - Commit: every kind of change, the first commit, a merge, no commit yet, one that Git no longer has
 - Last turn: an edit, a commit, a deleted, renamed and new file, one changed before the turn, one over 4 MiB, a repository inside, one that may not be read, a turn that changed nothing
 - the start of a turn does not wait for the record and a tool that may write does; 5 seconds; a background task, a move, a reload, `/clear`, the next turn

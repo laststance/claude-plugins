@@ -1,6 +1,9 @@
 import type { EngineInterface } from 'claude-code'
 
-/** Reading takes no lock another Git may wait for, Git answers in English, and `[id].tsx` in a list of paths is a name, not a pattern. */
+/**
+ * Reading takes no lock another Git may wait for, but for `git diff`, which gets an index of its own. Git answers in English, and
+ * `[id].tsx` in a list of paths is a name, not a pattern.
+ */
 const ENVIRONMENT = { GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C', GIT_LITERAL_PATHSPECS: '1' }
 
 /** What Git answered. `isCut`: it wrote more than the 4 MiB Claude Code hands over. */

@@ -2,11 +2,10 @@ import type { EngineInterface, Timer } from 'claude-code'
 
 import type { FilesRecord, LeftOut, Turn } from '../../../types'
 import { findTop } from './findTop'
-import { PLACES_ARGUMENTS } from './gitArguments'
+import { copyIndex, findPlaces, makeFolder, removeFolder } from './ownIndex'
 import { reasonOf } from './reasonOf'
 import { recordFiles, TOOK_TOO_LONG } from './recordFiles'
 import type { RecordPlace } from './recordFiles'
-import { runGit } from './runGit'
 import { changeTurn, getTurn } from './turnState'
 
 /** How long a tool call waits for the record of the turn's start. A hook may take 10 seconds of its own. */
@@ -139,15 +138,10 @@ async function recordNow($: EngineInterface, turn: Extract<Turn, { kind: 'record
 
 /** Makes the folder of a record, with a copy of the repository's index to begin with. */
 async function makePlace($: EngineInterface, top: string, start: Start): Promise<RecordPlace> {
-  const { stdout } = await runGit($, top, PLACES_ARGUMENTS)
-  const [index = '', objects = ''] = stdout.split('\n')
-  // Only this user can read it
-  const made = await $.process.run(['mktemp', '-d'])
-  if (made.exitCode !== 0) throw new Error(made.stderr.trim() || 'mktemp failed')
-  const folder = made.stdout.replace(/\n$/, '')
+  const { index, objects } = await findPlaces($, top)
+  const folder = await makeFolder($)
   start.folder = folder
-  // With its time, by which Git knows the files it has to look into. Before the first `git add` there is no index, and Git makes one
-  await $.process.run(['cp', '-p', index, `${folder}/index`])
+  await copyIndex($, index, folder)
   return { top, folder, objects }
 }
 
@@ -249,9 +243,4 @@ export async function forgetTurn($: EngineInterface): Promise<void> {
 /** Deletes the folder of a turn, if it has one. */
 async function removeRecord($: EngineInterface, turn: Turn | null): Promise<void> {
   if (turn?.kind === 'recorded') await removeFolder($, turn.folder)
-}
-
-/** Deletes the folder of a record. One that stays is taken by the system, as anything in the temporary folder. */
-async function removeFolder($: EngineInterface, folder: string): Promise<void> {
-  await $.process.run(['rm', '-rf', folder]).catch(() => undefined)
 }

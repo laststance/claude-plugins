@@ -1,4 +1,4 @@
-import type { EngineInterface, On } from 'claude-code'
+import type { AgentReportInput, EngineInterface, On } from 'claude-code'
 
 import type { Chat } from '../../types'
 import { PANE_ID } from '../panel/constants'
@@ -6,16 +6,20 @@ import { applyChatEvent } from './applyChatEvent'
 import { EMPTY_CHAT, addSideTasks, getChats, getLive, getSideTasks, isAnswering, setRunsOn, tabOf } from './chatState'
 import { AGENT_DESCRIPTION } from './constants'
 import { duration } from './duration'
+import { passToSideAgent } from './passToSideAgent'
 import { promptFor } from './promptFor'
 import { fieldsOf } from './readKeptChats'
 import { noteScroll } from './readingPlace'
 import { relayStep } from './relayStep'
-import { isForStoppedQuestion } from './stopSideAgent'
+import { isAtWork, isForStoppedQuestion } from './stopSideAgent'
 import { summarizeTool } from './summarizeTool'
 import { callWithoutFileChanges, registerWithoutFileChanges } from './withoutFileChanges'
 
 /** What `agent.report` logs for a report that stays in the panel. */
 const CONSUMED = 'shown in the side panel'
+
+/** What names the task in a notice that something has ended. */
+const TASK_ID = /<task-id>([^<]+)<\/task-id>/
 
 /** The tools that name what they started by a `taskId`. In the results of `TaskUpdate` and others that is an entry of the task list. */
 const NAMES_BY_TASK_ID = ['Agent', 'Monitor', 'Workflow']
@@ -109,9 +113,22 @@ export function registerSideChat(on: On): void {
   })
 
   on('agent.report', async ($, e, next) => {
-    // A subagent of a side agent reports to it, not to the main chat
-    if (e.parentAgentId !== undefined || !(await getSideTasks($)).includes(e.agentId)) return next(e)
+    if (!(await getSideTasks($)).includes(e.agentId)) return next(e)
+    if (e.parentAgentId === undefined) return { consumed: CONSUMED }
+    // The side agent, or the agent between, waits for this report
+    if (isAtWork(await $.agent.list(), e.parentAgentId)) return next(e)
+    // Claude Code would give it to the main chat. One that was stopped has nothing to say
+    const reported = e.status === 'stopped' ? { consumed: CONSUMED } : await next(e)
+    if (reported.consumed === undefined) void passToSideAgent($, e.parentAgentId, noticeOf(e, reported))
     return { consumed: CONSUMED }
+  })
+
+  // The agent that waited for a report can also fail after `agent.report`, while the report waits for its turn to end
+  on('prompt.submit', { text: TASK_ID }, async ($, e, next) => {
+    const id = TASK_ID.exec(e.text)?.[1] ?? ''
+    if (e.origin.kind !== 'task-notification' || !(await getSideTasks($)).includes(id)) return next(e)
+    void passToSideAgent($, id, e.text)
+    return { drop: 'it belongs to a side chat' }
   })
 
   on('agent.spawn', { parentAgentId: /./ }, async ($, e, next) => {
@@ -169,6 +186,10 @@ const isWaitingForAgent = (chat: Chat) => chat.agentId === null && isAnswering(c
 
 /** Whether an agent that begins with this text is the one a chat waits for. */
 const isStartOf = (chat: Chat, text: string) => isWaitingForAgent(chat) && text === promptFor(chat.turns.at(-1)?.question ?? '')
+
+/** Writes the report of a subagent as Claude Code writes the notices it gives to an agent; a warning from auto mode stands above it. */
+const noticeOf = ({ agentId, status }: AgentReportInput, { text, warning }: { text: string; warning?: string }) =>
+  `<task-notification>\n<task-id>${agentId}</task-id>\n<status>${status}</status>\n<result>${warning === undefined ? '' : `${warning}\n\n`}${text}</result>\n</task-notification>`
 
 /** Notes the agent a skill runs as, when a side agent or something below it uses the skill: no `agent.spawn` tells of it. */
 async function noteSkillAgent($: EngineInterface, agentId: string): Promise<void> {

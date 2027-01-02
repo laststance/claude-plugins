@@ -1,12 +1,13 @@
 import type { EngineInterface } from 'claude-code'
 
-import type { ChangesView } from '../../../types'
-import type { Diff } from '../types'
+import type { ChangesView, LeftOut } from '../../../types'
+import type { Diff, Sides } from '../types'
 import { addLeftOut } from './addLeftOut'
 import { changedFiles } from './changedFiles'
 import { findSides } from './findSides'
 import { BRANCH_ARGUMENTS, HEAD_ARGUMENTS, listArguments, UNMERGED_ARGUMENTS } from './gitArguments'
 import { listUntracked } from './listUntracked'
+import { copyIndex, findPlaces, makeFolder, removeFolder } from './ownIndex'
 import { parseList } from './parseList'
 import type { ListedFile } from './parseList'
 import { readBodies } from './readBodies'
@@ -35,16 +36,43 @@ export async function* readDiff(
   const [branchName, head] = await Promise.all([runGit($, top, BRANCH_ARGUMENTS, { answers }), runGit($, top, HEAD_ARGUMENTS, { answers })])
   const branch = (branchName.stdout || head.stdout).trim()
   const { leftOut, ...comparison } = await findSides($, top, view, { branch, hasCommit: head.exitCode === 0 })
-  const { scope, sides } = comparison
+  const { sides } = comparison
+  const empty: Diff = { ...comparison, branch, files: [], moreUntracked: 0, isUntrackedCut: false }
   if (sides === null) {
-    yield { ...comparison, branch, files: [], moreUntracked: 0, isUntrackedCut: false }
+    yield empty
     return
   }
+  // Only what is compared with the disk goes by times
+  if (sides.newSide !== 'disk') return yield* readFiles($, top, view, empty, sides, leftOut)
 
+  const { index } = await findPlaces($, top)
+  const folder = await makeFolder($)
+  try {
+    yield* readFiles($, top, view, empty, { ...sides, env: await copyIndex($, index, folder) }, leftOut)
+  } finally {
+    await removeFolder($, folder)
+  }
+}
+
+/**
+ * Reads the files of a diff.
+ *
+ * @param empty - The diff without them.
+ * @param sides - What is compared, with what Git needs in its environment for this reading alone.
+ * @param leftOut - From `findSides`.
+ */
+async function* readFiles(
+  $: EngineInterface,
+  top: string,
+  view: Pick<ChangesView, 'shownLargeFiles' | 'markedFile'>,
+  empty: Diff,
+  sides: Sides,
+  leftOut: { start: LeftOut; end: LeftOut },
+): AsyncGenerator<Diff> {
   const [list, unmerged, untracked] = await Promise.all([
     runGit($, top, listArguments(sides.compared), { env: sides.env }),
     // Against a commit Git lists a file in conflict as modified
-    scope === 'branch' ? listUnmerged($, top) : new Set<string>(),
+    empty.scope === 'branch' ? listUnmerged($, top) : new Set<string>(),
     sides.newSide === 'disk' ? listUntracked($, top) : { files: [], more: 0, isCut: false },
   ])
   let named = filesIn(list)
@@ -59,8 +87,7 @@ export async function* readDiff(
   const listed = addLeftOut(named, leftOut.start, leftOut.end).map(file => (unmerged.has(file.path) ? { ...file, state: 'U' as const } : file))
 
   let diff: Diff = {
-    ...comparison,
-    branch,
+    ...empty,
     files: changedFiles(listed, untracked.files, view.shownLargeFiles),
     moreUntracked: untracked.more,
     isUntrackedCut: untracked.isCut,

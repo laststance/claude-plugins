@@ -56,34 +56,64 @@ export function isForStoppedQuestion(agentId: string, text: string): boolean {
 const AT_WORK: readonly AgentStatus[] = ['pending', 'running', 'waiting']
 
 /**
+ * Tells whether an agent is at work. Only then does Claude Code stop it, and wake it when something it left running has ended.
+ *
+ * @param agents - From `$.agent.list()`.
+ * @param agentId - The agent; one that is not listed is not at work.
+ */
+export const isAtWork = (agents: readonly AgentInfo[], agentId: string): boolean => agents.some(({ id, status }) => id === agentId && AT_WORK.includes(status))
+
+/**
  * Tells whether an agent below another one is at work, at any depth: one that has ended can have left another running.
  *
  * @param agents - From `$.agent.list()`.
  * @param agentId - The other one.
  */
 export const hasWorkBelow = (agents: readonly AgentInfo[], agentId: string): boolean =>
-  agents.some(({ id, parentId, status }) => parentId === agentId && (AT_WORK.includes(status) || hasWorkBelow(agents, id)))
+  agents.some(({ id, parentId }) => parentId === agentId && (isAtWork(agents, id) || hasWorkBelow(agents, id)))
 
 /**
- * Stops a side agent; stop, `×`, another session and turning the plugin off run it, and a question that arrives after its stop. The
- * turn of the agent then ends with `aborted`.
+ * Stops a side agent and every agent below it; stop, `×`, another session and turning the plugin off run it, and a question that
+ * arrives after its stop. The turn of the side agent then ends with `aborted`.
  *
  * @param $ - The engine interface.
  * @param agentId - The side agent.
- * @returns `nothing` when it was not at work, and `refused` when it works on, which a toast says.
+ * @returns `nothing` when the side agent itself was not at work, and `refused` when it or an agent below it works on, which a toast says.
  */
 export async function stopSideAgent($: EngineInterface, agentId: string): Promise<'stopped' | 'nothing' | 'refused'> {
   const delivery = deliveries.get(agentId)
   if (delivery !== undefined && !(await hasArrived($, delivery))) delivery.isStopped = true
-  const stopped = await $.tool.call({ tool: 'TaskStop', task_id: agentId }).catch(error => ({ deny: String(error) }))
-  if (stopped.deny === undefined && stopped.isError !== true) return 'stopped'
+  const error = await stopAgent($, agentId)
   // The answer is the same for an agent that has just ended and for a rule of the person that lets nobody stop it
-  const agents = await $.agent.list()
-  if (!agents.some(({ id, status }) => id === agentId && AT_WORK.includes(status)) && !hasWorkBelow(agents, agentId)) return 'nothing'
+  const isRefused = error !== null && isAtWork(await $.agent.list(), agentId)
+  const refusal = isRefused ? error : await stopBelow($, agentId)
+  if (refusal === null) return error === null ? 'stopped' : 'nothing'
   // The chat goes on, and with it the question on its way
-  if (delivery !== undefined) delivery.isStopped = false
-  $.ui.toast(`Could not stop the answer: ${visibleText(stopped.deny ?? stopped.text ?? 'Claude Code refused')}`)
+  if (isRefused && delivery !== undefined) delivery.isStopped = false
+  $.ui.toast(`Could not stop the answer: ${visibleText(refusal)}`)
   return 'refused'
+}
+
+/** Stops one agent, and gives the error when Claude Code did not. What is below the agent can run on. */
+async function stopAgent($: EngineInterface, agentId: string): Promise<string | null> {
+  const stopped = await $.tool.call({ tool: 'TaskStop', task_id: agentId }).catch(error => ({ deny: String(error) }))
+  return stopped.deny === undefined && stopped.isError !== true ? null : (stopped.deny ?? stopped.text ?? 'Claude Code refused')
+}
+
+/**
+ * Stops the agents below another one, each before those below it: it can start no more of them then.
+ *
+ * @returns Why one of them works on, or `null` when none does.
+ */
+async function stopBelow($: EngineInterface, agentId: string): Promise<string | null> {
+  const agents = await $.agent.list()
+  const refusals = agents
+    .filter(({ parentId }) => parentId === agentId)
+    .map(async ({ id }) => {
+      const error = isAtWork(agents, id) ? await stopAgent($, id) : null
+      return error !== null && isAtWork(await $.agent.list(), id) ? error : await stopBelow($, id)
+    })
+  return (await Promise.all(refusals)).find(refusal => refusal !== null) ?? null
 }
 
 /** Waits a second at most until a question has arrived, or cannot. */

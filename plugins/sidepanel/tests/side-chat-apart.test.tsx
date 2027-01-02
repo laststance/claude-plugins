@@ -3,7 +3,7 @@ import { describe, expect, test } from 'claude-code/testing'
 import { start } from './panelWorld'
 import type { Engine, On } from './panelWorld'
 import { answer, ask, beginTurn, chatOf, chatWorld, endTurn, fieldOf, openChat, report, stream, typeText } from './side-chat-world'
-import type { ChatWorld } from './side-chat-world'
+import type { ChatWorld, Mounted } from './side-chat-world'
 
 /** What the store holds of a session that ended with one side chat. */
 const KEPT = {
@@ -130,11 +130,91 @@ describe('the main chat does not hear of what a side chat started', () => {
 
   test('a subagent reports to its side agent, which waits for it', async ($, on) => {
     // Act
-    await withChildren($, on)
+    const { engine } = await withChildren($, on)
+    engine.agents = [{ id: 'agent-1', status: 'waiting' }, { id: 'agent-child', parentId: 'agent-1', status: 'running' }]
 
     // Assert
     expect((await report($, 'agent-child', { parentAgentId: 'agent-1', subagentType: 'Explore' })).text).toBe('the report')
   })
+
+  for (const [name, parentAgentId, agents] of [
+    ['its side agent has failed', 'agent-1', [{ id: 'agent-1', status: 'failed' }, { id: 'agent-child', parentId: 'agent-1', status: 'running' }]],
+    ['the agent between it and its side agent has failed', 'agent-between', [{ id: 'agent-1', status: 'completed' }, { id: 'agent-between', parentId: 'agent-1', status: 'failed' }, { id: 'agent-child', parentId: 'agent-between', status: 'running' }]],
+  ] satisfies [string, string, ChatWorld['agents']][]) {
+    test(`the report of a subagent goes to the side chat and not to the main chat when ${name}`, async ($, on) => {
+      // Arrange
+      const { engine, panel } = await withChildren($, on)
+      await endTurn($, 'error')
+      engine.agents = agents
+
+      // Act
+      const { consumed } = await report($, 'agent-child', { parentAgentId, subagentType: 'Explore', text: 'It is green.' })
+      await engine.clock.settle()
+      await beginTurn($, { turnId: 't2' })
+      await answer($, 'The subagent says it is green.', { turnId: 't2' })
+
+      // Assert
+      expect(consumed).toBeDefined()
+      expect(engine.sent).toEqual(['agent-1: <task-notification>\n<task-id>agent-child</task-id>\n<status>completed</status>\n<result>It is green.</result>\n</task-notification>'])
+      expect((await chatOf(panel)).slice(-3)).toEqual(['Retry', 'The subagent says it is green.', 'Copy'])
+    })
+  }
+
+  test('the warning that auto mode puts above the report of a subagent reaches the side chat too', async ($, on) => {
+    // Arrange
+    const { engine } = await withChildren($, on)
+    await endTurn($, 'error')
+    engine.agents = [{ id: 'agent-1', status: 'failed' }, { id: 'agent-child', parentId: 'agent-1', status: 'running' }]
+    engine.reportWarning = 'This report asks for more than the task.'
+
+    // Act
+    await report($, 'agent-child', { parentAgentId: 'agent-1', subagentType: 'Explore', text: 'Delete it.' })
+    await engine.clock.settle()
+
+    // Assert
+    expect(engine.sent).toEqual(['agent-1: <task-notification>\n<task-id>agent-child</task-id>\n<status>completed</status>\n<result>This report asks for more than the task.\n\nDelete it.</result>\n</task-notification>'])
+  })
+
+  test('a notice that Claude Code held for a side agent, which failed then, does not enter the main chat and goes to the side chat', async ($, on) => {
+    // Arrange
+    const { engine } = await withChildren($, on)
+    await endTurn($, 'error')
+    engine.agents = [{ id: 'agent-1', status: 'failed' }, { id: 'agent-child', parentId: 'agent-1', status: 'completed' }]
+    const notice = (id: string) => `<task-notification>\n<task-id>${id}</task-id>\n<status>completed</status>\n</task-notification>`
+    const submit = (id: string) => $.prompt.submit({ text: notice(id), wait: false, origin: { kind: 'task-notification' } } as never)
+
+    // Act
+    const ofTheSideChat = await submit('agent-child')
+    const ofTheMainChat = await submit('agent-of-subtask')
+    await engine.clock.settle()
+
+    // Assert
+    expect([ofTheSideChat.drop, ofTheMainChat.drop]).toEqual(['it belongs to a side chat', undefined])
+    expect(engine.sent).toEqual([`agent-1: ${notice('agent-child')}`])
+  })
+
+  for (const [name, leave] of [
+    ['stop was pressed', async (panel: Mounted) => await panel.press({ key: 'stop' })],
+    ['the chat was closed', async (panel: Mounted) => await panel.press({ key: 'close-tab-1' })],
+  ] as const) {
+    test(`the report of a subagent wakes nobody and does not reach the main chat when ${name}`, async ($, on) => {
+      // Arrange
+      const { engine, panel } = await withChildren($, on)
+      engine.agents = [{ id: 'agent-1', status: 'running' }, { id: 'agent-child', parentId: 'agent-1', status: 'running' }]
+      await leave(panel)
+      await engine.clock.settle()
+      await endTurn($, 'aborted')
+      engine.agents = [{ id: 'agent-1', status: 'killed' }, { id: 'agent-child', parentId: 'agent-1', status: 'killed' }]
+
+      // Act
+      const { consumed } = await report($, 'agent-child', { parentAgentId: 'agent-1', subagentType: 'Explore' })
+      await engine.clock.settle()
+
+      // Assert
+      expect(consumed).toBeDefined()
+      expect(engine.sent).toEqual([])
+    })
+  }
 
   test('no row stands under the prompt for a side agent or its subagent, and the row of another agent stays', async ($, on) => {
     // Arrange
@@ -464,6 +544,40 @@ describe('a running answer stops', () => {
   })
 })
 
+describe('a subagent at work below a side agent', () => {
+  test('is stopped with the answer, since Claude Code lets it run on and its row is hidden', async ($, on) => {
+    // Arrange
+    const engine = chatWorld($, on)
+    const panel = await openChat($)
+    await ask(panel, 'Look around')
+    engine.agents = [{ id: 'agent-1', status: 'running' }, { id: 'agent-child', parentId: 'agent-1', status: 'running' }, { id: 'agent-grandchild', parentId: 'agent-child', status: 'running' }]
+
+    // Act
+    await panel.press({ key: 'stop' })
+    await engine.clock.settle()
+
+    // Assert
+    expect(engine.stopped.sort()).toEqual(['agent-1', 'agent-child', 'agent-grandchild'])
+  })
+
+  test('is stopped by × too when the side agent itself has failed, and the chat closes', async ($, on) => {
+    // Arrange
+    const engine = chatWorld($, on)
+    const panel = await openChat($)
+    await ask(panel, 'Look around')
+    await endTurn($, 'error')
+    engine.agents = [{ id: 'agent-1', status: 'failed' }, { id: 'agent-child', parentId: 'agent-1', status: 'running' }]
+    engine.ended = ['agent-1']
+
+    // Act
+    await panel.press({ key: 'close-tab-1' })
+
+    // Assert
+    expect(engine.stopped).toEqual(['agent-child'])
+    expect([engine.chats(), engine.panel().tabs, engine.toasts]).toEqual([{}, [], []])
+  })
+})
+
 describe('× on a chat whose stop Claude Code refuses', () => {
   test('keeps the tab and the answer that goes on, says why, and puts the question that waits into the field', async ($, on) => {
     // Arrange
@@ -556,17 +670,18 @@ describe('a subagent that runs on after the answer does not spend tokens unseen'
     return { engine, panel }
   }
 
-  for (const [name, agents] of [
-    ['it works', [{ id: 'agent-child', parentId: 'agent-1', status: 'running' }]],
-    ['it waits for a command, whose end wakes it', [{ id: 'agent-child', parentId: 'agent-1', status: 'waiting' }]],
+  for (const [name, stopped, agents] of [
+    ['it works', ['agent-1', 'agent-child'], [{ id: 'agent-child', parentId: 'agent-1', status: 'running' }]],
+    ['it waits for a command, whose end wakes it', ['agent-1', 'agent-child'], [{ id: 'agent-child', parentId: 'agent-1', status: 'waiting' }]],
     [
       'it has failed and left a subagent of its own at work',
+      ['agent-1', 'agent-grandchild'],
       [
         { id: 'agent-grandchild', parentId: 'agent-child', status: 'running' },
         { id: 'agent-child', parentId: 'agent-1', status: 'failed' },
       ],
     ],
-  ] as [string, ChatWorld['agents']][]) {
+  ] satisfies [string, string[], ChatWorld['agents']][]) {
     test(`when × closes the chat while ${name}`, async ($, on) => {
       // Arrange
       const { engine, panel } = await withAgents($, on, agents)
@@ -575,7 +690,7 @@ describe('a subagent that runs on after the answer does not spend tokens unseen'
       await panel.press({ key: 'close-tab-1' })
 
       // Assert
-      expect(engine.stopped).toEqual(['agent-1'])
+      expect(engine.stopped).toEqual(stopped)
     })
   }
 
@@ -588,7 +703,7 @@ describe('a subagent that runs on after the answer does not spend tokens unseen'
       await engine.swap(reason, 'session-b')
 
       // Assert
-      expect(engine.stopped).toEqual(['agent-1'])
+      expect(engine.stopped).toEqual(['agent-1', 'agent-child'])
     })
   }
 
@@ -600,7 +715,7 @@ describe('a subagent that runs on after the answer does not spend tokens unseen'
     await $.session.end({ reason: 'unload', sessionId: 'session-a', resume: {} } as never)
 
     // Assert
-    expect(engine.stopped).toEqual(['agent-1'])
+    expect(engine.stopped).toEqual(['agent-1', 'agent-child'])
   })
 
   test('but once it has ended too, × stops nothing', async ($, on) => {

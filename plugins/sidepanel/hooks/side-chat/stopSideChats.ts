@@ -54,7 +54,6 @@ async function stopAgents($: EngineInterface, chats: readonly Chat[]): Promise<b
   if (chats.length === 0) return true
   const agents = await $.agent.list()
   const atWork = chats.flatMap(chat => (chat.agentId !== null && (isAnswering(chat) || hasWorkBelow(agents, chat.agentId)) ? chat.agentId : []))
-  // Claude Code stops everything below an agent with it
   const stops = await Promise.all(atWork.map(agentId => stopSideAgent($, agentId)))
   return !stops.includes('refused')
 }
