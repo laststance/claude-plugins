@@ -566,7 +566,10 @@ describe('a side chat whose agent was compacted, after /clear and /resume', () =
 
     const withTheSameAskedAgain = readTurns([SUMMARY, RETRY, assistant('Two.'), coordinated('second'), assistant('Two again.')] as never, [first, { question: 'second', askedAt: 0, end: answered }, { question: 'second', askedAt: 0, end: answered }] as never)
 
+    const afterAnotherReport = readTurns([SUMMARY, NOTICE, assistant('An old report.'), NOTICE, assistant('The command has ended.')] as never, [first, { ...ended, answer: 'An old report.' }, ended] as never)
+
     // Assert
+    expect(afterAnotherReport.map(({ answer: text }) => text)).toEqual(['One.', 'An old report.', 'The command has ended.'])
     expect(withTheSameAskedAgain.map(({ answer: text }) => text)).toEqual(['One.', 'Two.', 'Two again.'])
     expect(ofTheFirst.map(({ answer: text }) => text)).toEqual(['One.'])
     expect(beforeOneThatNeverArrived.map(({ answer: text }) => text)).toEqual(['One.', 'The command has ended.', ''])

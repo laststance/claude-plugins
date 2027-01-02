@@ -10,8 +10,8 @@ const READ_ONLY_TOOLS = new Set(['Read', 'Grep', 'Glob', 'WebFetch', 'WebSearch'
 /** The tools that take the session to other files in the middle of a turn. */
 const WORKTREE_TOOLS = new Set(['EnterWorktree', 'ExitWorktree'])
 
-/** Whether the prompt that starts the next turn came from Claude Code, because a background task ended. */
-let isFromTask = false
+/** The prompt that starts the next turn, when it came from Claude Code because a background task ended. */
+let notice: string | null = null
 
 /**
  * Adds the hooks that tell Changes to read Git again: a tool call that may have written, the end of a turn, and a move to
@@ -25,21 +25,21 @@ let isFromTask = false
 export function registerGit(on: On): void {
   on('prompt.submit', async ($, e, next) => {
     // A prompt with the id of a turn enters that one and starts none
-    if (e.turnId === undefined) isFromTask = e.origin.kind === 'task-notification'
+    if (e.turnId === undefined) notice = e.origin.kind === 'task-notification' ? e.text : null
     return next(e)
   })
 
   on('turn.start', async ($, e, next) => {
     if (e.agentId === undefined) {
-      void readAfter($, startTurn($, e.turnId, isFromTask))
-      isFromTask = false
+      void readAfter($, startTurn($, e.turnId, notice))
+      notice = null
     }
     return next(e)
   })
 
   on('tool.call', async ($, e, next) => {
     if (READ_ONLY_TOOLS.has(e.tool)) return next(e)
-    await holdForStart($)
+    await holdForStart($, e.tool_use_id)
     const findRoot = async () => await $.session.root().catch(() => null)
     const root = await findRoot()
     try {

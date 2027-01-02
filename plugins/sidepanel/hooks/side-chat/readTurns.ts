@@ -46,7 +46,7 @@ export function readTurns(messages: readonly ApiMessage[], kept: readonly KeptTu
     const isNotice = role === 'user' && text.includes(NOTICE)
     // One of a turn that Retry moved the question behind. Its text is sorted in when Retry comes
     const isMoved = isNotice && moved.length > sinceRetry.length + beforeRetry.length && isRetryNext(blocks.slice(at + 1))
-    const begun = role === 'user' && !isMoved ? (findBegun(turns, index, text, timesToCome) ?? findRetried(turns, index, text, timesToCome)) : undefined
+    const begun = role === 'user' && !isMoved ? (findBegun(turns, index, text, timesToCome, () => countNotices(blocks.slice(at + 1))) ?? findRetried(turns, index, text, timesToCome)) : undefined
     if (begun !== undefined) {
       index = begun
       moved = findMoved(turns, index)
@@ -91,11 +91,24 @@ function findMoved(turns: readonly ChatTurn[], index: number): ChatTurn[] {
  * @param index - The turn the texts before belong to; -1 before the first.
  * @param text - The text.
  * @param timesToCome - How often a question stands further on in the record.
+ * @param noticesToCome - How many notices follow before any other word of the person.
  * @returns The turn's index, or `undefined` when the text begins none.
  */
-function findBegun(turns: readonly ChatTurn[], index: number, text: string, timesToCome: (question: string) => number): number | undefined {
-  // A notice can also come while an answer runs; only when a turn of its own follows did it begin one
-  if (text.includes(NOTICE)) return turns[index + 1]?.question === null ? index + 1 : undefined
+function findBegun(
+  turns: readonly ChatTurn[],
+  index: number,
+  text: string,
+  timesToCome: (question: string) => number,
+  noticesToCome: () => number,
+): number | undefined {
+  if (text.includes(NOTICE)) {
+    // A notice can also come while an answer runs; only when a turn of its own follows did it begin one
+    if (turns[index + 1]?.question !== null) return undefined
+    const questionAt = turns.findIndex((turn, at) => at > index && turn.question !== null)
+    const waiting = (questionAt === -1 ? turns.length : questionAt) - (index + 1)
+    // As for a question below: with more notices than turns, the first ones are from before the compaction
+    return turns[index]?.isCompacted === true && noticesToCome() >= waiting ? undefined : index + 1
+  }
   // The next one may stand further on, in the same words too, when this one never reached the agent
   const found = turns.findIndex((turn, at) => at > index && turn.question !== null && isInRecord(turn) && hasLines(text, turn.question))
   const question = turns[found]?.question
@@ -109,10 +122,21 @@ function findBegun(turns: readonly ChatTurn[], index: number, text: string, time
 const timesAsked = (turns: readonly ChatTurn[], question: string) =>
   turns.filter(turn => turn.question !== null && isInRecord(turn) && hasLines(turn.question, question)).length
 
+/** A part of the record: who wrote it, and its text. */
+type Said = { role: string; text: string }
+
+/** Whether this is a word of the person, as far as the record tells one from a notice. */
+const isAsked = ({ role, text }: Said) => role === 'user' && text.trim() !== '' && !text.includes(NOTICE)
+
 /** Whether Retry comes before any other word of the person; the notices between them asked nothing. */
-function isRetryNext(later: readonly { role: string; text: string }[]): boolean {
-  const next = later.find(({ role, text }) => role === 'user' && text.trim() !== '' && !text.includes(NOTICE))
-  return next !== undefined && hasLines(next.text, RETRY_TEXT)
+function isRetryNext(later: readonly Said[]): boolean {
+  return hasLines(later.find(isAsked)?.text ?? '', RETRY_TEXT)
+}
+
+/** Counts the notices before the next word of the person. */
+function countNotices(later: readonly Said[]): number {
+  const end = later.findIndex(isAsked)
+  return later.slice(0, end === -1 ? later.length : end).filter(({ role, text }) => role === 'user' && text.includes(NOTICE)).length
 }
 
 /** Whether the side agent's record can have the question of a turn: one that never reached the agent is not in it. */

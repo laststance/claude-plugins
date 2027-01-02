@@ -780,6 +780,11 @@ export const RECORDINGS = {
         "c4cdabffb63e8dc4feb93ffac757e002a4a32893\n\nc4cdabf base\nf55d01de35fcc9121076543675b39bbd19b2b238\n7c90efb6d6cd385589c90ab1a98969c440feb48f\nf55d01d nothing\n",
         ""
       ],
+      "/repo> git cat-file commit c4cdabffb63e8dc4feb93ffac757e002a4a32893": [
+        0,
+        "tree 36419a286185d4d1fba159772bd0c217aade912a\nauthor a <a@a> 1798761600 +0000\ncommitter a <a@a> 1798761600 +0000\n\nbase\n",
+        ""
+      ],
       "/repo> git hash-object -t tree /dev/null": [
         0,
         "4b825dc642cb6eb9a060e54bf8d69288fbee4904\n",
@@ -808,6 +813,37 @@ export const RECORDINGS = {
       "/repo> git show --no-color --no-textconv 5e74178581eaf737720c6c4b6ce0aabe1bf178ee:src/app.ts": [
         0,
         "function main() {\n1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\n16\n17\n18\n19\ntwenty\n21\n22\n23\n24\n25\n26\n27\n28\n29\n30\n}\n",
+        ""
+      ]
+    },
+    "folders": {},
+    "files": {}
+  },
+  "a shallow clone": {
+    "runs": {
+      "/repo> git rev-parse --show-toplevel": [
+        0,
+        "/repo\n",
+        ""
+      ],
+      "/repo> git symbolic-ref --quiet --short HEAD": [
+        0,
+        "main\n",
+        ""
+      ],
+      "/repo> git rev-parse --verify --quiet --short HEAD": [
+        0,
+        "fbddbd1\n",
+        ""
+      ],
+      "/repo> git log --no-show-signature --no-color --encoding=UTF-8 --ignore-missing --no-walk=unsorted --format=%H%n%P%n%h %s HEAD --": [
+        0,
+        "fbddbd1f73389cd2c2b99cddbfc541f54f94673e\n\nfbddbd1 one file\n",
+        ""
+      ],
+      "/repo> git cat-file commit fbddbd1f73389cd2c2b99cddbfc541f54f94673e": [
+        0,
+        "tree f795ae8b2995c663319269ff288fa87a8da7d95b\nparent 413e23f9354effadc8a5e527158c2f17f6ab60f1\nauthor a <a@a> 1798761600 +0000\ncommitter a <a@a> 1798761600 +0000\n\none file\n",
         ""
       ]
     },

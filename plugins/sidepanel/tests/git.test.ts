@@ -173,7 +173,7 @@ describe('the files of each entry of the menu', () => {
     const kinds = new Set(commands.map(command => command.replace(/^git (-c \S+ )*/, '').split(' ')[0]))
 
     // Assert
-    expect([...kinds].sort()).toEqual(['diff', 'for-each-ref', 'grep', 'hash-object', 'log', 'ls-files', 'merge-base', 'rev-parse', 'show', 'symbolic-ref'])
+    expect([...kinds].sort()).toEqual(['cat-file', 'diff', 'for-each-ref', 'grep', 'hash-object', 'log', 'ls-files', 'merge-base', 'rev-parse', 'show', 'symbolic-ref'])
     // With a second name this one would move a branch
     expect(commands.filter(command => command.startsWith('git symbolic-ref')).every(command => command === 'git symbolic-ref --quiet --short HEAD')).toBe(true)
     // With `-w` this one would write
@@ -315,6 +315,13 @@ describe('Commit', () => {
   })
 })
 
+describe('the oldest commit of a shallow clone', () => {
+  test('says that the one before it is missing, and does not show the whole repository as added', async () => {
+    // Act, Assert
+    await expect(diffOf(recorded('a shallow clone'), 'commit')).rejects.toThrow('The commit before it is not in this shallow clone')
+  })
+})
+
 describe('Last turn', () => {
   /** Runs a turn that calls a tool which may write, and reads what it changed. */
   async function lastTurnOf(name: Parameters<typeof recordedTurn>[0]) {
@@ -329,8 +336,8 @@ describe('Last turn', () => {
     })
     // The mod runs in one session, and here the turn of the test before is still known
     await changeTurn($, () => null)
-    await startTurn($, 'turn-1', false)
-    await holdForStart($)
+    await startTurn($, 'turn-1', null)
+    await holdForStart($, 'toolu_1')
     world.act()
     noteWritten()
     await endTurn($, 'turn-1')

@@ -90,6 +90,16 @@ export function commitArguments(picked: string | null): string[] {
 }
 
 /**
+ * Asks for a commit as Git stores it, with its parents also where a shallow clone ends, which `%P` leaves out.
+ *
+ * @param hash - The commit.
+ * @returns Git's arguments.
+ */
+export function storedCommitArguments(hash: string): string[] {
+  return ['cat-file', 'commit', hash]
+}
+
+/**
  * Asks which of some refs exist, and what a symbolic one leads to.
  *
  * @param refs - Full names, such as `refs/remotes/origin/main`.

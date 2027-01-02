@@ -52,6 +52,8 @@ async function session(
     records: new Set<string>(),
     /** What ran, in order. */
     log: [] as string[],
+    /** The id of the newest command. */
+    call: '',
     /** What each `git add` was told to leave out. */
     leftOut: [] as string[][],
   }
@@ -105,7 +107,8 @@ async function session(
   on('turn.complete', (_, e) => ({ text: e.answer }))
   on('tool.call', async (_, e) => {
     repository.log.push(`${e.tool} ran`)
-    const input = e as { command?: string; name?: string }
+    const input = e as { command?: string; name?: string; tool_use_id?: string }
+    if (e.tool === 'Bash') repository.call = input.tool_use_id ?? ''
     if (e.tool === 'Bash' && repository.commandMs > 0) await engine.clock.sleep(repository.commandMs)
     if (e.tool === 'Bash' && input.command !== undefined) repository.files = [...repository.files, input.command]
     if (e.tool === 'EnterWorktree') Object.assign(repository, { top: `/work/${input.name}`, files: ['there-before.ts'] })
@@ -116,9 +119,10 @@ async function session(
   return {
     ...engine,
     repository,
-    /** Sends a prompt, and its turn starts. */
-    ask: async (turnId: string, origin: 'composer' | 'task-notification' = 'composer') => {
-      await $.prompt.submit({ text: turnId, wait: false, origin: { kind: origin } } as never)
+    /** Sends a prompt, and its turn starts. `endedTask`: Claude Code sends it, because the background task of this command has ended. */
+    ask: async (turnId: string, endedTask?: string) => {
+      const text = endedTask === undefined ? turnId : `<task-notification>\n<task-id>b1</task-id>\n<tool-use-id>${endedTask}</tool-use-id>\n<status>completed</status>\n</task-notification>`
+      await $.prompt.submit({ text, wait: false, origin: { kind: endedTask === undefined ? 'composer' : 'task-notification' } } as never)
       await $.turn.start({ text: turnId, turnId })
     },
     /** Claude runs a command, which writes this file. */
@@ -230,12 +234,13 @@ describe('the record of a turn', () => {
     await clock.advance(9_000)
     await first
     await end('turn-1')
-    // One that only reads, and one that a background task started
+    // One whose tool came after the record, and one that the background task of that tool started
     repository.hold = clock.sleep(9_000)
     await ask('turn-2')
     await clock.advance(9_000)
+    await bash('second.ts')
     await end('turn-2')
-    await ask('turn-3', 'task-notification')
+    await ask('turn-3', repository.call)
     await end('turn-3')
     repository.hold = clock.sleep(9_000)
     repository.log = []
@@ -407,7 +412,7 @@ describe('the record of a turn', () => {
     repository.files = [...repository.files, 'by-the-task.ts']
 
     // Act
-    await ask('turn-2', 'task-notification')
+    await ask('turn-2', repository.call)
     await end('turn-2')
     const afterTheTask = await seen()
     await ask('turn-3')
@@ -417,6 +422,26 @@ describe('the record of a turn', () => {
     // Assert
     expect(afterTheTask).toEqual(['asked-for.ts', 'by-the-task.ts'])
     expect(await seen()).toEqual(['next.ts'])
+  })
+
+  test('a turn that begins because a task of an earlier turn ended shows its own changes, not those of the turn between', async ($, on) => {
+    // Arrange: the task of the first turn still runs when the second one is over
+    const { repository, ask, bash, end, seen } = await session($, on)
+    await ask('turn-1')
+    await bash('asked-first.ts')
+    const task = repository.call
+    await end('turn-1')
+    await ask('turn-2')
+    await bash('asked-second.ts')
+    await end('turn-2')
+
+    // Act
+    await ask('turn-3', task)
+    await bash('after-the-task.ts')
+    await end('turn-3')
+
+    // Assert
+    expect(await seen()).toEqual(['after-the-task.ts'])
   })
 
   test('when a tool takes the session to another worktree in the turn, the record begins anew there', async ($, on) => {

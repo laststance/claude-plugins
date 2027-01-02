@@ -141,8 +141,8 @@ async function recordTurn(name, build, act) {
       if (hashOf(join(tools.top, '.git')) !== before) throw new Error(`${name}: the record changed .git`)
     }
     await unchanged(async () => {
-      await startTurn(engine, 'turn-1', false)
-      await holdForStart(engine)
+      await startTurn(engine, 'turn-1', null)
+      await holdForStart(engine, 'toolu_1')
     })
     act(tools)
     noteWritten()
@@ -309,6 +309,26 @@ await record(
     await diffs(engine, ['commit'], { commit: '0123456789012345678901234567890123456789' })
     await runGit(engine, top, fileArguments({ tree: await hashOf('Every') }, 'src/app.ts'))
   },
+)
+
+await record(
+  'a shallow clone',
+  ({ top, git, write }) => {
+    // The clone is the repository, and what it was made of stands in a folder that Git passes over
+    const origin = join(top, '.git-origin')
+    git('init', '-q', '-b', 'main', origin)
+    writeFileSync(join(origin, 'same.ts'), 'same\n')
+    git('-C', origin, 'add', '.')
+    git('-C', origin, 'commit', '-qm', 'base')
+    writeFileSync(join(origin, 'new.ts'), 'new\n')
+    git('-C', origin, 'add', '.')
+    git('-C', origin, 'commit', '-qm', 'one file')
+    git('init', '-q', '-b', 'main')
+    git('fetch', '-q', '--depth=1', `file://${origin}`, 'main')
+    git('reset', '-q', '--hard', 'FETCH_HEAD')
+    write('.git/info/exclude', '.git-origin\n')
+  },
+  async engineAt => await diffs(engineAt(''), ['commit']).catch(() => {}),
 )
 
 await record(

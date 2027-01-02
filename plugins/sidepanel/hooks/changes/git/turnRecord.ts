@@ -45,6 +45,12 @@ let last: Promise<unknown> = Promise.resolve()
 /** Whether a tool that may write has run since the last record. After a reload of the mod nobody knows. */
 let mayHaveWritten = true
 
+/**
+ * The ids of the turn's tool calls, and of the turns that went on with it. When a background task ends, Claude Code names the call that
+ * had started it.
+ */
+let calls = new Set<string>()
+
 /** How many tool calls that may write run now. One of a subagent can begin in one turn and write in the next. */
 let writing = 0
 
@@ -63,10 +69,18 @@ function inOrder<Result>(work: () => Promise<Result>): Promise<Result> {
  *
  * @param $ - The engine interface.
  * @param id - The turn.
- * @param isContinued - Whether Claude Code started it because a background task ended. What that task did belongs to the turn that
- * started it, so the record of that turn goes on.
+ * @param notice - What Claude Code said when it started the turn itself because a background task had ended; `null` for a turn of the
+ * person. What a task did belongs to the turn that started it. So the record of that turn goes on, unless another one came since.
  */
-export async function startTurn($: EngineInterface, id: string, isContinued: boolean): Promise<void> {
+export async function startTurn($: EngineInterface, id: string, notice: string | null): Promise<void> {
+  const startedBy = /<tool-use-id>([^<]+)</.exec(notice ?? '')?.[1]
+  const isContinued = startedBy !== undefined && calls.has(startedBy)
+  if (!isContinued) calls = new Set()
+  await beginRecord($, id, isContinued)
+}
+
+/** Takes the first record of a turn, or goes on with the one that is there. */
+async function beginRecord($: EngineInterface, id: string, isContinued: boolean): Promise<void> {
   running = id
   // A task can have written at any time until its end
   mayHaveWritten = isContinued || writing > 0
@@ -142,8 +156,10 @@ async function makePlace($: EngineInterface, top: string, start: Start): Promise
  * before came too late. A call that goes on without it leaves the turn without a record. {@link noteWritten} has to follow.
  *
  * @param $ - The engine interface.
+ * @param call - The id of the call.
  */
-export async function holdForStart($: EngineInterface): Promise<void> {
+export async function holdForStart($: EngineInterface, call: string): Promise<void> {
+  calls.add(call)
   mayHaveWritten = true
   writing += 1
   const start = starting
@@ -165,7 +181,7 @@ export function noteWritten(): void {
  * @param $ - The engine interface.
  */
 export async function restartTurn($: EngineInterface): Promise<void> {
-  if (running !== null) await startTurn($, running, false)
+  if (running !== null) await beginRecord($, running, false)
 }
 
 /**
