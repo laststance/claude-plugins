@@ -30,8 +30,6 @@
   .card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; }
   .tile b { display: block; font-size: 28px; font-weight: 600; line-height: 1.25; }
   #sections { margin-top: 12px; }
-  /* The height of the open row, until the script has measured it: a page that loads with the address of an item scrolls before that. */
-  details { --section-row: 28px; }
   summary { display: grid; grid-template-columns: minmax(0, 300px) minmax(0, 1fr) 104px; gap: 14px; align-items: center;
     min-height: 28px; padding: 0 6px; border-radius: 6px; cursor: pointer; list-style: none; }
   summary::-webkit-details-marker { display: none; }
@@ -85,8 +83,6 @@
     summary, summary:has([data-item]) { grid-template-columns: minmax(0, 1fr) 104px; }
     summary { padding: 6px; }
     .plot { grid-column: 1 / -1; grid-row: 2; }
-    /* Two lines: the longest names of a section wrap here. */
-    details { --section-row: 54px; }
     /* Without its bar the row that sticks covers less of the text. */
     [open] .plot { display: none; }
     .detail { margin: 0 0 12px; padding: 10px 0 0; border: 0; background: none; }
@@ -141,10 +137,9 @@
     return node;
   }
 
-  // The name of a section wraps at some widths, and then its row is higher.
-  const heights = new ResizeObserver((entries) => {
-    for (const { target: row } of entries) row.parentElement.style.setProperty("--section-row", `${row.offsetHeight}px`);
-  });
+  /** Tell the styles how high the row of a section is: its name wraps at some widths. */
+  const measureRow = (row) => row.parentElement.style.setProperty("--section-row", `${row.offsetHeight}px`);
+  const heights = new ResizeObserver((entries) => entries.forEach(({ target }) => measureRow(target)));
 
   /** Return the `id` of an item's rows, for its link. It holds its place and not its name: a name is untrusted, and two items can have the same. */
   const itemId = (section, item) => `item-${data.sections.indexOf(section)}-${section.parts.indexOf(item)}`;
@@ -244,6 +239,15 @@
     }
   }
   addEventListener("scroll", nameItems, { passive: true });
+  // A page that loads with the address of an item has scrolled to it before the row above it was measured.
+  addEventListener("load", () => {
+    const item = document.getElementById(location.hash.slice(1));
+    const fold = item?.closest("details");
+    if (!fold) return;
+    fold.open = true;
+    measureRow(fold.firstChild);
+    item.scrollIntoView();
+  });
 
   byId("about").textContent = `${data.model} · ${data.fromLog ? "logged request" : "first request of a new session"} · ${data.capturedAt.replace("T", " ")}`;
   // `plugins` is null when `claude plugin list` could not run. No section then names a plugin.

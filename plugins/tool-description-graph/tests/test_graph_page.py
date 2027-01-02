@@ -487,7 +487,7 @@ class GraphPageTests(unittest.TestCase):
 
     def test_the_address_of_a_link_opens_its_section_at_the_item(self):
         names = "The following deferred tools are now available via ToolSearch. Load them first:\n" + "\n".join(f"Cron{number}" for number in range(100, 200))
-        for width in (1280, 641, 375, 320):
+        for width in (1280, 641, 375, 320, 260):  # the name of the section takes one, two or three lines
             with self.subTest(width=width):
                 # Arrange
                 self.open_graph([{"role": "system", "content": names}], width=width)
