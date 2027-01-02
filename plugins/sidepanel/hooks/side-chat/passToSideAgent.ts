@@ -3,7 +3,7 @@ import type { EngineInterface } from 'claude-code'
 import { visibleText } from '../utils/visibleText'
 import { getChats, tabOf } from './chatState'
 import { readStartedTasks, starterOf } from './startedTasks'
-import { isBeingStopped } from './stopSideAgent'
+import { stopUnderWay } from './stopSideAgent'
 
 /**
  * Gives a notice to the side agent above an agent or a workflow, whose next turn answers it. Claude Code gives it to the main chat
@@ -31,7 +31,7 @@ async function pass($: EngineInterface, taskId: string, notice: string): Promise
     // What the notice is about, an agent between, or the side agent of a closed chat
     if (tabId === undefined) continue
     const end = chats[tabId]?.turns.at(-1)?.end
-    const isStopped = isBeingStopped(above) || end?.kind === 'stopped' || (end?.kind === 'running' && end.isStopping)
+    const isStopped = stopUnderWay(above) !== undefined || end?.kind === 'stopped' || (end?.kind === 'running' && end.isStopping)
     if (isStopped) return
     const sent = await $.session.send({ to: { agentId: above }, text: notice }).catch(error => ({ isDelivered: false as const, reason: String(error) }))
     if (!sent.isDelivered) $.ui.toast(`A report did not reach its side chat: ${visibleText(sent.reason)}`)

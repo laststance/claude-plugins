@@ -656,7 +656,32 @@ describe('a subagent at work below a side agent', () => {
     expect(engine.stopped.sort()).toEqual(['agent-1', 'agent-child', 'agent-grandchild'])
   })
 
-  test('is not stopped when the next question has started it, while the one before is still being stopped', async ($, on) => {
+  test('is all stopped before the next question goes out, whose own subagents live', async ($, on) => {
+    // Arrange
+    const engine = chatWorld($, on)
+    const panel = await openChat($)
+    await ask(panel, 'first')
+    await ask(panel, 'second')
+    engine.agents = [{ id: 'agent-1', status: 'running' }, { id: 'agent-child', parentId: 'agent-1', status: 'running' }]
+    engine.stopMs = 20
+
+    // Act: the answer ends before Claude Code says that it has stopped it
+    await panel.press({ key: 'stop' })
+    await endTurn($, 'aborted')
+    const sentDuringTheStop = [...engine.sent]
+    await engine.clock.advance(20)
+    await engine.clock.advance(20)
+    const stoppedBefore = [...engine.stopped]
+    await beginTurn($, { turnId: 't2' })
+    engine.agents = [{ id: 'agent-1', status: 'running' }, { id: 'agent-of-second', parentId: 'agent-1', status: 'running' }]
+    await engine.clock.advance(20)
+
+    // Assert
+    expect([sentDuringTheStop, engine.sent]).toEqual([[], ['agent-1: second']])
+    expect([stoppedBefore, engine.stopped]).toEqual([['agent-1', 'agent-child'], ['agent-1', 'agent-child']])
+  })
+
+  test('does not start any more when stop is pressed on the next question too, while the one before is still being stopped', async ($, on) => {
     // Arrange
     const engine = chatWorld($, on)
     const panel = await openChat($)
@@ -668,34 +693,36 @@ describe('a subagent at work below a side agent', () => {
     // Act
     await panel.press({ key: 'stop' })
     await endTurn($, 'aborted')
-    await beginTurn($, { turnId: 't2' })
-    await engine.clock.advance(20)
-    engine.agents = [{ id: 'agent-1', status: 'running' }, { id: 'agent-of-second', parentId: 'agent-1', status: 'running' }]
-    await engine.clock.advance(20)
-    await engine.clock.advance(20)
-
-    // Assert
-    expect([engine.sent, engine.stopped]).toEqual([['agent-1: second'], ['agent-1', 'agent-child']])
-  })
-
-  test('is stopped also when another subagent has started it just before its own stop', async ($, on) => {
-    // Arrange
-    const engine = chatWorld($, on)
-    const panel = await openChat($)
-    await ask(panel, 'Look around')
-    engine.agents = [{ id: 'agent-1', status: 'running' }, { id: 'agent-child', parentId: 'agent-1', status: 'running' }]
-    engine.stopMs = 20
-
-    // Act
     await panel.press({ key: 'stop' })
-    await engine.clock.advance(20)
-    engine.agents = [{ id: 'agent-child', parentId: 'agent-1', status: 'killed' }, { id: 'agent-grandchild', parentId: 'agent-child', status: 'running' }]
-    await engine.clock.advance(20)
-    await engine.clock.advance(20)
+    for (let step = 0; step < 4; step += 1) await engine.clock.advance(20)
 
-    // Assert
-    expect(engine.stopped).toEqual(['agent-1', 'agent-child', 'agent-grandchild'])
+    // Assert: once for the first question, and once for the second as soon as it had arrived
+    expect([engine.sent, engine.stopped]).toEqual([['agent-1: second'], ['agent-1', 'agent-child', 'agent-1']])
   })
+
+  for (const [name, late] of [
+    ['another subagent has started it', { id: 'agent-late', parentId: 'agent-child', status: 'running' }],
+    ['the side agent has started it', { id: 'agent-late', parentId: 'agent-1', status: 'running' }],
+  ] satisfies [string, ChatWorld['agents'][number]][]) {
+    test(`is stopped also when ${name} just before its own stop`, async ($, on) => {
+      // Arrange
+      const engine = chatWorld($, on)
+      const panel = await openChat($)
+      await ask(panel, 'Look around')
+      engine.agents = [{ id: 'agent-1', status: 'running' }, { id: 'agent-child', parentId: 'agent-1', status: 'running' }]
+      engine.stopMs = 20
+
+      // Act
+      await panel.press({ key: 'stop' })
+      await engine.clock.advance(20)
+      engine.agents = [{ id: 'agent-child', parentId: 'agent-1', status: 'killed' }, late]
+      await engine.clock.advance(20)
+      await engine.clock.advance(20)
+
+      // Assert
+      expect(engine.stopped).toEqual(['agent-1', 'agent-child', 'agent-late'])
+    })
+  }
 
   test('is stopped by × also a minute later, when Claude Code does not list the agents above it any more', async ($, on) => {
     // Arrange

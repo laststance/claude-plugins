@@ -53,15 +53,17 @@ export function isForStoppedQuestion(agentId: string, text: string): boolean {
   return delivery?.isStopped === true && text.includes(delivery.question)
 }
 
-/** The side agents whose stop is under way. */
-const stopping = new Set<string>()
+/** The stop of each side agent that is under way, by the agent's id. */
+const stops = new Map<string, Promise<Stopped>>()
 
 /**
- * Tells whether a side agent is being stopped now. A notice that came then would wake it again.
+ * Gives the stop of a side agent that is under way. Its next question waits for it, or the stop would take a subagent of that one for
+ * one of the question before; and a notice that comes meanwhile wakes nobody.
  *
  * @param agentId - The side agent.
+ * @returns Settles when the side agent and all below it are stopped, or work on; `undefined` while no stop is under way.
  */
-export const isBeingStopped = (agentId: string) => stopping.has(agentId)
+export const stopUnderWay = (agentId: string): Promise<unknown> | undefined => stops.get(agentId)
 
 /** What became of a stop. */
 type Stopped = {
@@ -82,24 +84,31 @@ type Stopped = {
  * await stopSideAgent($, 'agent-1') // => { sideAgent: 'stopped', isAllStopped: true }
  */
 export async function stopSideAgent($: EngineInterface, agentId: string): Promise<Stopped> {
-  stopping.add(agentId)
+  const stop = stopWithAllBelow($, agentId)
+  stops.set(agentId, stop)
   try {
-    const delivery = deliveries.get(agentId)
-    if (delivery !== undefined && !(await hasArrived($, delivery))) delivery.isStopped = true
-    const error = await stopAgent($, agentId)
-    // The answer is the same for an agent that has just ended and for a rule of the person that lets nobody stop it
-    if (error !== null && isAtWork(await readStartedTasks($), agentId)) {
-      // The chat goes on, and with it the question on its way
-      if (delivery !== undefined) delivery.isStopped = false
-      $.ui.toast(`Could not stop the answer: ${visibleText(error)}`)
-      return { sideAgent: 'refused', isAllStopped: false }
-    }
-    const errorBelow = await stopBelow($, agentId)
-    if (errorBelow !== null) $.ui.toast(`Could not stop a subagent: ${visibleText(errorBelow)}`)
-    return { sideAgent: error === null ? 'stopped' : 'nothing', isAllStopped: errorBelow === null }
+    return await stop
   } finally {
-    stopping.delete(agentId)
+    // Stop can have been pressed again meanwhile, on the next question
+    if (stops.get(agentId) === stop) stops.delete(agentId)
   }
+}
+
+/** Does what {@link stopSideAgent} says. */
+async function stopWithAllBelow($: EngineInterface, agentId: string): Promise<Stopped> {
+  const delivery = deliveries.get(agentId)
+  if (delivery !== undefined && !(await hasArrived($, delivery))) delivery.isStopped = true
+  const error = await stopAgent($, agentId)
+  // The answer is the same for an agent that has just ended and for a rule of the person that lets nobody stop it
+  if (error !== null && isAtWork(await readStartedTasks($), agentId)) {
+    // The chat goes on, and with it the question on its way
+    if (delivery !== undefined) delivery.isStopped = false
+    $.ui.toast(`Could not stop the answer: ${visibleText(error)}`)
+    return { sideAgent: 'refused', isAllStopped: false }
+  }
+  const errorBelow = await stopBelow($, agentId)
+  if (errorBelow !== null) $.ui.toast(`Could not stop a subagent: ${visibleText(errorBelow)}`)
+  return { sideAgent: error === null ? 'stopped' : 'nothing', isAllStopped: errorBelow === null }
 }
 
 /** Stops one agent, and gives the error when Claude Code did not. What is below the agent can run on. */
@@ -111,15 +120,13 @@ async function stopAgent($: EngineInterface, agentId: string): Promise<string | 
 /** Stops the agents below another one, and gives the error when one of them works on. */
 async function stopBelow($: EngineInterface, agentId: string): Promise<string | null> {
   const errors = new Map<string, string | null>()
-  let left = workBelow(await readStartedTasks($), agentId)
-  while (left.length > 0) {
-    await Promise.all(left.map(async id => errors.set(id, await stopAgent($, id))))
-    const tasks = await readStartedTasks($)
-    // One of them can have started another just before its stop. What the side agent starts from here on is for its next question
-    left = [...new Set([...errors.keys()].flatMap(id => workBelow(tasks, id)))].filter(id => !errors.has(id))
+  for (;;) {
+    const left = workBelow(await readStartedTasks($), agentId)
+    // One can have been started just before the stop of whoever started it
+    const untried = left.filter(id => !errors.has(id))
+    if (untried.length === 0) return left.map(id => errors.get(id)).find(error => typeof error === 'string') ?? null
+    await Promise.all(untried.map(async id => errors.set(id, await stopAgent($, id))))
   }
-  const tasks = await readStartedTasks($)
-  return [...errors].find(([id, error]) => error !== null && isAtWork(tasks, id))?.[1] ?? null
 }
 
 /** Waits a second at most until a question has arrived, or cannot. */
