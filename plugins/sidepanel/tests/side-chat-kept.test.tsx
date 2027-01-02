@@ -570,9 +570,15 @@ describe('a side chat whose agent was compacted, after /clear and /resume', () =
 
     const whileItWrites = readTurns([SUMMARY, NOTICE, assistant('The command has ended.'), NOTICE, assistant('So has the other one.')] as never, [first, ended] as never)
 
+    const looked: RecordedMessage[] = [
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_1', name: 'Read', input: {} }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'ok' }] },
+    ]
+    const afterALook = readTurns([SUMMARY, NOTICE, ...looked, assistant('An old report.'), NOTICE, assistant('The command has ended.')] as never, [first, { ...ended, answer: 'An old report.' }, ended] as never)
     const inTheSameWords = readTurns([SUMMARY, NOTICE, assistant('Done.')] as never, [first, { ...ended, answer: 'Done.' }, ended] as never)
 
     // Assert
+    expect(afterALook.map(({ answer: text, steps }) => `${text} ${steps.length}`)).toEqual(['One. 0', 'An old report. 0', 'The command has ended. 0'])
     expect(inTheSameWords.map(({ answer: text }) => text)).toEqual(['One.', 'Done.', 'Done.'])
     expect(whileItWrites.map(({ answer: text }) => text)).toEqual(['One.', 'The command has ended.\n\nSo has the other one.'])
     expect(afterAnotherReport.map(({ answer: text }) => text)).toEqual(['One.', 'An old report.', 'The command has ended.'])

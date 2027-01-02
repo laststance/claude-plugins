@@ -142,9 +142,9 @@ function countNotices(later: readonly Said[]): number {
   return later.slice(0, end === -1 ? later.length : end).filter(({ role, text }) => role === 'user' && text.includes(NOTICE)).length
 }
 
-/** Gives the first text the model wrote before anything else of the user role. */
+/** Gives the first text the model wrote before the next text of the user role. The result of a tool has none. */
 function replyIn(later: readonly Said[]): string {
-  const next = later.find(({ role, text }) => role === 'user' || text.trim() !== '')
+  const next = later.find(({ text }) => text.trim() !== '')
   return next?.role === 'assistant' ? next.text : ''
 }
 
